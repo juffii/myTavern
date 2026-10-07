@@ -1,0 +1,117 @@
+/** Tokenizer selection and message accounting follow SillyTavern's tokenizers.js. */
+import { encode as cl100k, decode as decodeCl100k } from 'gpt-tokenizer/encoding/cl100k_base';
+import { encode as o200k, decode as decodeO200k } from 'gpt-tokenizer/encoding/o200k_base';
+import { encode as r50k, decode as decodeR50k } from 'gpt-tokenizer/encoding/r50k_base';
+
+export const tokenizers = {
+  NONE: 0, GPT2: 1, OPENAI: 2, LLAMA: 3, NERD: 4, NERD2: 5, API_CURRENT: 6,
+  MISTRAL: 7, YI: 8, API_TEXTGENERATIONWEBUI: 9, API_KOBOLD: 10, CLAUDE: 11,
+  LLAMA3: 12, GEMMA: 13, JAMBA: 14, QWEN2: 15, COMMAND_R: 16, NEMO: 17,
+  DEEPSEEK: 18, COMMAND_A: 19, BEST_MATCH: 99,
+} as const;
+
+export function getTokenizerModel(model = '', source = ''): string {
+  if (source === 'claude' || source === 'anthropic') return 'claude';
+  if (source === 'deepseek') return 'deepseek';
+  if (source === 'makersuite' || source === 'google') return 'gemma';
+  const m = model.toLowerCase();
+  if (/gpt-5|gpt-6|gpt-4o|chatgpt-4o|gpt-4\.[15]|^o[134](?:-|$)/.test(m)) return 'gpt-4o';
+  if (m.includes('gpt-4')) return 'gpt-4';
+  if (m.includes('gpt-3.5-turbo-0301')) return 'gpt-3.5-turbo-0301';
+  if (m.includes('gpt-3.5-turbo')) return 'gpt-3.5-turbo';
+  if (m === 'gpt2') return 'gpt2';
+  if (m.includes('claude')) return 'claude';
+  if (/llama-?3/.test(m)) return 'llama3';
+  if (m.includes('llama')) return 'llama';
+  if (m.includes('mistral')) return 'mistral';
+  if (m.includes('yi')) return 'yi';
+  if (m.includes('deepseek')) return 'deepseek';
+  if (/gemma|gemini|learnlm/.test(m)) return 'gemma';
+  if (m.includes('jamba')) return 'jamba';
+  if (m.includes('qwen2')) return 'qwen2';
+  if (m.includes('command-r')) return 'command-r';
+  if (m.includes('command-a')) return 'command-a';
+  if (m.includes('nemo')) return 'nemo';
+  if (m === 'nerdstash' || m === 'nerdstash_v2') return m;
+  return 'gpt-3.5-turbo';
+}
+
+export function tokenizerModelForType(type: number, model?: string): string {
+  if (type === tokenizers.OPENAI || type === tokenizers.BEST_MATCH) return getTokenizerModel(model ?? currentModel());
+  const names: Record<number, string> = { 1: 'gpt2', 3: 'llama', 4: 'nerdstash', 5: 'nerdstash_v2', 7: 'mistral', 8: 'yi', 11: 'claude', 12: 'llama3', 13: 'gemma', 14: 'jamba', 15: 'qwen2', 16: 'command-r', 17: 'nemo', 18: 'deepseek', 19: 'command-a' };
+  if (!names[type]) throw new Error(`Unsupported tokenizer: ${type}`);
+  return names[type];
+}
+
+type Encoder = (text: string, model: string) => number[];
+let currentModel = () => 'gpt-3.5-turbo';
+let externalEncoder: Encoder | undefined;
+const localEncoders = new Map<string, (text: string) => number[]>();
+const localDecoders = new Map<string, (ids: number[]) => string>();
+
+/** The browser provides the active profile and a server bridge for ST's WASM tokenizers. */
+export function configureTokenizers(model: () => string, encode: Encoder): void {
+  currentModel = model;
+  externalEncoder = encode;
+}
+export function registerTokenizer(model: string, encode: (text: string) => number[], decode?: (ids: number[]) => string): void {
+  localEncoders.set(model, encode);
+  if (decode) localDecoders.set(model, decode);
+}
+export function isTiktokenModel(model: string): boolean {
+  return model.startsWith('gpt-') || model === 'gpt2';
+}
+export function encodeText(text: string | undefined | null, model?: string): number[] {
+  if (!text) return [];
+  const selected = getTokenizerModel(model ?? currentModel());
+  const local = localEncoders.get(selected);
+  if (local) return local(text);
+  if (!isTiktokenModel(selected)) {
+    if (!externalEncoder) throw new Error(`Tokenizer ${selected} has not been loaded`);
+    return externalEncoder(text, selected);
+  }
+  const encode = selected === 'gpt-4o' ? o200k : selected === 'gpt2' ? r50k : cl100k;
+  // User text can contain special-token spellings; encode them literally instead of failing.
+  return encode(text, { allowedSpecial: new Set(), disallowedSpecial: new Set() });
+}
+export function countTokens(text: string | undefined | null, model?: string): number {
+  return encodeText(text, model).length;
+}
+export function decodeText(ids: number[], model?: string): string {
+  if (!ids.length) return '';
+  const selected = getTokenizerModel(model ?? currentModel());
+  const local = localDecoders.get(selected);
+  if (local) return local(ids);
+  if (!isTiktokenModel(selected)) throw new Error(`Tokenizer ${selected} has not been loaded for decoding`);
+  return (selected === 'gpt-4o' ? decodeO200k : selected === 'gpt2' ? decodeR50k : decodeCl100k)(ids);
+}
+
+export interface TokenMessage {
+  role?: string; content?: string | null; name?: string; tool_calls?: unknown;
+  tool_call_id?: string; blocks?: unknown; reasoning?: string;
+}
+export function countMessageTokens(m: TokenMessage, model?: string): number {
+  const selected = getTokenizerModel(model ?? currentModel());
+  const content = (m.blocks ? JSON.stringify(m.blocks) : m.content ?? '')
+    + (m.tool_calls ? JSON.stringify(m.tool_calls) : '') + (m.reasoning ?? '');
+  if (isTiktokenModel(selected)) {
+    const legacy = selected === 'gpt-3.5-turbo-0301';
+    return (legacy ? 4 + 9 : 3) + countTokens(m.role ?? '', selected)
+      + countTokens(m.blocks ? JSON.stringify(m.blocks) : m.content ?? '', selected)
+      + countTokens(m.tool_calls ? JSON.stringify(m.tool_calls) : '', selected) + countTokens(m.reasoning, selected)
+      + (m.name ? countTokens(m.name, selected) + (legacy ? -1 : 1) : 0)
+      + countTokens(m.tool_call_id, selected);
+  }
+  if (['llama', 'mistral', 'yi', 'gemma', 'jamba', 'nerdstash', 'nerdstash_v2'].includes(selected)) {
+    return Math.max(0, countTokens([m.role, content, m.name, m.tool_call_id].filter(x => x !== undefined).join('\n\n'), selected) - 3);
+  }
+  // ST counts each message through its legacy Claude conversion: the first role becomes user.
+  return Math.max(0, countTokens(`\n\nHuman: ${m.name ? `${m.name}: ` : ''}${content}`, selected) - (selected === 'claude' ? 1 : 3));
+}
+export function countMessagesTokens(messages: TokenMessage[], model?: string): number {
+  return 3 + messages.reduce((total, m) => total + countMessageTokens(m, model), 0);
+}
+
+/** Retained for integrations importing the old names; both now run real tokenizers. */
+export const estimateTokens = countTokens;
+export const estimateMessagesTokens = countMessagesTokens;

@@ -1,0 +1,6 @@
+.mt-world-code-editor { width: 100%; min-width: 0; text-align: left; }
+.mt-monaco-host { width: 100%; height: min(60vh, 600px); min-height: 180px; }
+.mt-code-editor-toolbar { flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.mt-code-editor-toolbar label { display: flex; align-items: center; gap: 4px; }
+.mt-code-editor-toolbar .text_pole { width: 64px; margin: 0; }
+.mt-world-code-editor .monaco-editor textarea { min-height: 0; }

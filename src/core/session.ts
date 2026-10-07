@@ -1,0 +1,1286 @@
+/**
+ * ChatSession — one open chat with one character.
+ *
+ * Owns the ST-format chat (header + messages) and runs generations through
+ * assemble → layout → agent loop. Every step emits SillyTavern's events in ST's order and
+ * with ST's payloads, so extensions written for ST (Tavern Helper scripts, MVU, Prompt
+ * Template) can hook generation exactly as they do there. State frameworks such as MVU are not part of
+ * the session: as in ST, they are the card's Tavern Helper scripts and work through these events.
+ *
+ *   GENERATION_STARTED → GENERATION_AFTER_COMMANDS → MESSAGE_SENT → USER_MESSAGE_RENDERED →
+ *   WORLDINFO_ENTRIES_LOADED → WORLD_INFO_ACTIVATED → CHAT_COMPLETION_PROMPT_READY →
+ *   GENERATE_AFTER_DATA → CHAT_COMPLETION_SETTINGS_READY → STREAM_TOKEN_RECEIVED… →
+ *   MESSAGE_RECEIVED → CHARACTER_MESSAGE_RENDERED → GENERATION_ENDED
+ *
+ * The UI is told when to (re)render through `SessionUI`, always before the matching
+ * *_RENDERED event, because listeners of those events read the rendered DOM.
+ */
+import { cloneDeep, debounce } from 'lodash-es';
+import type { Character, ChatHeader, ChatMessage, Persona, Preset, RegexScript, WorldEntry, AgentStep, AgentToolCall, InjectedLore, Role } from './st/types';
+import { RegexPlacement } from './st/types';
+import { addSwipe, ensureSwipes, selectSwipe, swipeIndex, syncSwipe } from './st/chat';
+import { applyRegexScripts, type RegexMacroHooks } from './regex';
+import { substituteMacros, escapeRegexMacro, type MacroEnv } from './macros/engine';
+import { EventBus, tavern_events } from './events';
+import { VariableStore, type VarScope } from './vars';
+import type { LoreBookRef, LoreSource, WIScanSettings } from './worldinfo/scan';
+import { assemble, type ScriptInjection, type AssembleResult } from './prompt/assemble';
+import type { GenerationType, PromptPlan } from './prompt/plan';
+import { layoutPrompt, loreId, type LayoutMode, type LayoutResult } from './prompt/layout';
+import { postProcess, postProcessingAllowsTools, type PostProcessing } from './prompt/postprocess';
+import { runAgent, type AgentEvent, type StreamFn } from './agent/loop';
+import { toolGuide, type AgentTool, type ToolHost } from './agent/tools';
+import type { LLMMessage, LLMRequest } from './llm/types';
+import { messageContext, isActiveMessage } from './st/history';
+import { countMessagesTokens, countTokens, getTokenizerModel } from './tokens';
+
+export type { LayoutMode };
+
+export interface SessionConfig {
+  stoppingStringsMacro?: boolean;
+  replyPrefix?: string;
+  groupNames?: string[];
+  messageAvatar?: string;
+  generationId?: number;
+  tokenizerModel?: string;
+  userName: string;
+  persona: Persona | null;
+  preset: Preset;
+  presetName: string;
+  wi: WIScanSettings;
+  regex: { global: RegexScript[]; preset: RegexScript[]; character: RegexScript[] };
+  layout: LayoutMode;
+  toolMode: 'native' | 'text' | 'off';
+  postProcessing: PostProcessing;
+  maxSteps: number;
+  request: Omit<LLMRequest, 'messages' | 'tools'>;
+  maxContext: number;
+  maxTokens: number;
+  continuePrefill?: boolean;
+  /** separator between a continued message and its continuation (ST continue_postfix) */
+  continuePostfix?: string;
+  sendIfEmpty?: string;
+  model: string;
+  api: string;
+}
+
+/** Rendering callbacks. The UI renders synchronously; events that read the DOM fire afterwards. */
+export interface SessionUI {
+  /** a message was appended or inserted at `index` */
+  added(index: number): void;
+  /** message `index` changed (text, swipe, variables) */
+  updated(index: number): void;
+  /** a message was inserted at `index` (later messages shift down by one) */
+  inserted(index: number): void;
+  /** `count` messages starting at `from` were removed (later messages shift up) */
+  removed(from: number, count: number): void;
+  /** message `from` moved to position `to` */
+  moved(from: number, to: number): void;
+  /** structural change of unknown shape: re-render the whole chat */
+  reloaded(): void;
+  /** streaming text of message `index` changed */
+  streaming(index: number): void;
+  /** a generation started / stopped */
+  generating(on: boolean): void;
+}
+
+export interface SessionHooks {
+  /** slash commands typed into the input; return true when the input was consumed */
+  processCommands?: (text: string, session: ChatSession) => Promise<boolean>;
+}
+
+export interface SessionDeps {
+  configureCharacter?: (session: ChatSession, index: number) => Promise<void>;
+  stream: StreamFn;
+  /** persist the chat file; called debounced after every change */
+  persist: (s: ChatSession) => Promise<void>;
+  events: EventBus;
+  globals: () => Record<string, any>;
+  characterVars: () => Record<string, any>;
+  presetVars: () => Record<string, any>;
+  scriptVars: (id: string) => Record<string, any>;
+  extensionVars?: (id: string) => Record<string, any>;
+  varsChanged?: (scope: VarScope) => void;
+  customMacros?: () => MacroEnv['custom'];
+  hooks?: SessionHooks;
+  ui?: SessionUI;
+  extraTools?: () => AgentTool[] | Promise<AgentTool[]>;
+  /** Scope compatibility globals during prompt preparation; reject reentry instead of deadlocking. */
+  enterPromptContext?: (session: ChatSession) => () => void;
+}
+
+export interface StreamingState {
+  index: number;
+  swipe: number;
+  text: string;
+  reasoning: string;
+  steps: AgentStep[];
+  activeTool?: AgentToolCall;
+  type: GenerationType;
+  /** text the reply continues (continue generation) */
+  base: string;
+}
+
+export interface PromptSnapshot {
+  type: GenerationType;
+  layout: LayoutMode;
+  plan: PromptPlan;
+  result: LayoutResult;
+  messages: LLMMessage[];
+  tools: string[];
+  availableTools?: AgentTool[];
+  at: number;
+}
+
+/** ST `extension_prompts` entry (setExtensionPrompt / injectPrompts). */
+export interface ExtensionPrompt {
+  value: string;
+  /** -1 none (scan only), 0 in prompt (after story string), 1 in chat @ depth, 2 before prompt */
+  position: number;
+  depth: number;
+  scan: boolean;
+  /** 0 system, 1 user, 2 assistant */
+  role: number;
+  filter?: (() => boolean | Promise<boolean>) | null;
+}
+
+export interface GenerateOptions {
+  responseLength?: number;
+  stoppingStrings?: string[];
+  prefill?: string;
+  trimToSentence?: boolean;
+  groupSingle?: boolean;
+  forceChid?: number;
+  /** text from the input box (normal / continue) */
+  userInput?: string;
+  quietPrompt?: string;
+  quietToLoud?: boolean;
+  quietName?: string;
+  automatic_trigger?: boolean;
+  skipWIAN?: boolean;
+  signal?: AbortSignal;
+  jsonSchema?: unknown;
+}
+
+/** Tavern Helper generate()/generateRaw() prompt options. */
+export interface CustomPromptOptions {
+  userInput?: string;
+  injects?: Array<{ position?: 'in_chat' | 'none'; depth?: number; role?: Role; content: string; should_scan?: boolean }>;
+  maxChatHistory?: number;
+  overrides?: {
+    world_info_before?: string;
+    persona_description?: string;
+    char_description?: string;
+    char_personality?: string;
+    scenario?: string;
+    world_info_after?: string;
+    dialogue_examples?: string;
+    chat_history?: { with_depth_entries?: boolean; author_note?: string; prompts?: Array<{ role: Role; content: string }> };
+  };
+  /** generateRaw: placeholders ('char_description', 'chat_history', …) and literal prompts, in order */
+  order?: Array<string | { role: Role; content: string }>;
+}
+
+/** ST world info "entries loaded" payload entry: a world entry tagged with its book. */
+export type FlatLoreEntry = WorldEntry & { world: string };
+
+const ROLE_NUM: Record<Role, number> = { system: 0, user: 1, assistant: 2 };
+const roleOf = (n: number): Role => (n === 1 ? 'user' : n === 2 ? 'assistant' : 'system');
+
+export class ChatSession {
+  groupGenerate?: (type: GenerationType, options: GenerateOptions) => Promise<string>;
+  groupOperation?: Promise<string>;
+  groupStop?: () => void;
+  groupBusy = false;
+  readonly events: EventBus;
+  vars: VariableStore;
+  generating = false;
+  streaming: StreamingState | null = null;
+  lastPrompt: PromptSnapshot | null = null;
+  lastError: string | null = null;
+  /** ST `extension_prompts` */
+  extensionPrompts: Record<string, ExtensionPrompt> = {};
+  private abort: AbortController | null = null;
+  private listeners = new Set<() => void>();
+  private forcedLore: Array<{ world: string; uid: number; content?: string }> = [];
+  private persistDebounced: (() => void) & { flush: () => void; cancel: () => void };
+  private notifyScheduled = false;
+  private saving: Promise<void> = Promise.resolve();
+  private settled: Promise<void> = Promise.resolve();
+  private wasStopped = false;
+  /** set while a chat is being closed: no more saves */
+  closed = false;
+  private isolated = false;
+  private promptGate: { busy: boolean } = { busy: false };
+  private backgrounds = new Set<ChatSession>();
+  get isBackground(): boolean { return this.isolated; }
+  createRequestContext(): ChatSession { return this.fork(); }
+  beginPromptPreparation(): () => void {
+    if (this.promptGate.busy) throw new Error('Prompt preparation is already running; recursive generation from a prompt hook is not supported');
+    const leave = this.deps.enterPromptContext?.(this);
+    this.promptGate.busy = true;
+    let released = false;
+    return () => { if (released) return; released = true; this.promptGate.busy = false; leave?.(); };
+  }
+
+  private fork(): ChatSession {
+    const copy = new ChatSession(cloneDeep(this.character), cloneDeep(this.header), cloneDeep(this.messages), this.file,
+      cloneDeep(this.books), cloneDeep(this.config), { ...this.deps, persist: async () => {}, ui: undefined, varsChanged: undefined });
+    copy.vars = this.vars.fork(copy.messages, copy.header.chat_metadata);
+    copy.extensionPrompts = { ...this.extensionPrompts };
+    copy.isolated = true;
+    copy.promptGate = this.promptGate;
+    return copy;
+  }
+
+  constructor(
+    public character: Character,
+    public header: ChatHeader,
+    public messages: ChatMessage[],
+    public file: string,
+    public books: LoreBookRef[],
+    public config: SessionConfig,
+    private deps: SessionDeps,
+  ) {
+    this.events = deps.events;
+    for (const m of messages) {
+      messageContext(m);
+      for (const call of m.extra?.mytavern?.audit ?? []) if (call.status === 'running') call.status = 'unknown';
+    }
+    this.vars = new VariableStore({
+      chat: () => this.messages,
+      metadata: () => this.header.chat_metadata,
+      globals: deps.globals,
+      characterVars: deps.characterVars,
+      presetVars: deps.presetVars,
+      scriptVars: deps.scriptVars,
+      extensionVars: deps.extensionVars,
+      changed: scope => {
+        deps.varsChanged?.(scope);
+        if (scope === 'chat' || scope === 'message') this.touch();
+        else this.notify();
+      },
+    });
+    this.persistDebounced = debounce(() => void this.flush(), 600, { maxWait: 4000 }) as any;
+  }
+
+  get chatId(): string {
+    return this.file;
+  }
+
+  get charName(): string {
+    return this.character.name;
+  }
+
+  get ui(): SessionUI | undefined {
+    return this.deps.ui;
+  }
+
+  setUI(ui: SessionUI | undefined): void {
+    this.deps.ui = ui;
+  }
+
+  // ---- change notification -----------------------------------------------
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  notify(): void {
+    if (this.notifyScheduled) return;
+    this.notifyScheduled = true;
+    queueMicrotask(() => {
+      this.notifyScheduled = false;
+      for (const fn of this.listeners) fn();
+    });
+  }
+
+  /** mark chat dirty: notify UI and schedule a save */
+  touch(): void {
+    this.notify();
+    if (!this.closed) this.persistDebounced();
+  }
+
+  async flush(): Promise<void> {
+    if (this.closed) return;
+    this.persistDebounced.cancel();
+    const snapshot = Object.create(this) as ChatSession;
+    snapshot.header = cloneDeep(this.header);
+    snapshot.messages = cloneDeep(this.messages);
+    snapshot.closed = false;
+    const write = this.saving.catch(() => {}).then(() => this.deps.persist(snapshot));
+    this.saving = write;
+    await write;
+  }
+
+  // ---- regex & macro helpers -------------------------------------------------
+
+  regexScripts(): RegexScript[] {
+    const r = this.config.regex;
+    return [...r.global, ...r.preset, ...r.character];
+  }
+
+  macroEnv(extra: Partial<MacroEnv> = {}): MacroEnv {
+    const card = this.character.data;
+    const msgs = this.messages;
+    const last = msgs[msgs.length - 1];
+    const lastUser = [...msgs].reverse().find(m => m.is_user);
+    const lastChar = [...msgs].reverse().find(m => !m.is_user && !m.is_system);
+    return {
+      user: this.config.userName,
+      char: this.character.name,
+      description: card.description,
+      personality: card.personality,
+      scenario: card.scenario,
+      persona: this.config.persona?.description ?? '',
+      mesExamples: card.mes_example,
+      mesExamplesRaw: card.mes_example,
+      charPrompt: card.system_prompt,
+      charInstruction: card.post_history_instructions,
+      charDepthPrompt: (card.extensions?.depth_prompt as any)?.prompt ?? '',
+      creatorNotes: card.creator_notes,
+      firstMessage: card.first_mes,
+      charVersion: card.character_version,
+      model: this.config.model,
+      chatId: this.chatId,
+      maxContext: this.config.maxContext,
+      maxResponse: this.config.maxTokens,
+      chat: () => ({
+        lastMessage: last?.mes ?? '',
+        lastMessageId: msgs.length - 1,
+        lastUserMessage: lastUser?.mes ?? '',
+        lastCharMessage: lastChar?.mes ?? '',
+        lastSwipeId: last?.swipes?.length ?? 0,
+        currentSwipeId: last ? swipeIndex(last) + 1 : 0,
+        firstIncludedMessageId: 0,
+        lastUserMessageDate: lastUser?.send_date,
+      }),
+      group: this.config.groupNames?.join(', '),
+      pickRerollSeed: Number(this.header.chat_metadata.pick_reroll_seed ?? 0),
+      vars: this.vars.macroVariables(),
+      custom: this.deps.customMacros?.(),
+      ...extra,
+    };
+  }
+
+  substitute(text: string, extra: Partial<MacroEnv> = {}): string {
+    return substituteMacros(text, this.macroEnv(extra));
+  }
+
+  regexHooks(): RegexMacroHooks {
+    return {
+      substitute: s => this.substitute(s),
+      substituteEscaped: s => substituteMacros(s, { ...this.macroEnv(), sanitize: escapeRegexMacro }),
+    };
+  }
+
+  /** ST getRegexedString with this session's scripts. */
+  regexed(text: string, placement: number, opts: { isMarkdown?: boolean; isPrompt?: boolean; isEdit?: boolean; depth?: number; characterOverride?: string } = {}): string {
+    return applyRegexScripts(text, this.regexScripts(), placement, opts, this.regexHooks());
+  }
+
+  displayReasoning(index: number): string {
+    const msg = this.messages[index];
+    const r = String(msg?.extra?.reasoning ?? '');
+    return r ? this.regexed(r, RegexPlacement.REASONING, { isMarkdown: true }) : '';
+  }
+
+  // ---- extension prompts (ST setExtensionPrompt / Tavern Helper injectPrompts) -----------
+
+  setExtensionPrompt(key: string, value: string, position: number, depth: number, scan = false, role = 0, filter: ExtensionPrompt['filter'] = null): void {
+    this.extensionPrompts[key] = { value: String(value ?? ''), position: Number(position), depth: Number(depth), scan: !!scan, role: Number(role), filter };
+  }
+
+  /** @deprecated use setExtensionPrompt */
+  inject(prompts: Array<ScriptInjection & { filter?: () => boolean | Promise<boolean> }>): () => void {
+    for (const p of prompts) this.setExtensionPrompt(p.id, p.content, p.position === 'none' ? -1 : 1, p.depth, !!p.should_scan, ROLE_NUM[p.role], p.filter ?? null);
+    return () => this.uninject(prompts.map(p => p.id));
+  }
+
+  uninject(ids: string[]): void {
+    for (const id of ids) delete this.extensionPrompts[id];
+  }
+
+  forceLore(world: string, uid: number, content?: string): void {
+    this.forcedLore.push({ world, uid, content });
+  }
+
+  private async activeInjections(dryRun = false): Promise<{ injections: ScriptInjection[]; around: Array<{ position: 'before' | 'after'; role: Role; content: string; key: string }> }> {
+    const injections: ScriptInjection[] = [];
+    const around: Array<{ position: 'before' | 'after'; role: Role; content: string; key: string }> = [];
+    for (const [key, p] of Object.entries(this.extensionPrompts)) {
+      if (!p?.value) continue;
+      try {
+        if (p.filter && (dryRun || !(await p.filter()))) continue;
+      } catch {
+        continue;
+      }
+      const role = roleOf(p.role);
+      if (p.position === 1 || p.position === -1) {
+        injections.push({ id: key, position: p.position === 1 ? 'in_chat' : 'none', depth: p.depth, role, content: p.value, should_scan: p.scan });
+      } else if (p.position === 0 || p.position === 2) {
+        around.push({ position: p.position === 2 ? 'before' : 'after', role, content: p.value, key });
+        if (p.scan) injections.push({ id: key, position: 'none', depth: 0, role, content: p.value, should_scan: true });
+      }
+    }
+    return { injections, around };
+  }
+
+  // ---- prompt building ------------------------------------------------------------
+
+  private async tools(type: GenerationType): Promise<AgentTool[]> {
+    if (this.config.toolMode === 'off' || !postProcessingAllowsTools(this.config.postProcessing) || ['impersonate', 'quiet', 'continue'].includes(type)) return [];
+    const out: AgentTool[] = [];
+    for (const t of await this.deps.extraTools?.() ?? []) if (!t.shouldRegister || await t.shouldRegister()) out.push(t);
+    return out;
+  }
+
+  /** World books as ST passes them to WORLDINFO_ENTRIES_LOADED; listeners may edit the arrays. */
+  private async loadLore(dryRun: boolean): Promise<LoreBookRef[]> {
+    const bySource: Record<string, FlatLoreEntry[]> = { globalLore: [], characterLore: [], chatLore: [], personaLore: [] };
+    const key = (s: LoreSource) => (s === 'global' ? 'globalLore' : s === 'chat' ? 'chatLore' : s === 'persona' ? 'personaLore' : 'characterLore');
+    for (const b of this.books) for (const e of b.entries) bySource[key(b.source)].push({ ...e, world: b.name });
+    if (!dryRun) await this.events.emit(tavern_events.WORLDINFO_ENTRIES_LOADED, bySource);
+    const out: LoreBookRef[] = [];
+    const sources: Array<[string, LoreSource]> = [['chatLore', 'chat'], ['personaLore', 'persona'], ['characterLore', 'character'], ['globalLore', 'global']];
+    for (const [k, source] of sources) {
+      for (const e of bySource[k] ?? []) {
+        let book = out.find(b => b.name === e.world && b.source === source);
+        if (!book) out.push((book = { name: e.world, source, entries: [] }));
+        const { world: _w, ...entry } = e;
+        book.entries.push(entry as WorldEntry);
+      }
+    }
+    // keep empty books visible (inspector)
+    for (const b of this.books) if (!out.some(x => x.name === b.name)) out.push({ ...b, entries: [] });
+    return out;
+  }
+
+  /**
+   * Build the prompt for a generation of `type` over `chat`.
+   * Dry runs (inspector preview) emit only the events ST emits for its dry runs and never change state.
+   */
+  async buildPrompt(type: GenerationType, chat: ChatMessage[], opts: { quietPrompt?: string; isDryRun?: boolean; skipWIAN?: boolean } = {}): Promise<PromptSnapshot & { assembled: AssembleResult }> {
+    const dryRun = !!opts.isDryRun;
+    if (dryRun) chat = cloneDeep(chat);
+    const metadata = dryRun ? cloneDeep(this.header.chat_metadata) : this.header.chat_metadata;
+    const tools = dryRun ? [] : await this.tools(type);
+    const books = opts.skipWIAN ? [] : await this.loadLore(dryRun);
+    const { injections, around } = await this.activeInjections(dryRun);
+    const latestUser = chat.findLast(m => m.is_user && !m.is_system);
+    const reused = latestUser?.extra?.mytavern?.loreScanned ? latestUser.extra.mytavern.activeLore ?? [] : undefined;
+    const assembled = assemble({
+      groupNames: this.config.groupNames,
+      type,
+      character: this.character,
+      userName: this.config.userName,
+      persona: this.config.persona,
+      chat,
+      metadata: opts.skipWIAN ? { ...metadata, note_prompt: '' } : metadata,
+      chatId: this.chatId,
+      preset: this.config.preset,
+      books,
+      regex: this.regexScripts(),
+      vars: dryRun ? this.vars.fork(chat, metadata) : this.vars,
+      reuseConditional: reused,
+      wiSettings: this.config.wi,
+      injections,
+      forcedLore: this.forcedLore,
+      model: this.config.model,
+      quietPrompt: opts.quietPrompt,
+      tokenizerModel: this.config.tokenizerModel,
+      api: this.config.api,
+      maxContext: this.config.maxContext,
+      maxTokens: this.config.maxTokens,
+      customMacros: dryRun ? undefined : this.deps.customMacros?.(),
+      isDryRun: dryRun,
+    });
+    if (!dryRun) this.forcedLore = [];
+    const { plan } = assembled;
+    for (const a of around) plan.aroundMain.push({ position: a.position, role: a.role, content: a.content, label: `Extension: ${a.key}`, key: a.key });
+    if (!dryRun) await this.events.emit(tavern_events.WORLD_INFO_ACTIVATED, plan.lore.activated);
+
+    const toolNames = tools.map(t => t.name);
+    const result = layoutPrompt(plan, {
+      mode: 'conversation',
+      continuePrefill: this.config.continuePrefill,
+      sendIfEmpty: this.config.sendIfEmpty,
+      // native tools describe themselves; only the text protocol needs explaining in the prompt
+    });
+    let messages = result.messages;
+    const prefix = ['normal', 'regenerate', 'swipe'].includes(type) ? this.substitute(this.config.replyPrefix ?? '') : '';
+    if (prefix) messages.push({ role: 'assistant', content: prefix });
+    const ready = { chat: messages, dryRun };
+    if (!dryRun) await this.events.emit(tavern_events.CHAT_COMPLETION_PROMPT_READY, ready);
+    messages = ready.chat;
+    const afterData = { prompt: messages };
+    if (!dryRun) await this.events.emit(tavern_events.GENERATE_AFTER_DATA, afterData, dryRun);
+    messages = afterData.prompt;
+    // Preview does not run arbitrary extension/template code in the live browser host.
+    return { type, layout: 'conversation', plan, result, messages, tools: toolNames, availableTools: tools, at: Date.now(), assembled };
+  }
+
+  /**
+   * Prompt for Tavern Helper's generate()/generateRaw(): the chat's prompt with temporary
+   * injections, field overrides, a history limit, the user input as the last message, and —
+   * for generateRaw — a custom order of placeholders and literal prompts.
+   */
+  async buildCustomPrompt(opts: CustomPromptOptions): Promise<LLMMessage[]> {
+    if (!this.isolated) return this.fork().buildCustomPrompt(opts);
+    const ov = opts.overrides ?? {};
+    let chat = this.messages;
+    if (ov.chat_history?.prompts) {
+      chat = ov.chat_history.prompts.map(p => ({ name: p.role === 'user' ? this.config.userName : this.charName, is_user: p.role === 'user', is_system: false, mes: p.content, extra: p.role === 'system' ? { type: 'narrator' } : {} }));
+    }
+    // Assemble macros against this request's input, rather than the previous user's suffix.
+    if (!opts.order && opts.userInput) chat = [...chat, {
+      name: this.config.userName, is_user: true, is_system: false, mes: opts.userInput,
+      extra: { mytavern: { schemaVersion: 1, id: crypto.randomUUID() } },
+    }];
+    const saved = this.extensionPrompts;
+    this.extensionPrompts = { ...saved };
+    (opts.injects ?? []).forEach((inj, i) => {
+      this.setExtensionPrompt(`__th_inject_${i}`, inj.content, inj.position === 'none' ? -1 : 1, Number(inj.depth ?? 0), !!inj.should_scan, ROLE_NUM[inj.role ?? 'system'] ?? 0);
+    });
+    const metadata = this.header.chat_metadata;
+    const savedNote = metadata.note_prompt;
+    if (ov.chat_history?.author_note !== undefined) metadata.note_prompt = ov.chat_history.author_note;
+    let snap: PromptSnapshot & { assembled: AssembleResult };
+    try {
+      snap = await this.buildPromptPlanOnly('normal', chat);
+    } finally {
+      this.extensionPrompts = saved;
+      metadata.note_prompt = savedNote;
+    }
+    const { plan } = snap;
+    if (typeof opts.maxChatHistory === 'number' && opts.maxChatHistory >= 0) {
+      const input = !opts.order && opts.userInput ? plan.history.pop() : undefined;
+      plan.history = opts.maxChatHistory === 0 ? [] : plan.history.slice(-opts.maxChatHistory);
+      if (input) plan.history.push(input);
+    }
+    if (ov.chat_history?.with_depth_entries === false) {
+      plan.injections = [];
+      plan.lore.depthEntries = [];
+    }
+    const sectionOverride: Record<string, string | undefined> = {
+      worldInfoBefore: ov.world_info_before,
+      personaDescription: ov.persona_description,
+      charDescription: ov.char_description,
+      charPersonality: ov.char_personality,
+      scenario: ov.scenario,
+      worldInfoAfter: ov.world_info_after,
+    };
+    for (const s of plan.sections) if (sectionOverride[s.identifier] !== undefined) s.content = sectionOverride[s.identifier]!;
+    if (ov.dialogue_examples !== undefined) plan.examples = ov.dialogue_examples ? [{ messages: [{ role: 'system', content: ov.dialogue_examples, name: 'example_assistant' }] }] : [];
+    const userInput = opts.userInput ?? '';
+
+    if (!opts.order) {
+      plan.history.forEach((h, i) => (h.depth = plan.history.length - i - 1));
+      return layoutPrompt(plan, { mode: 'classic' }).messages;
+    }
+
+    // generateRaw: placeholders in the caller's order
+    const sectionText = (id: string) => plan.sections.find(s => s.identifier === id)?.content ?? '';
+    const historyMsgs = (): LLMMessage[] => {
+      const histPlan: PromptPlan = { ...plan, sections: [{ identifier: 'chatHistory', name: 'Chat History', kind: 'history', role: 'system', content: '', marker: true, systemPrompt: true, anchor: 'request', dynamic: true }], anchored: {}, examples: [], aroundMain: [], newChatPrompt: '' };
+      return layoutPrompt(histPlan, { mode: 'classic' }).messages;
+    };
+    const exampleText = () => plan.examples.map(e => e.messages.map(m => m.content).join('\n')).join('\n');
+    const out: LLMMessage[] = [];
+    for (const item of opts.order) {
+      if (typeof item !== 'string') {
+        out.push({ role: item.role, content: this.substitute(item.content ?? '') });
+        continue;
+      }
+      switch (item) {
+        case 'world_info_before':
+          if (sectionOverride.worldInfoBefore ?? plan.lore.worldInfoBefore) out.push({ role: 'system', content: sectionOverride.worldInfoBefore ?? plan.lore.worldInfoBefore });
+          break;
+        case 'world_info_after':
+          if (sectionOverride.worldInfoAfter ?? plan.lore.worldInfoAfter) out.push({ role: 'system', content: sectionOverride.worldInfoAfter ?? plan.lore.worldInfoAfter });
+          break;
+        case 'persona_description':
+          if (sectionOverride.personaDescription ?? this.config.persona?.description) out.push({ role: 'system', content: sectionOverride.personaDescription ?? this.substitute(this.config.persona?.description ?? '') });
+          break;
+        case 'char_description':
+          if (sectionOverride.charDescription ?? this.character.data.description) out.push({ role: 'system', content: sectionOverride.charDescription ?? this.substitute(this.character.data.description ?? '') });
+          break;
+        case 'char_personality':
+          if (sectionOverride.charPersonality ?? this.character.data.personality) out.push({ role: 'system', content: sectionOverride.charPersonality ?? sectionText('charPersonality') ?? this.substitute(this.character.data.personality) });
+          break;
+        case 'scenario':
+          if (sectionOverride.scenario ?? this.character.data.scenario) out.push({ role: 'system', content: sectionOverride.scenario ?? (sectionText('scenario') || this.substitute(this.character.data.scenario)) });
+          break;
+        case 'dialogue_examples': {
+          const t = exampleText();
+          if (t) out.push({ role: 'system', content: t });
+          break;
+        }
+        case 'chat_history':
+          out.push(...historyMsgs());
+          break;
+        case 'user_input':
+          if (userInput) out.push({ role: 'user', content: userInput });
+          break;
+      }
+    }
+    return out.filter(m => m.content);
+  }
+
+  /** Assemble without layout (and without the prompt-ready events), for custom prompt building. */
+  private async buildPromptPlanOnly(type: GenerationType, chat: ChatMessage[]): Promise<PromptSnapshot & { assembled: AssembleResult }> {
+    const books = await this.loadLore(false);
+    const { injections, around } = await this.activeInjections();
+    const assembled = assemble({
+      type,
+      character: this.character,
+      userName: this.config.userName,
+      persona: this.config.persona,
+      chat,
+      metadata: this.header.chat_metadata,
+      chatId: this.chatId,
+      preset: this.config.preset,
+      books,
+      regex: this.regexScripts(),
+      vars: this.vars,
+      wiSettings: this.config.wi,
+      injections,
+      model: this.config.model,
+      maxContext: this.config.maxContext,
+      tokenizerModel: this.config.tokenizerModel,
+      maxTokens: this.config.maxTokens,
+      customMacros: this.deps.customMacros?.(),
+    });
+    for (const a of around) assembled.plan.aroundMain.push({ position: a.position, role: a.role, content: a.content, label: `Extension: ${a.key}`, key: a.key });
+    return { type, layout: 'classic', plan: assembled.plan, result: layoutPrompt(assembled.plan, { mode: 'classic' }), messages: [], tools: [], at: Date.now(), assembled };
+  }
+
+  /** CHAT_COMPLETION_SETTINGS_READY for requests made outside a normal generation (Tavern Helper generate). */
+  prepareRequest(messages: LLMMessage[], type: GenerationType = 'normal', jsonSchema?: unknown, overrides?: Partial<LLMRequest>) {
+    return this.settingsReady(messages, type, jsonSchema, undefined, overrides);
+  }
+
+  get streamFn(): StreamFn {
+    return this.deps.stream;
+  }
+
+  /** Prompt preview for the inspector; does not mutate chat state. */
+  async preview(): Promise<PromptSnapshot> {
+    const last = this.messages[this.messages.length - 1];
+    const chat = last && !last.is_user ? this.messages : this.messages;
+    return this.buildPrompt('normal', chat, { isDryRun: true });
+  }
+
+  /** ST's generate_data for CHAT_COMPLETION_SETTINGS_READY; listeners may rewrite `messages`. */
+  private async settingsReady(messages: LLMMessage[], type: GenerationType, jsonSchema?: unknown, available?: AgentTool[], overrides?: Partial<LLMRequest>): Promise<{ messages: LLMMessage[]; tools?: AgentTool[]; request: Omit<LLMRequest, 'messages' | 'tools'> }> {
+    const r = { ...this.config.request, ...overrides };
+    if (r.stop && this.config.stoppingStringsMacro !== false) r.stop = r.stop.map(text => this.substitute(text));
+    const data: Record<string, any> = {
+      type,
+      messages,
+      model: r.model ?? this.config.model,
+      temperature: r.temperature,
+      frequency_penalty: r.frequency_penalty,
+      presence_penalty: r.presence_penalty,
+      top_p: r.top_p,
+      top_k: r.top_k,
+      max_tokens: r.max_tokens ?? this.config.maxTokens,
+      stream: true,
+      logit_bias: {},
+      stop: r.stop ?? [],
+      chat_completion_source: this.config.api === 'anthropic' ? 'claude' : 'custom',
+      n: 1,
+      user_name: this.config.userName,
+      char_name: this.charName,
+      group_names: this.config.groupNames ?? [],
+      include_reasoning: true,
+      reasoning_effort: r.reasoning_effort,
+      json_schema: r.json_schema,
+      response_format: r.response_format,
+      ...(available?.length ? { tools: available.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })), tool_choice: 'auto' } : {}),
+      ...(jsonSchema ? { json_schema: jsonSchema } : {}),
+    };
+    await this.events.emit(tavern_events.CHAT_COMPLETION_SETTINGS_READY, data);
+    const out = (Array.isArray(data.messages) ? data.messages : messages).map((m: any) => ({
+      ...m,
+      ...(Array.isArray(m.content) ? { blocks: cloneDeep(m.content) } : {}),
+      content: typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.filter((p: any) => p?.type === 'text').map((p: any) => p.text).join('\n') : String(m.content ?? ''),
+    })) as LLMMessage[];
+    const selectedTools = available === undefined ? undefined : (data.tools ?? []).map((def: any) => {
+      const d = def.function ?? def;
+      const tool = available.find(t => t.name === d.name);
+      if (!tool) throw new Error(`Request hook supplied an unregistered tool: ${d.name}`);
+      return { ...tool, description: d.description ?? tool.description, parameters: d.parameters ?? tool.parameters };
+    });
+    return {
+      messages: out,
+      tools: selectedTools,
+      request: {
+        ...r,
+        model: data.model ?? r.model,
+        temperature: data.temperature,
+        top_p: data.top_p,
+        top_k: data.top_k,
+        json_schema: data.json_schema,
+        response_format: data.response_format,
+        tool_choice: data.tool_choice,
+        frequency_penalty: data.frequency_penalty,
+        presence_penalty: data.presence_penalty,
+        max_tokens: data.max_tokens,
+        stop: Array.isArray(data.stop) && data.stop.length ? data.stop : r.stop,
+        reasoning_effort: data.reasoning_effort ?? r.reasoning_effort,
+      },
+    };
+  }
+
+  // ---- chat operations ------------------------------------------------------------------
+
+  /** ST sendMessageAsUser: regex + macros, append, MESSAGE_SENT, render, USER_MESSAGE_RENDERED. */
+  async sendUserMessage(text: string, opts: { insertAt?: number; name?: string; compact?: boolean } = {}): Promise<number> {
+    const content = this.substitute(this.regexed(text, RegexPlacement.USER_INPUT));
+    const msg: ChatMessage = {
+      name: opts.name ?? this.config.userName,
+      is_user: true,
+      is_system: false,
+      send_date: new Date().toISOString(),
+      mes: content,
+      extra: { isSmallSys: !!opts.compact },
+    };
+    messageContext(msg);
+    if (this.config.persona?.avatar) msg.force_avatar = `User Avatars/${this.config.persona.avatar}`;
+    this.header.chat_metadata.tainted = true;
+    let id: number;
+    if (typeof opts.insertAt === 'number' && opts.insertAt >= 0 && opts.insertAt < this.messages.length) {
+      this.messages.splice(opts.insertAt, 0, msg);
+      id = opts.insertAt;
+      this.touch();
+      await this.events.emit(tavern_events.MESSAGE_SENT, id);
+      this.ui?.inserted(id);
+    } else {
+      this.messages.push(msg);
+      id = this.messages.length - 1;
+      this.touch();
+      await this.events.emit(tavern_events.MESSAGE_SENT, id);
+      this.ui?.added(id);
+    }
+    await this.events.emit(tavern_events.USER_MESSAGE_RENDERED, id);
+    return id;
+  }
+
+  /** Append a message from another source (narrator, script) and fire ST's events for it. */
+  async addMessage(msg: ChatMessage, opts: { insertBefore?: number; type?: string; emit?: boolean } = {}): Promise<number> {
+    messageContext(msg);
+    let id: number;
+    if (typeof opts.insertBefore === 'number' && opts.insertBefore < this.messages.length) {
+      this.messages.splice(Math.max(0, opts.insertBefore), 0, msg);
+      id = Math.max(0, opts.insertBefore);
+      this.touch();
+      this.ui?.inserted(id);
+    } else {
+      this.messages.push(msg);
+      id = this.messages.length - 1;
+      this.touch();
+      this.ui?.added(id);
+    }
+    if (opts.emit !== false) {
+      await this.events.emit(msg.is_user ? tavern_events.MESSAGE_SENT : tavern_events.MESSAGE_RECEIVED, id, opts.type ?? 'extension');
+      await this.events.emit(msg.is_user ? tavern_events.USER_MESSAGE_RENDERED : tavern_events.CHARACTER_MESSAGE_RENDERED, id, opts.type ?? 'extension');
+    }
+    return id;
+  }
+
+  /** Send a message and generate a reply. Empty text just triggers a reply. */
+  async send(text: string): Promise<void> {
+    if (this.generating) return;
+    await this.generate('normal', { userInput: text });
+  }
+
+  async generate(type: GenerationType = 'normal', opts: GenerateOptions = {}): Promise<string> {
+    if (this.groupGenerate && !opts.groupSingle && !this.isBackground) return this.groupGenerate(type, opts);
+    if (type === 'quiet' && !this.isolated) {
+      const background = this.fork();
+      this.backgrounds.add(background);
+      try {
+        if (opts.forceChid !== undefined) await this.deps.configureCharacter?.(background, opts.forceChid);
+        const text = await background.generate(type, { ...opts, quietToLoud: false });
+        if (opts.quietToLoud && text && !this.closed && !background.wasStopped) await this.addMessage({ name: opts.quietName || this.charName, is_user: false, mes: text }, { type: 'quiet' });
+        return text;
+      } finally { this.backgrounds.delete(background); }
+    }
+    if (this.generating) throw new Error('a generation is already running');
+    if (this.closed) throw new Error('chat is closed');
+    let finishOperation!: () => void;
+    this.settled = new Promise(resolve => { finishOperation = resolve; });
+    this.wasStopped = false;
+    this.generating = true;
+    this.lastError = null;
+    this.abort = new AbortController();
+    const signal = this.abort.signal;
+    const externalAbort = () => this.abort?.abort();
+    opts.signal?.addEventListener('abort', externalAbort);
+    if (opts.signal?.aborted) externalAbort();
+    const started = new Date().toISOString();
+    let targetIndex = -1;
+    let swipeId = 0;
+    let continueBase = '';
+    let continueOriginal = '';
+    let releasePreparation: (() => void) | undefined;
+    const stOptions = {
+      automatic_trigger: !!opts.automatic_trigger,
+      force_name2: false,
+      quiet_prompt: opts.quietPrompt ?? '',
+      quietToLoud: !!opts.quietToLoud,
+      skipWIAN: !!opts.skipWIAN,
+      force_chid: undefined,
+      signal,
+      quietImage: undefined,
+      quietName: opts.quietName,
+      depth: 0,
+    };
+    this.ui?.generating(true);
+    this.notify();
+
+    try {
+      releasePreparation = this.beginPromptPreparation();
+      await this.events.emit(tavern_events.GENERATION_STARTED, type, stOptions, false);
+      const input = opts.userInput ?? '';
+      if (input.trim().startsWith('/') && type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && this.deps.hooks?.processCommands) {
+        if (await this.deps.hooks.processCommands(input, this)) return '';
+      }
+      await this.events.emit(tavern_events.GENERATION_AFTER_COMMANDS, type, stOptions, false);
+      this.header.chat_metadata.tainted = true;
+
+      // regenerate: like ST, the last reply is deleted and a fresh one generated
+      const last0 = this.messages[this.messages.length - 1];
+      if (type === 'regenerate' && last0 && !last0.is_user && this.messages.length > 1) {
+        this.messages.pop();
+        const id = last0.extra?.mytavern?.id;
+        if (id) this.messages.splice(0, this.messages.length, ...this.messages.filter(m => m.extra?.mytavern?.responseId !== id));
+        this.touch();
+        this.ui?.reloaded();
+        await this.events.emit(tavern_events.MESSAGE_DELETED, this.messages.length);
+      }
+
+      if (input && type !== 'quiet' && type !== 'impersonate' && type !== 'swipe' && type !== 'regenerate') {
+        await this.sendUserMessage(input);
+      } else if (!input && type === 'normal' && this.config.sendIfEmpty?.trim() && !opts.automatic_trigger) {
+        const last = this.messages[this.messages.length - 1];
+        if (last && !last.is_user) await this.sendUserMessage(this.config.sendIfEmpty.trim());
+      }
+
+      // the greeting follows settings changes (ST substitutes chat[0] before every generation)
+      if (this.messages.length && !this.messages[0].is_user) {
+        const m0 = this.messages[0];
+        const sub = this.substitute(m0.mes);
+        if (sub !== m0.mes) {
+          m0.mes = sub;
+          syncSwipe(m0);
+        }
+      }
+
+      let chatForPrompt = this.messages;
+      const last = this.messages[this.messages.length - 1];
+      if (type === 'swipe' && last && !last.is_user) {
+        const responseId = messageContext(last).id;
+        targetIndex = this.messages.length - 1;
+        chatForPrompt = this.messages.slice(0, targetIndex).filter(m => m.extra?.mytavern?.responseId !== responseId);
+        swipeId = addSwipe(last, '', { api: this.config.api, model: this.config.model });
+        messageContext(last).id = responseId;
+        this.ui?.updated(targetIndex);
+      } else if (type === 'continue' && last && !last.is_user) {
+        targetIndex = this.messages.length - 1;
+        swipeId = swipeIndex(last);
+        continueOriginal = last.mes;
+        continueBase = last.mes && !/\s$/.test(last.mes) ? last.mes + (this.config.continuePostfix ?? '') : last.mes;
+      }
+
+      const snapshot = await this.buildPrompt(type, chatForPrompt, { quietPrompt: opts.quietPrompt, skipWIAN: opts.skipWIAN });
+      this.lastPrompt = snapshot;
+
+      if (type === 'impersonate' || type === 'quiet') {
+        const { messages, request } = await this.settingsReady(snapshot.messages, type, opts.jsonSchema, undefined, {
+          ...(opts.responseLength && opts.responseLength > 0 ? { max_tokens: opts.responseLength } : {}),
+          ...(opts.stoppingStrings ? { stop: [...(this.config.request.stop ?? []), ...opts.stoppingStrings] } : {}),
+        });
+        if (opts.prefill) messages.push({ role: 'assistant', content: this.substitute(opts.prefill) });
+        releasePreparation(); releasePreparation = undefined;
+        const res = await runAgent({
+          tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
+          messages: postProcess(messages, this.config.postProcessing, { charName: this.charName, userName: this.config.userName }, false),
+          tools: [],
+          toolMode: 'off',
+          host: this.toolHost(),
+          stream: this.deps.stream,
+          request,
+          signal,
+        });
+        if (opts.trimToSentence) { const { trimToEndSentence } = await import('./stscript-values'); res.text = trimToEndSentence(res.text); }
+        if (type === 'impersonate') await this.events.emit(tavern_events.IMPERSONATE_READY, res.text);
+        if (type === 'quiet' && opts.quietToLoud && res.text) {
+          await this.addMessage({ name: this.charName, is_user: false, is_system: false, send_date: new Date().toISOString(), mes: res.text, extra: { api: this.config.api, model: this.config.model } }, { type: 'quiet' });
+        }
+        return res.text;
+      }
+
+      // create the target message for a normal generation
+      if (targetIndex === -1) {
+        const msg: ChatMessage = {
+          name: this.charName,
+          ...(this.config.messageAvatar ? { original_avatar: this.config.messageAvatar, force_avatar: `/thumbnail?type=avatar&file=${encodeURIComponent(this.config.messageAvatar)}` } : {}),
+          is_user: false,
+          is_system: false,
+          send_date: started,
+          mes: '',
+          extra: { api: this.config.api, model: this.config.model, ...(this.config.generationId ? { gen_id: this.config.generationId } : {}) },
+          swipes: [''],
+          swipe_id: 0,
+          swipe_info: [{ send_date: started, gen_started: started, extra: {} }],
+        };
+        this.messages.push(msg);
+        targetIndex = this.messages.length - 1;
+        swipeId = 0;
+        this.ui?.added(targetIndex);
+      }
+
+      const target = this.messages[targetIndex];
+      const tools = snapshot.availableTools ?? [];
+
+      if (type !== 'continue') continueBase = this.substitute(opts.prefill ?? this.config.replyPrefix ?? '');
+      this.streaming = { index: targetIndex, swipe: swipeId, text: '', reasoning: '', steps: [], type, base: continueBase };
+      this.notify();
+
+      const onEvent = (e: AgentEvent) => {
+        const s = this.streaming;
+        if (!s) return;
+        if (e.type === 'text') {
+          s.text += e.delta;
+          void this.events.emit(tavern_events.STREAM_TOKEN_RECEIVED, s.base + s.text);
+        } else if (e.type === 'reasoning') s.reasoning += e.delta;
+        else if (e.type === 'tool_start') s.activeTool = e.call;
+        else if (e.type === 'tool_end') {
+          s.activeTool = undefined;
+          const step = s.steps[s.steps.length - 1] ?? (s.steps.push({}), s.steps[s.steps.length - 1]);
+          (step.toolCalls ??= []).push(e.call);
+        } else if (e.type === 'step' && e.index > 0) s.steps.push({});
+        this.ui?.streaming(s.index);
+        this.notify();
+      };
+
+      const operationId = type === 'continue' ? messageContext(target).operationId ?? crypto.randomUUID() : crypto.randomUUID();
+      const responseId = messageContext(target).id;
+      Object.assign(messageContext(target), { operationId, responseId });
+      let currentTarget = target;
+      let currentBase = continueBase;
+      let currentSnapshot = snapshot;
+      const commitLore = (snap: PromptSnapshot, sent: LLMMessage[]) => {
+        const user = this.messages.findLast(m => m.is_user && !m.is_system);
+        if (!user) return;
+        const meta = messageContext(user);
+        for (const { anchor, sig, sourcePrefix } of snap.result.newAnchored) {
+          (meta.anchored ??= {})[anchor] = { sig, messages: cloneDeep(sent.filter(m => m.sourceId?.startsWith(sourcePrefix)).map(({ cache, ...m }) => m)) };
+        }
+        meta.loreScanned = true;
+        meta.activeLore = snap.plan.lore.conditional.map(loreId);
+        meta.lore ??= [];
+        for (const l of snap.result.newLore) if (!meta.lore.some(x => x.id === l.id)) {
+          const rendered = sent.find(m => m.sourceId === `lore-${l.id}`);
+          if (rendered) meta.lore.push({ ...l, content: rendered.content });
+        }
+      };
+      const result = await runAgent({
+        tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
+        messages: snapshot.messages, tools, toolMode: this.config.toolMode,
+        textGuide: tools.length ? toolGuide(tools) : undefined,
+        host: { signal }, stream: this.deps.stream, request: this.config.request,
+        maxSteps: this.config.maxSteps, contextLimit: this.config.maxContext, signal, onEvent,
+        onTool: async call => {
+          currentTarget.mes = currentBase + (this.streaming?.text ?? '');
+          const audit = messageContext(currentTarget).audit ??= [];
+          const at = audit.findIndex(c => c.id === call.id);
+          if (at < 0) audit.push(cloneDeep(call)); else audit[at] = cloneDeep(call);
+          await this.flush();
+        },
+        prepareStep: async index => {
+          if (index > 0) {
+            releasePreparation = this.beginPromptPreparation();
+            await this.events.emit(tavern_events.GENERATION_AFTER_COMMANDS, 'normal', { ...stOptions, depth: index }, false);
+            signal.throwIfAborted();
+            currentSnapshot = await this.buildPrompt('normal', this.messages.filter(m => m !== currentTarget && isActiveMessage(m, this.messages)));
+            if (!currentSnapshot.plan.sections.some(s => s.marker && s.kind === 'history')) throw new Error('Chat History must be enabled to continue a tool operation');
+          }
+          const ready = await this.settingsReady(currentSnapshot.messages, index ? 'normal' : type, opts.jsonSchema, currentSnapshot.availableTools ?? [], {
+            ...(opts.responseLength && opts.responseLength > 0 ? { max_tokens: opts.responseLength } : {}),
+            ...(opts.stoppingStrings ? { stop: [...(this.config.request.stop ?? []), ...opts.stoppingStrings] } : {}),
+          });
+          signal.throwIfAborted();
+          const available = ready.tools ?? [];
+          const sent = postProcess(ready.messages, this.config.postProcessing, { charName: this.charName, userName: this.config.userName }, true);
+          const tokenizerModel = ready.request.model === this.config.model
+            ? this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api)
+            : getTokenizerModel(ready.request.model, this.config.api);
+          const count = countMessagesTokens(sent, tokenizerModel) + (available.length ? countTokens(JSON.stringify(available.map(t => ({ name: t.name, description: t.description, parameters: t.parameters }))), tokenizerModel) : 0);
+          if (count + (ready.request.max_tokens ?? this.config.maxTokens) > this.config.maxContext) throw new Error('Final prompt and tools exceed the context budget');
+          commitLore(currentSnapshot, ready.messages);
+          this.lastPrompt = { ...currentSnapshot, messages: sent };
+          await this.flush();
+          releasePreparation?.(); releasePreparation = undefined;
+          return { messages: sent, tools: available, request: ready.request };
+        },
+        onStep: async (step, index) => {
+          // an empty continuation leaves the message without the added postfix
+          currentTarget.mes = this.regexed(step.text ? currentBase + step.text : currentBase === continueBase ? continueOriginal : currentBase, RegexPlacement.AI_OUTPUT);
+          currentTarget.extra ??= {};
+          currentTarget.extra.reasoning = step.reasoning;
+          if (step.signature) currentTarget.extra.reasoning_signature = step.signature;
+          const calls = step.toolCalls ?? [];
+          if (!calls.length) { syncSwipe(currentTarget); this.touch(); return; }
+          delete messageContext(currentTarget).audit; // transferred to the tool record below
+          // Each completed model/tool step is durable before requesting the next step.
+          const hasText = !!currentTarget.mes;
+          if (hasText) {
+            Object.assign(messageContext(currentTarget), { id: crypto.randomUUID(), responseId, operationId, intermediate: true });
+            syncSwipe(currentTarget);
+            await this.events.emit(tavern_events.MESSAGE_RECEIVED, targetIndex, type);
+            this.ui?.updated(targetIndex);
+            await this.events.emit(tavern_events.CHARACTER_MESSAGE_RENDERED, targetIndex, type);
+          } else { this.messages.splice(targetIndex, 1); this.ui?.removed(targetIndex, 1); }
+          const ordinary = calls.filter(c => !c.stealth);
+          if (ordinary.length && !calls.some(c => c.stealth)) {
+            const invocations = ordinary.map(c => ({ id: c.id, name: c.name, parameters: JSON.stringify(c.args), result: c.result ?? 'Error: result unavailable', error: !!c.error, reasoning: step.reasoning, signature: step.signature }));
+            const record: ChatMessage = { name: 'SillyTavern System', is_user: false, is_system: true, mes: ordinary.map(c => `${c.name}: ${c.result ?? c.error ?? ''}`).join('\n'),
+              extra: { isSmallSys: true, api: this.config.api, model: this.config.model, tool_invocations: invocations,
+                mytavern: { schemaVersion: 1, id: crypto.randomUUID(), responseId, operationId, intermediate: true, audit: calls } } };
+            this.messages.push(record);
+            await this.events.emit(tavern_events.TOOL_CALLS_PERFORMED, invocations);
+            this.ui?.added(this.messages.length - 1);
+            await this.events.emit(tavern_events.TOOL_CALLS_RENDERED, invocations);
+          }
+          const next: ChatMessage = { name: this.charName, is_user: false, mes: '', send_date: started,
+            ...(this.config.messageAvatar ? { original_avatar: this.config.messageAvatar, force_avatar: `/thumbnail?type=avatar&file=${encodeURIComponent(this.config.messageAvatar)}` } : {}),
+            variables: cloneDeep(this.messages.at(-1)?.extra?.tool_invocations && this.messages.at(-1)?.variables ? this.messages.at(-1)!.variables : currentTarget.variables),
+            extra: { ...cloneDeep(currentTarget.extra), api: this.config.api, model: this.config.model, mytavern: { schemaVersion: 1, id: responseId, responseId, operationId, audit: calls.some(c => c.stealth) ? calls : undefined } } };
+          // Keep the response candidate's swipe arrays at its final narrative message.
+          if (type === 'swipe') {
+            next.swipes = currentTarget.swipes; next.swipe_info = currentTarget.swipe_info; next.swipe_id = currentTarget.swipe_id;
+          }
+          this.messages.push(next); currentTarget = next; targetIndex = this.messages.length - 1; currentBase = '';
+          this.ui?.added(targetIndex);
+          this.streaming = { index: targetIndex, swipe: swipeId, text: '', reasoning: '', steps: [], type, base: '' };
+          await this.flush();
+        },
+      });
+      if (result.toolMode !== this.config.toolMode && this.config.toolMode === 'native') this.config.toolMode = result.toolMode;
+
+      const final = this.messages[targetIndex];
+      const text = final?.mes ?? '';
+      if (final) {
+        final.extra ??= {};
+        if (!text) { final.is_system = true; final.name = 'SillyTavern System'; }
+        final.extra.agent = { layout: 'conversation', usage: result.usage, lore: snapshot.plan.lore.activated.map(loreId) };
+        final.gen_started = started; final.gen_finished = new Date().toISOString();
+        syncSwipe(final);
+      }
+      this.streaming = null;
+      this.touch();
+      if (text) {
+        await this.events.emit(tavern_events.MESSAGE_RECEIVED, targetIndex, type);
+        this.ui?.updated(targetIndex);
+        await this.events.emit(tavern_events.CHARACTER_MESSAGE_RENDERED, targetIndex, type);
+      }
+      await this.flush();
+      return text;
+    } catch (err) {
+      const aborted = signal.aborted;
+      if (!aborted) this.lastError = (err as Error).message;
+      // keep partial output when stopped; drop the empty placeholder on failure
+      const s = this.streaming;
+      if (s && targetIndex >= 0) {
+        const target = this.messages[targetIndex];
+        if (s.text.trim()) {
+          target.mes = s.base + s.text;
+          if (s.reasoning) target.extra = { ...(target.extra ?? {}), reasoning: s.reasoning };
+          syncSwipe(target);
+          this.ui?.updated(targetIndex);
+          if (aborted) {
+            await this.events.emit(tavern_events.MESSAGE_RECEIVED, targetIndex, type);
+            await this.events.emit(tavern_events.CHARACTER_MESSAGE_RENDERED, targetIndex, type);
+          }
+        } else if ((type === 'normal' || type === 'regenerate') && !target.mes) {
+          // Keep the owner of already committed tool steps, even if the final request failed.
+          const id = target.extra?.mytavern?.id;
+          if (id && this.messages.some(m => m.extra?.mytavern?.intermediate && m.extra.mytavern.responseId === id)) {
+            target.is_system = true;
+            syncSwipe(target);
+          } else { this.messages.splice(targetIndex, 1); this.ui?.removed(targetIndex, 1); }
+        } else if (type === 'swipe') {
+          this.deleteSwipe(targetIndex, swipeId, false);
+          this.ui?.updated(targetIndex);
+        } else if (type === 'continue') {
+          target.mes = continueOriginal;
+          this.ui?.updated(targetIndex);
+        }
+      }
+      if (aborted) await this.events.emit(tavern_events.GENERATION_STOPPED);
+      if (!aborted) throw err;
+      return s?.text ?? '';
+    } finally {
+      releasePreparation?.();
+      this.wasStopped = signal.aborted;
+      this.streaming = null;
+      this.generating = false;
+      this.abort = null;
+      opts.signal?.removeEventListener('abort', externalAbort);
+      this.touch();
+      this.ui?.generating(false);
+      try {
+        await this.flush();
+        if (type !== 'quiet') await this.events.emit(tavern_events.GENERATION_ENDED, this.messages.length);
+      } finally { finishOperation(); }
+    }
+  }
+
+  stop(): void {
+    this.groupStop?.();
+    this.abort?.abort();
+    for (const background of this.backgrounds) background.stop();
+  }
+
+  async stopAndWait(): Promise<void> { this.stop(); await Promise.all([this.settled, this.groupOperation, ...[...this.backgrounds].map(s => s.settled)]); }
+
+  private toolHost(): ToolHost { return { signal: this.abort?.signal }; }
+
+  // ---- swipes / edits ------------------------------------------------------------------------
+
+  async swipe(index: number, direction: 'left' | 'right'): Promise<void> {
+    const msg = this.messages[index];
+    if (!msg || msg.is_user || this.generating) return;
+    ensureSwipes(msg);
+    const cur = swipeIndex(msg);
+    if (direction === 'left') {
+      if (cur === 0) return;
+      selectSwipe(msg, cur - 1);
+    } else if (cur < msg.swipes!.length - 1) {
+      selectSwipe(msg, cur + 1);
+    } else {
+      // past the last swipe: generate a new one (only for the last message, like ST)
+      if (index !== this.messages.length - 1) return;
+      if (index === 0) return;
+      await this.events.emit(tavern_events.MESSAGE_SWIPED, index);
+      await this.generate('swipe');
+      return;
+    }
+    this.touch();
+    this.ui?.reloaded();
+    await this.events.emit(tavern_events.MESSAGE_SWIPED, index);
+  }
+
+  /** Jump to a given swipe. */
+  async setSwipe(index: number, swipeId: number): Promise<void> {
+    const msg = this.messages[index];
+    if (!msg) return;
+    ensureSwipes(msg);
+    if (swipeId < 0 || swipeId >= msg.swipes!.length || swipeId === swipeIndex(msg)) return;
+    selectSwipe(msg, swipeId);
+    this.touch();
+    this.ui?.reloaded();
+    await this.events.emit(tavern_events.MESSAGE_SWIPED, index);
+  }
+
+  deleteSwipe(index: number, swipeId: number, emit = true): void {
+    const msg = this.messages[index];
+    if (!msg?.swipes || msg.swipes.length <= 1) return;
+    msg.swipes.splice(swipeId, 1);
+    msg.swipe_info?.splice(swipeId, 1);
+    if (Array.isArray(msg.variables)) msg.variables.splice(swipeId, 1);
+    const next = Math.min(swipeId, msg.swipes.length - 1);
+    msg.swipe_id = next;
+    msg.mes = msg.swipes[next];
+    if (msg.swipe_info?.[next]?.extra) msg.extra = cloneDeep(msg.swipe_info[next].extra);
+    this.touch();
+    if (emit) {
+      this.ui?.updated(index);
+      void (async () => {
+        await this.events.emit(tavern_events.MESSAGE_SWIPE_DELETED, { messageId: index, swipeId, newSwipeId: next });
+        await this.events.emit(tavern_events.MESSAGE_UPDATED, index);
+      })();
+    }
+  }
+
+  async editMessage(index: number, text: string): Promise<void> {
+    const msg = this.messages[index];
+    if (!msg) return;
+    const placement = msg.is_user ? RegexPlacement.USER_INPUT : RegexPlacement.AI_OUTPUT;
+    msg.mes = this.regexed(text, placement, { isEdit: true });
+    syncSwipe(msg);
+    this.touch();
+    await this.events.emit(tavern_events.MESSAGE_EDITED, index);
+    this.ui?.updated(index);
+    await this.events.emit(tavern_events.MESSAGE_UPDATED, index);
+  }
+
+  async editReasoning(index: number, text: string): Promise<void> {
+    const msg = this.messages[index];
+    if (!msg) return;
+    msg.extra = { ...(msg.extra ?? {}), reasoning: text };
+    if (!text) delete msg.extra.reasoning;
+    syncSwipe(msg);
+    this.touch();
+    this.ui?.updated(index);
+    await this.events.emit(text ? tavern_events.MESSAGE_REASONING_EDITED : tavern_events.MESSAGE_REASONING_DELETED, index);
+    await this.events.emit(tavern_events.MESSAGE_UPDATED, index);
+  }
+
+  async deleteMessages(from: number, count = 1): Promise<void> {
+    if (from < 0 || from >= this.messages.length) return;
+    const n = Math.min(count, this.messages.length - from);
+    this.messages.splice(from, n);
+    this.touch();
+    this.ui?.removed(from, n);
+    await this.events.emit(tavern_events.MESSAGE_DELETED, this.messages.length);
+  }
+
+  async moveMessage(index: number, direction: -1 | 1): Promise<void> {
+    const to = index + direction;
+    if (to < 0 || to >= this.messages.length || index < 0 || index >= this.messages.length) return;
+    const [m] = this.messages.splice(index, 1);
+    this.messages.splice(to, 0, m);
+    this.touch();
+    this.ui?.moved(index, to);
+    await this.events.emit(tavern_events.MESSAGE_UPDATED, Math.min(index, to));
+    await this.events.emit(tavern_events.MESSAGE_UPDATED, Math.max(index, to));
+  }
+
+  async setHidden(index: number, hidden: boolean): Promise<void> {
+    const msg = this.messages[index];
+    if (!msg) return;
+    msg.is_system = hidden;
+    this.touch();
+    this.ui?.updated(index);
+    await this.events.emit(tavern_events.MESSAGE_UPDATED, index);
+  }
+}
+
+/** Build the first message of a new chat from the card's greetings (ST `getFirstMessage`). */
+export function createGreetingMessage(character: Character, substitute: (s: string) => string, regex: (s: string) => string): ChatMessage | null {
+  const first = character.data.first_mes ?? '';
+  const alts = character.data.alternate_greetings ?? [];
+  if (!first && !alts.length) return null;
+  const now = new Date().toISOString();
+  const swipes = [first, ...alts].map(g => regex(substitute(g)));
+  if (!first) swipes.shift();
+  const msg: ChatMessage = {
+    name: character.name,
+    is_user: false,
+    is_system: false,
+    send_date: now,
+    mes: swipes[0],
+    extra: {},
+  };
+  if (alts.length) {
+    msg.swipes = swipes;
+    msg.swipe_id = 0;
+    msg.swipe_info = swipes.map(() => ({ send_date: now, extra: {} }));
+  }
+  return msg;
+}

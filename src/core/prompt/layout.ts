@@ -1,0 +1,236 @@
+/** Compile the preset around complete history. Only world-book @depth is migrated. */
+import type { LLMMessage, LLMRole } from '../llm/types';
+import { countMessagesTokens } from '../tokens';
+import type { PlanInjection, PlanMessage, PromptPlan, RenderedBlock, SectionKind } from './plan';
+import type { InjectedLore, Role } from '../st/types';
+import { WIPosition } from '../st/types';
+import type { ScannedEntry } from '../worldinfo/scan';
+import { ANCHORS } from './anchors';
+
+/** Old values remain readable; both now use the same ST-compatible non-WI layout. */
+export type LayoutMode = 'tail' | 'classic' | 'conversation';
+export interface LayoutOptions { mode?: LayoutMode; sendIfEmpty?: string; continuePrefill?: boolean; toolGuide?: string }
+export interface LoreDecision {
+  id: string; title: string; blue: boolean; position: number;
+  status: 'prompt' | 'history' | 'new';
+}
+export interface LayoutResult {
+  messages: LLMMessage[]; blocks: RenderedBlock[]; includedHistory: number; totalHistory: number;
+  tokens: number; newLore: InjectedLore[]; historyLoreIds: string[]; lore: LoreDecision[];
+  /** turn-evaluated anchors rendered by this request, to save on the latest input */
+  newAnchored: Array<{ anchor: string; sig: string; sourcePrefix: string }>;
+}
+interface Msg extends LLMMessage { identifier: string; label: string; kind: SectionKind; injected?: boolean; lore?: InjectedLore[] }
+const roleFromNumber = (n: number | null): Role => n === 1 ? 'user' : n === 2 ? 'assistant' : 'system';
+export const loreId = (e: { world: string; uid: number }) => `${e.world}#${e.uid}`;
+export const loreTitle = (e: ScannedEntry) => e.comment || e.key?.[0] || `#${e.uid}`;
+export const isBlue = (e: ScannedEntry) => !!e.constant;
+export const isDynamicEntry = (e: ScannedEntry) => /\{\{|<%/.test(e.rawContent ?? e.content);
+export function injectIntoHistory<T>(
+  reversed: T[],
+  injections: PlanInjection[],
+  make: (inj: { role: Role; content: string; label: string; kind: SectionKind; key: string }) => T,
+): T[] {
+  const messages = [...reversed];
+  let inserted = 0;
+  const maxDepth = Math.max(-1, ...injections.map(i => i.depth));
+  for (let depth = 0; depth <= maxDepth; depth++) {
+    const atDepth = injections.filter(i => i.depth === depth && i.content);
+    if (!atDepth.length) continue;
+    const groups = new Map<number, PlanInjection[]>([[100, []]]);
+    for (const inj of atDepth) {
+      const order = inj.extension ? 100 : inj.order ?? 100;
+      if (!groups.has(order)) groups.set(order, []);
+      groups.get(order)!.push(inj);
+    }
+    const roleMessages: T[] = [];
+    for (const order of [...groups.keys()].sort((a, b) => b - a)) {
+      const group = groups.get(order)!;
+      for (const role of ['system', 'user', 'assistant'] as Role[]) {
+        const presetParts = group.filter(i => i.role === role && !i.extension).map(i => i.content);
+        const extParts = group
+          .filter(i => i.role === role && i.extension)
+          .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+          .map(i => i.content);
+        const joint = [presetParts.join('\n'), extParts.join('\n')]
+          .filter(Boolean)
+          .map(x => x.trim())
+          .join('\n');
+        if (joint) {
+          const labels = group.filter(i => i.role === role).map(i => i.label);
+          const kinds = group.filter(i => i.role === role).map(i => i.kind);
+          roleMessages.push(make({ role, content: joint, label: labels.join(' + '), kind: kinds[0] ?? 'injection', key: `depth-${depth}-${order}-${role}` }));
+        }
+      }
+    }
+    if (roleMessages.length) {
+      messages.splice(depth + inserted, 0, ...roleMessages);
+      inserted += roleMessages.length;
+    }
+  }
+  return messages.reverse();
+}
+
+
+function loreMessages(items: InjectedLore[]): Msg[] {
+  return items.map(l => ({ role: l.role ?? 'system', content: l.content, frozen: true,
+    identifier: `lore-${l.id}`, sourceId: `lore-${l.id}`, label: l.title, kind: 'lore', injected: true, lore: [l] }));
+}
+function historyMessages(h: PlanMessage, names: number): Msg[] {
+  const out: Msg[] = [...loreMessages(h.injectedLore ?? [])];
+  // Legacy traces precede their merged final prose. ST tool records have no separate prose.
+  out.push(...(h.toolMessages ?? []).map(m => ({ ...m, identifier: `chatHistory-${h.index}`, sourceId: h.sourceId,
+    label: m.role === 'tool' ? 'Tool result' : 'Tool call', kind: 'tools' as const, frozen: true })));
+  if (h.content || h.isUser) out.push({ role: h.role, content: names === 2 && h.role !== 'system' ? `${h.name}: ${h.content}` : h.content,
+    ...(names === 1 && h.name ? { name: h.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) } : {}),
+    reasoning: h.reasoning, identifier: `chatHistory-${h.index}`, sourceId: h.sourceId,
+    label: h.isUser ? 'User message' : 'Character message', kind: 'history' });
+  out.push(...loreMessages(h.attachedLore ?? []));
+  return out;
+}
+
+export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): LayoutResult {
+  const cost = (messages: LLMMessage[]) => countMessagesTokens(messages, plan.tokenizerModel) - 3;
+  const history = plan.history.map(h => ({ ...h, attachedLore: [...(h.attachedLore ?? [])] }));
+  const hasHistory = plan.sections.some(s => s.marker && s.kind === 'history');
+  const previous = new Map(history.flatMap(h => [...(h.injectedLore ?? []), ...(h.attachedLore ?? [])]).map(l => [l.id, l]));
+  const newLore: InjectedLore[] = [];
+  const pending: InjectedLore[] = [];
+  const latest = history.findLast(h => h.isUser);
+  for (const e of plan.lore.conditional) {
+    const id = loreId(e);
+    if (previous.has(id)) continue;
+    const l: InjectedLore = { id, title: loreTitle(e), content: e.promptContent ?? e.content, role: 'system', via: 'scan' };
+    previous.set(id, l);
+    if (latest) { latest.attachedLore!.push(l); newLore.push(l); }
+    else pending.push(l);
+  }
+  const msg = (role: LLMRole, content: string, identifier: string, kind: SectionKind, label = identifier): Msg => ({ role, content, identifier, kind, label, injected: true });
+  const wi = (entries: ScannedEntry[]) => entries.map(e => msg(roleFromNumber(e.role), e.promptContent ?? e.content, `blue-${loreId(e)}`, 'lore', loreTitle(e)));
+  const before = wi(plan.lore.historyBefore);
+  const after = [...wi(plan.lore.historyAfter), ...loreMessages(pending).map(m => ({ ...m, frozen: false }))];
+  const controls: Msg[] = [];
+  if (plan.impersonatePrompt) controls.push(msg('system', plan.impersonatePrompt, 'impersonate', 'control'));
+  if (plan.quietPrompt) controls.push(msg('system', plan.quietPrompt, 'quiet', 'control'));
+  if (plan.groupNudge) controls.push(msg('system', plan.groupNudge, 'groupNudge', 'control'));
+  if (plan.type !== 'continue' && plan.assistantPrefill) controls.push(msg('assistant', plan.assistantPrefill, 'prefill', 'control'));
+  let base = history.map(h => historyMessages(h, plan.namesBehavior));
+  if (plan.type === 'continue' && base.length) {
+    const last = base[base.length - 1];
+    const at = last.findLastIndex(m => m.role === 'assistant' && !m.tool_calls);
+    if (at >= 0) {
+      const [target] = last.splice(at, 1);
+      if (opts.continuePrefill) { target.content = [plan.assistantPrefill, target.content].filter(Boolean).join('\n\n'); controls.push(target); }
+      else controls.push(target, msg('system', plan.continueNudge ?? '', 'continue', 'control'));
+    }
+  }
+  base = injectIntoHistory<Msg[]>(base.reverse(), plan.injections,
+    i => [msg(i.role, i.content, i.key, i.kind, i.label)]);
+  if (opts.sendIfEmpty && base.at(-1)?.at(-1)?.role === 'assistant') base.push([msg('user', opts.sendIfEmpty, 'emptyUser', 'control')]);
+  const sections = plan.sections.map(s => {
+    const out: Msg[] = [];
+    if (s.identifier === 'main') out.push(...plan.aroundMain.filter(a => a.position === 'before').map(a => msg(a.role, a.content, a.key ?? 'note', 'note', a.label)));
+    if (!s.marker || !['history', 'examples'].includes(s.kind)) out.push(msg(s.role, s.content, s.identifier, s.kind, s.name));
+    if (s.identifier === 'main') out.push(...plan.aroundMain.filter(a => a.position === 'after').map(a => msg(a.role, a.content, a.key ?? 'note', 'note', a.label)));
+    return out;
+  });
+  // Sections anchored to the latest input follow it rather than the end of each API request, so
+  // later tool steps come after them. Only that input's saved renderings are active; a branch can
+  // make an older input's active again.
+  const pinned = hasHistory && !!latest;
+  const prefixOf = (id: string) => `anchor:${id}:${latest?.sourceId ?? latest?.index}:`;
+  const attached = new Set(plan.sections.flatMap((s, i) => pinned && ANCHORS[s.anchor]?.slot === 'latestInput' ? [i] : []));
+  if (pinned) {
+    const unit = base.find(unit => unit.some(m => m.identifier === `chatHistory-${latest.index}`))!;
+    for (const a of Object.values(ANCHORS)) {
+      if (a.slot !== 'latestInput') continue;
+      const prefix = prefixOf(a.id);
+      const saved = plan.anchored[a.id]?.saved;
+      unit.push(...(saved
+        ? saved.map((m, i): Msg => ({ ...structuredClone(m), frozen: true,
+            identifier: `${prefix}${i}`, label: 'Input attachment (saved)', kind: 'instruction', injected: true }))
+        : plan.sections.flatMap((s, i) => attached.has(i) && s.anchor === a.id ? sections[i] : []).map((m, i) => ({ ...m, sourceId: `${prefix}${i}` }))));
+    }
+  }
+  const guide = opts.toolGuide ? [msg('system', opts.toolGuide, 'toolGuide', 'tools')] : [];
+  const separator = plan.newChatPrompt ? [msg('system', plan.newChatPrompt, 'newChat', 'control')] : [];
+  const limit = Math.max(0, plan.budget.maxContext - plan.budget.maxTokens);
+  let used = 3 + cost(sections.filter((_, i) => !attached.has(i)).flat()) + cost(controls) + cost(guide) + (hasHistory ? cost([...before, ...after, ...separator]) : 0);
+  if (used > limit) throw new Error('Preset and required context exceed the context budget');
+  const selected = new Set<number>();
+  const take = (i: number) => {
+    if (selected.has(i)) return true;
+    const n = cost(base[i]);
+    if (used + n > limit) return false;
+    used += n; selected.add(i); return true;
+  };
+  if (hasHistory && base.length) {
+    if (!take(base.length - 1)) throw new Error('The latest message/tool group exceeds the context budget');
+    const latestHistory = base.findLastIndex(unit => unit.some(m => m.kind === 'history' || m.kind === 'tools'));
+    const latestUser = base.findLastIndex(unit => unit.some(m => m.kind === 'history' && m.role === 'user'));
+    for (const i of new Set([latestHistory, latestUser])) if (i >= 0 && !take(i)) throw new Error('The latest message/tool group exceeds the context budget');
+    for (let i = 0; i < base.length; i++) if (base[i].every(m => m.injected && !m.lore) && !take(i)) throw new Error('Required prompt injections exceed the context budget');
+    const active = new Set(plan.lore.conditional.map(loreId));
+    // Recall original owner bundles, without inserting new events or changing their order.
+    base.forEach((unit, i) => { if (unit.some(m => m.lore?.some(l => active.has(l.id)))) take(i); });
+    for (let i = base.length - 2; i >= 0; i--) if (!take(i)) break;
+  }
+  const included = [...selected].sort((a, b) => a - b).flatMap(i => base[i]);
+  const examples: Msg[] = [];
+  if (plan.sections.some(s => s.marker && s.kind === 'examples')) for (const ex of plan.examples) {
+    const block = [msg('system', plan.newExampleChatPrompt, 'exampleStart', 'examples'), ...ex.messages.map(m => ({ ...msg(m.role, m.content, 'example', 'examples'), name: m.name }))];
+    const n = cost(block); if (used + n > limit) break; used += n; examples.push(...block);
+  }
+  let flat: Msg[] = [];
+  plan.sections.forEach((s, i) => {
+    if (attached.has(i)) return;
+    if (s.marker && s.kind === 'history') flat.push(...guide, ...before, ...separator, ...included, ...after);
+    else if (s.marker && s.kind === 'examples') flat.push(...examples);
+    else flat.push(...sections[i]);
+  });
+  if (!hasHistory) flat.push(...guide);
+  flat.push(...controls);
+  flat = flat.filter(m => m.content || m.tool_calls?.length || m.role === 'tool');
+  // Cache breakpoints at the ends of stable prefixes: the preset before history (stable across
+  // turns), the latest user input with its lore (prefix of later turns), its attachments (prefix of
+  // swipes, continues and tool steps), the end of history (extended by each tool step, while the
+  // request-scoped sections after it change), plus the request end. Providers keep the last few;
+  // Gemini via OpenRouter honours only the last and bills even a cache write at about the cached rate.
+  for (const m of flat) delete m.cache;
+  if (flat.length) flat[flat.length - 1].cache = true;
+  if (hasHistory) {
+    const historyStart = flat.findIndex(m => included.includes(m));
+    const historyEnd = flat.findLastIndex(m => included.includes(m));
+    if (historyStart > 0) flat[historyStart - 1].cache = true;
+    if (historyEnd >= 0) flat[historyEnd].cache = true;
+    if (latest) {
+      const unit = new Set(base.find(u => u.some(m => m.identifier === `chatHistory-${latest.index}`)));
+      const isAttached = (m: Msg) => unit.has(m) && !!m.sourceId?.startsWith('anchor:');
+      const input = flat.findLastIndex(m => unit.has(m) && !isAttached(m));
+      const attachments = flat.findLastIndex(isAttached);
+      for (const i of [input, attachments]) if (i >= 0) flat[i].cache = true;
+    }
+  }
+  if (plan.squashSystem) {
+    const merged: Msg[] = [];
+    for (const m of flat) {
+      const last = merged.at(-1);
+      if (m.role === 'system' && !m.name && !m.frozen && !m.sourceId && !last?.cache && last?.role === 'system' && !last.name && !last.frozen && !last.sourceId) {
+        last.content += '\n' + m.content;
+        last.cache ||= m.cache;
+      } else merged.push({ ...m });
+    }
+    flat = merged;
+  }
+  const present = new Set(flat.flatMap(m => m.lore?.map(l => l.id) ?? []));
+  const messages = flat.map(({ identifier, label, kind, injected, lore, ...m }) => m);
+  for (const m of messages) if (newLore.some(l => m.sourceId === `lore-${l.id}`)) m.frozen = false;
+  return { messages, tokens: countMessagesTokens(messages, plan.tokenizerModel),
+    newAnchored: pinned ? Object.entries(plan.anchored).flatMap(([id, a]) => a.saved ? [] : [{ anchor: id, sig: a.sig, sourcePrefix: prefixOf(id) }]) : [],
+    blocks: flat.map((m, i) => ({ label: m.label, kind: m.kind, role: m.role, tokens: cost([m]), message: i, source: m.identifier })),
+    includedHistory: new Set(included.filter(m => m.identifier.startsWith('chatHistory')).map(m => m.identifier)).size,
+    totalHistory: history.length, newLore: newLore.filter(l => present.has(l.id)), historyLoreIds: [...present],
+    lore: plan.lore.activated.map(e => ({ id: loreId(e), title: loreTitle(e), blue: isBlue(e), position: e.position,
+      status: !e.constant && e.position !== WIPosition.outlet ? (newLore.some(l => l.id === loreId(e)) ? 'new' : 'history') : 'prompt' })),
+  };
+}

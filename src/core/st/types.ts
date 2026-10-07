@@ -1,0 +1,450 @@
+/**
+ * SillyTavern on-disk data formats.
+ *
+ * These mirror what ST writes so that files round-trip unchanged: unknown fields are
+ * preserved through the index signatures and never dropped on save.
+ */
+
+export type Role = 'system' | 'user' | 'assistant';
+
+// ---------------------------------------------------------------------------
+// Regex scripts (extensions/regex)
+
+export const RegexPlacement = {
+  MD_DISPLAY: 0,
+  USER_INPUT: 1,
+  AI_OUTPUT: 2,
+  SLASH_COMMAND: 3,
+  WORLD_INFO: 5,
+  REASONING: 6,
+} as const;
+export type RegexPlacementValue = (typeof RegexPlacement)[keyof typeof RegexPlacement];
+
+export interface RegexScript {
+  id: string;
+  scriptName: string;
+  findRegex: string;
+  replaceString: string;
+  trimStrings: string[];
+  placement: number[];
+  disabled: boolean;
+  markdownOnly: boolean;
+  promptOnly: boolean;
+  runOnEdit: boolean;
+  /** 0 = none, 1 = raw, 2 = escaped */
+  substituteRegex: number | boolean;
+  minDepth: number | null;
+  maxDepth: number | null;
+  [key: string]: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// World info / lorebooks
+
+export const WIPosition = {
+  before: 0,
+  after: 1,
+  ANTop: 2,
+  ANBottom: 3,
+  atDepth: 4,
+  EMTop: 5,
+  EMBottom: 6,
+  outlet: 7,
+} as const;
+
+export const WILogic = { AND_ANY: 0, NOT_ALL: 1, NOT_ANY: 2, AND_ALL: 3 } as const;
+
+/** Entry as stored in `worlds/<name>.json` (`entries` is keyed by uid). */
+export interface WorldEntry {
+  uid: number;
+  key: string[];
+  keysecondary: string[];
+  comment: string;
+  content: string;
+  constant: boolean;
+  vectorized?: boolean;
+  selective: boolean;
+  selectiveLogic: number;
+  addMemo?: boolean;
+  order: number;
+  position: number;
+  disable: boolean;
+  ignoreBudget?: boolean;
+  excludeRecursion: boolean;
+  preventRecursion: boolean;
+  delayUntilRecursion: boolean | number;
+  probability: number;
+  useProbability: boolean;
+  depth: number;
+  outletName?: string;
+  group: string;
+  groupOverride: boolean;
+  groupWeight: number;
+  scanDepth: number | null;
+  caseSensitive: boolean | null;
+  matchWholeWords: boolean | null;
+  useGroupScoring: boolean | null;
+  automationId?: string;
+  role: number | null;
+  sticky: number | null;
+  cooldown: number | null;
+  delay: number | null;
+  displayIndex?: number;
+  triggers?: string[];
+  matchPersonaDescription?: boolean;
+  matchCharacterDescription?: boolean;
+  matchCharacterPersonality?: boolean;
+  matchCharacterDepthPrompt?: boolean;
+  matchScenario?: boolean;
+  matchCreatorNotes?: boolean;
+  characterFilter?: { isExclude: boolean; names: string[]; tags: string[] };
+  [key: string]: unknown;
+}
+
+export interface WorldBook {
+  entries: Record<string, WorldEntry>;
+  name?: string;
+  extensions?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** Character Card V2 `character_book` entry (embedded in cards). */
+export interface CardBookEntry {
+  id?: number;
+  keys: string[];
+  secondary_keys?: string[];
+  comment?: string;
+  content: string;
+  constant?: boolean;
+  selective?: boolean;
+  insertion_order?: number;
+  enabled?: boolean;
+  position?: 'before_char' | 'after_char' | string;
+  use_regex?: boolean;
+  extensions?: Record<string, any>;
+  [key: string]: unknown;
+}
+
+export interface CardBook {
+  name?: string;
+  entries: CardBookEntry[];
+  [key: string]: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Characters
+
+export interface TavernHelperScript {
+  type: 'script' | 'folder' | string;
+  enabled: boolean;
+  name: string;
+  id: string;
+  content?: string;
+  info?: string;
+  button?: { enabled?: boolean; buttons: { name: string; visible: boolean }[] };
+  data?: Record<string, unknown>;
+  scripts?: TavernHelperScript[];
+  [key: string]: unknown;
+}
+
+export interface CharacterExtensions {
+  talkativeness?: string | number;
+  fav?: boolean;
+  world?: string;
+  depth_prompt?: { prompt: string; depth: number; role: Role | string };
+  regex_scripts?: RegexScript[];
+  tavern_helper?: { scripts?: TavernHelperScript[]; variables?: Record<string, unknown> } | unknown;
+  [key: string]: unknown;
+}
+
+export interface CharacterData {
+  name: string;
+  description: string;
+  personality: string;
+  scenario: string;
+  first_mes: string;
+  mes_example: string;
+  creator_notes: string;
+  system_prompt: string;
+  post_history_instructions: string;
+  alternate_greetings: string[];
+  tags: string[];
+  creator: string;
+  character_version: string;
+  extensions: CharacterExtensions;
+  character_book?: CardBook;
+  [key: string]: unknown;
+}
+
+/** A character as exposed by the server: file name + normalized V2/V3 data. */
+export interface Character {
+  /** File name in `characters/`, e.g. `Seraphina.png`. This is ST's character key. */
+  avatar: string;
+  name: string;
+  data: CharacterData;
+  spec?: string;
+  spec_version?: string;
+  create_date?: string;
+  /** Last chat file name (without extension) as recorded by ST. */
+  chat?: string;
+}
+
+export interface CharacterSummary {
+  avatar: string;
+  name: string;
+  tags: string[];
+  creator_notes: string;
+  fav: boolean;
+  dateLastChat: number;
+  chatCount: number;
+  creator?: string;
+  version?: string;
+  create_date?: string;
+  date_added?: number;
+  /** size of the card data (ST sorts "Most / Least tokens" by it) */
+  data_size?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Chat completion presets (`OpenAI Settings/*.json`)
+
+export interface PresetPrompt {
+  identifier: string;
+  name?: string;
+  role?: Role;
+  content?: string;
+  system_prompt?: boolean;
+  marker?: boolean;
+  /** 0 = relative (placed by prompt order), 1 = absolute (in-chat @depth) */
+  injection_position?: number;
+  injection_depth?: number;
+  injection_order?: number;
+  injection_trigger?: string[];
+  forbid_overrides?: boolean;
+  enabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface PromptOrderEntry {
+  identifier: string;
+  enabled: boolean;
+}
+
+export interface Preset {
+  prompts: PresetPrompt[];
+  prompt_order: { character_id: number; order: PromptOrderEntry[] }[];
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
+  openai_max_context?: number;
+  openai_max_tokens?: number;
+  wi_format?: string;
+  scenario_format?: string;
+  personality_format?: string;
+  new_chat_prompt?: string;
+  new_group_chat_prompt?: string;
+  new_example_chat_prompt?: string;
+  continue_nudge_prompt?: string;
+  impersonation_prompt?: string;
+  assistant_prefill?: string;
+  continue_prefill?: boolean;
+  squash_system_messages?: boolean;
+  names_behavior?: number;
+  send_if_empty?: string;
+  reasoning_effort?: string;
+  stream_openai?: boolean;
+  extensions?: { regex_scripts?: RegexScript[]; tavern_helper?: unknown; [key: string]: unknown };
+  [key: string]: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Chats (`chats/<character>/<name>.jsonl`)
+
+export interface ChatMessageExtra {
+  tool_invocations?: ToolInvocation[];
+  mytavern?: MessageContext;
+  type?: string;
+  api?: string;
+  model?: string;
+  reasoning?: string;
+  reasoning_duration?: number | null;
+  token_count?: number;
+  bias?: string | null;
+  isSmallSys?: boolean;
+  /** myTavern: agent trace for this message (tool calls, prompt digest). Ignored by ST. */
+  agent?: AgentTrace;
+  [key: string]: unknown;
+}
+
+export interface ChatMessage {
+  name: string;
+  is_user: boolean;
+  is_system?: boolean;
+  send_date?: string;
+  mes: string;
+  extra?: ChatMessageExtra;
+  swipes?: string[];
+  swipe_id?: number;
+  swipe_info?: Array<{ send_date?: string; gen_started?: string; gen_finished?: string; extra?: ChatMessageExtra; [key: string]: unknown }>;
+  /** Tavern Helper message variables, indexed by swipe id. */
+  variables?: Array<Record<string, any>> | Record<string, Record<string, any>>;
+  force_avatar?: string;
+  gen_started?: string;
+  gen_finished?: string;
+  [key: string]: unknown;
+}
+
+export interface ChatMetadata {
+  integrity?: string;
+  variables?: Record<string, any>;
+  note_prompt?: string;
+  note_interval?: number;
+  note_position?: number;
+  note_depth?: number;
+  note_role?: number;
+  timedWorldInfo?: { sticky: Record<string, TimedEffect>; cooldown: Record<string, TimedEffect> };
+  world_info?: string;
+  [key: string]: unknown;
+}
+
+export interface TimedEffect {
+  hash: number;
+  start: number;
+  end: number;
+  protected: boolean;
+}
+
+export interface ChatHeader {
+  user_name: string;
+  character_name: string;
+  create_date?: string;
+  chat_metadata: ChatMetadata;
+  [key: string]: unknown;
+}
+
+export interface ChatFile {
+  header: ChatHeader;
+  messages: ChatMessage[];
+}
+
+export interface ChatSummary {
+  file: string;
+  messageCount: number;
+  lastMessage: string;
+  lastDate: number;
+  size: number;
+}
+
+// ---------------------------------------------------------------------------
+// Agent trace stored per message
+
+export interface AgentToolCall {
+  id: string;
+  name: string;
+  args: unknown;
+  result?: string;
+  error?: string;
+  stealth?: boolean;
+  status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+}
+
+export interface AgentStep {
+  signature?: string;
+  /** text the model produced in this step (before any tool calls) */
+  text?: string;
+  reasoning?: string;
+  toolCalls?: AgentToolCall[];
+}
+
+export interface ToolInvocation {
+  id: string;
+  name: string;
+  displayName?: string;
+  parameters: string;
+  result: string;
+  reasoning?: string;
+  signature?: string;
+  error?: boolean;
+}
+
+/** Additive metadata; ST fields remain the editable source of truth. */
+export interface MessageContext {
+  schemaVersion: 1;
+  id: string;
+  responseId?: string;
+  operationId?: string;
+  intermediate?: boolean;
+  lore?: InjectedLore[];
+  loreScanned?: boolean;
+  activeLore?: string[];
+  /** Renderings of turn-evaluated preset anchors owned by this input, keyed by anchor id. Only the
+   * latest input's are active; older ones remain for branching back to it. `sig` identifies the
+   * entries they were rendered from, and a mismatch renders them again. [] means rendered empty. */
+  anchored?: Record<string, { sig: string; messages: import('../llm/types').LLMMessage[] }>;
+  audit?: AgentToolCall[];
+}
+
+/** A lore entry persisted into history: rendered verbatim before the message that carries it. */
+export interface InjectedLore {
+  /** `<book>#<uid>` */
+  id: string;
+  title: string;
+  content: string;
+  /** message role it is sent with (the entry's @depth role); defaults to system */
+  role?: Role;
+  /** scan = keyword/constant activation, tool = read by the model via lore_read */
+  via?: 'scan' | 'tool';
+}
+
+export interface AgentTrace {
+  layout?: string;
+  steps?: AgentStep[];
+  usage?: { input?: number; output?: number; cached?: number };
+  /** ids of every lore entry active for this reply (inspector only) */
+  lore?: string[];
+  /** lore persisted into history by this reply (tail layout) */
+  injected?: InjectedLore[];
+}
+
+/**
+ * Tail layout, @depth lore: `once` is sent after the last message on the turns it is
+ * active and never stored; `persist` is written into history the first time and kept.
+ */
+export type LorePlacement = 'once' | 'persist';
+
+// ---------------------------------------------------------------------------
+// Persona
+
+export interface Persona {
+  avatar: string;
+  name: string;
+  description: string;
+  position?: number;
+  depth?: number;
+  role?: number;
+  lorebook?: string;
+  title?: string;
+  /** ST persona connections: characters (avatar file) or groups this persona is locked to */
+  connections?: Array<{ type: 'character' | 'group'; id: string }>;
+}
+/** Native SillyTavern groups/<id>.json. Unknown extension fields are preserved. */
+export interface ChatGroup {
+  id: string;
+  name: string;
+  members: string[];
+  disabled_members: string[];
+  chat_id: string;
+  chats: string[];
+  avatar_url?: string;
+  activation_strategy: number;
+  generation_mode: number;
+  allow_self_responses?: boolean;
+  generation_mode_join_prefix?: string;
+  generation_mode_join_suffix?: string;
+  auto_mode_delay?: number;
+  fav?: boolean;
+  [key: string]: any;
+}
+

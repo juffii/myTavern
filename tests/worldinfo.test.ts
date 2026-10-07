@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { checkWorldInfo, DEFAULT_WI_SETTINGS, type WIScanInput } from '../src/core/worldinfo/scan';
+import { normalizeWorldEntry } from '../src/core/st/card';
+import { estimateTokens } from '../src/core/tokens';
+
+function scan(entries: any[], patch: Partial<WIScanInput> = {}) {
+  return checkWorldInfo({
+    books: [{ name: 'W', source: 'character', entries: entries.map((e, i) => normalizeWorldEntry({ uid: i, ...e }, i)) }],
+    chat: ['dragon'], globalScanData: { trigger: 'normal', personaDescription: '', characterDescription: '', characterPersonality: '', characterDepthPrompt: '', scenario: '', creatorNotes: '' },
+    settings: { ...DEFAULT_WI_SETTINGS, depth: 2, budgetPercent: 100, maxContext: 10000 }, substitute: s => s, countTokens: estimateTokens,
+    ...patch,
+  });
+}
+
+describe('world-book activation compatibility', () => {
+  it('keeps old blue depth before history and stores the new after position separately', () => {
+    const r = scan([{ constant: true, position: 4, depth: 0, content: 'Before' }, { constant: true, position: 4, depth: 99, content: 'After', mytavern: { historyPosition: 'after' } }]);
+    expect(r.historyBefore.map(e => e.content)).toEqual(['Before']);
+    expect(r.historyAfter.map(e => e.content)).toEqual(['After']);
+    expect(r.depthEntries).toEqual([]);
+  });
+
+  it('keeps outlet values separate from ordinary green attachments', () => {
+    const r = scan([{ key: ['dragon'], position: 7, outletName: 'Town', content: 'Outlet' }, { key: ['dragon'], position: 5, content: 'Green' }]);
+    expect(r.conditional.map(e => e.content)).toEqual(['Green']);
+    expect(r.outlets.Town).toEqual(['Outlet']);
+    expect(r.examples).toEqual([]);
+  });
+
+  it('reuses the owning user activation without rechecking probability or evaluating its snapshot', () => {
+    let randomCalls = 0;
+    let contentCalls = 0;
+    const entries = [{ key: ['dragon'], useProbability: true, probability: 50, content: '{{incvar::x}}' }];
+    const patch = { random: () => { randomCalls++; return .1; }, substitute: (s: string) => { if (s.includes('incvar')) contentCalls++; return s; } };
+    const first = scan(entries, patch);
+    expect(first.conditional).toHaveLength(1);
+    const next = scan(entries, { ...patch, chat: ['edited'], reuseConditional: ['W#0'], frozenConditional: { 'W#0': 'Original rendered value' } });
+    expect(next.conditional[0].content).toBe('Original rendered value');
+    expect(randomCalls).toBe(1);
+    expect(contentCalls).toBe(1);
+  });
+
+  it('lets scripts activate an additional green entry during a reused request', () => {
+    const r = scan([{ key: ['never'], content: 'Forced' }], { reuseConditional: [], forced: [{ world: 'W', uid: 0 }] });
+    expect(r.conditional.map(e => e.content)).toEqual(['Forced']);
+  });
+
+  it('retains sticky at the same floor and evaluates preview against a cloned timer store', () => {
+    const timed = { sticky: {}, cooldown: {} };
+    const entries = [{ key: ['dragon'], content: 'Sticky', sticky: 3, cooldown: 2 }];
+    scan(entries, { timed });
+    const saved = structuredClone(timed);
+    expect(scan(entries, { timed, chat: ['other'] }).conditional).toHaveLength(1);
+    expect(timed).toEqual(saved);
+    expect(scan(entries, { timed, chat: ['other', 'other'], isDryRun: true }).conditional).toHaveLength(1);
+    scan(entries, { timed, chat: ['1', '2', '3', '4', '5'], isDryRun: true });
+    expect(timed).toEqual(saved);
+  });
+});

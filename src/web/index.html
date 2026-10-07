@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, viewport-fit=cover, initial-scale=1, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
+    <meta name="darkreader-lock" />
+    <title>myTavern</title>
+    <!-- SillyTavern's own stylesheets, served from the local ST installation -->
+    <link href="/webfonts/NotoSans/stylesheet.css" rel="stylesheet" />
+    <link href="/webfonts/NotoSansMono/stylesheet.css" rel="stylesheet" />
+    <link href="/css/fontawesome.min.css" rel="stylesheet" />
+    <link href="/css/solid.min.css" rel="stylesheet" />
+    <link href="/css/brands.min.css" rel="stylesheet" />
+    <link href="/css/jquery-ui.min.css" rel="stylesheet" />
+    <link href="/css/toastr.min.css" rel="stylesheet" />
+    <link href="/style.css" rel="stylesheet" />
+    <link href="/css/st-tailwind.css" rel="stylesheet" />
+    <link href="/css/toggle-dependent.css" rel="stylesheet" />
+    <link href="/css/world-info.css" rel="stylesheet" />
+    <link href="/css/extensions-panel.css" rel="stylesheet" />
+    <link href="/css/mobile-styles.css" rel="stylesheet" />
+    <link href="/css/macros.css" rel="stylesheet" />
+    <link href="/css/popup.css" rel="stylesheet" />
+    <link href="/css/promptmanager.css" rel="stylesheet" />
+    <link href="/css/tags.css" rel="stylesheet" />
+    <link href="/css/animations.css" rel="stylesheet" />
+    <link href="/css/scrollable-button.css" rel="stylesheet" />
+    <link href="/css/streaming-display.css" rel="stylesheet" />
+    <link href="/css/backgrounds.css" rel="stylesheet" />
+    <link href="/css/select2.min.css" rel="stylesheet" />
+    <link href="/css/select2-overrides.css" rel="stylesheet" />
+    <link href="/scripts/extensions/quick-reply/style.css" rel="stylesheet" />
+    <link href="/scripts/extensions/regex/style.css" rel="stylesheet" />
+    <!-- libraries SillyTavern exposes as page globals ($, jQuery UI, toastr) -->
+    <script src="/lib/jquery-3.5.1.min.js"></script>
+    <script src="/lib/jquery-ui.min.js"></script>
+    <script src="/lib/jquery.transit.min.js"></script>
+    <script src="/lib/jquery.ui.touch-punch.min.js"></script>
+    <script src="/lib/toastr.min.js"></script>
+    <script src="/lib/select2.min.js"></script>
+    <script src="/lib/select2-search-placeholder.js"></script>
+    <script src="/lib/toolcool-color-picker.js"></script>
+  </head>
+  <body class="no-blur">
+    <div id="bg1"></div>
+    <div id="top-bar"></div>
+    <div id="top-settings-holder">
+      <div id="ai-config-button" class="drawer">
+        <div class="drawer-toggle drawer-header">
+          <div id="leftNavDrawerIcon" class="drawer-icon fa-solid fa-sliders fa-fw closedIcon" title="AI Response Configuration" data-i18n="[title]AI Response Configuration"></div>
+        </div>
+        <div id="left-nav-panel" class="drawer-content fillLeft closedDrawer">
+          <div id="left-nav-panelheader" class="fa-solid fa-grip drag-grabber"></div>
+          <div id="lm_button_panel_pin_div" title="AI Configuration panel will stay open" data-i18n="[title]AI Configuration panel will stay open">
+            <input type="checkbox" id="lm_button_panel_pin" />
+            <label for="lm_button_panel_pin">
+              <div class="unchecked fa-solid fa-unlock right_menu_button"></div>
+              <div class="checked fa-solid fa-lock right_menu_button"></div>
+            </label>
+          </div>
+          <div class="scrollableInner"><div id="mt-ai-config"></div></div>
+        </div>
+      </div>
+      <div id="sys-settings-button" class="drawer">
+        <div class="drawer-toggle drawer-header">
+          <div id="API-status-top" class="drawer-icon fa-solid fa-plug fa-fw closedIcon" title="API Connections" data-i18n="[title]API Connections"></div>
+        </div>
+        <div id="rm_api_block" class="drawer-content closedDrawer"><div id="mt-api"></div></div>
+      </div>
+      <div id="advanced-formatting-button" class="drawer">
+        <div class="drawer-toggle">
+          <div class="drawer-icon fa-solid fa-font fa-fw closedIcon" title="AI Response Formatting" data-i18n="[title]AI Response Formatting"></div>
+        </div>
+        <div id="AdvancedFormatting" class="drawer-content closedDrawer"><div id="mt-formatting"></div></div>
+      </div>
+      <div id="WI-SP-button" class="drawer">
+        <div class="drawer-toggle drawer-header">
+          <div id="WIDrawerIcon" class="drawer-icon fa-solid fa-book-atlas fa-fw closedIcon" title="World Info" data-i18n="[title]World Info"></div>
+        </div>
+        <div id="WorldInfo" class="drawer-content closedDrawer">
+          <div id="WorldInfoheader" class="fa-solid fa-grip drag-grabber"></div>
+          <div id="mt-worldinfo"></div>
+        </div>
+      </div>
+      <div id="user-settings-button" class="drawer">
+        <div class="drawer-toggle">
+          <div class="drawer-icon fa-solid fa-user-cog fa-fw closedIcon" title="User Settings" data-i18n="[title]User Settings"></div>
+        </div>
+        <div id="user-settings-block" class="drawer-content closedDrawer"><div id="mt-user-settings"></div></div>
+      </div>
+      <div id="backgrounds-button" class="drawer">
+        <div id="backgrounds-drawer-toggle" class="drawer-toggle drawer-header" title="Change Background Image" data-i18n="[title]Change Background Image">
+          <div class="drawer-icon fa-solid fa-panorama fa-fw closedIcon"></div>
+        </div>
+        <div id="Backgrounds" class="drawer-content closedDrawer"><div id="mt-backgrounds"></div></div>
+      </div>
+      <div id="extensions-settings-button" class="drawer">
+        <div class="drawer-toggle">
+          <div class="drawer-icon fa-solid fa-cubes fa-fw closedIcon" title="Extensions" data-i18n="[title]Extensions"></div>
+        </div>
+        <div id="rm_extensions_block" class="drawer-content closedDrawer">
+          <div class="extensions_block flex-container">
+            <div id="mt-extensions-header" class="alignitemscenter flex-container wide100p"></div>
+            <div id="extensions_settings" class="flex1 wide50p">
+              <div id="mt-extensions-left"></div>
+              <div id="assets_container" class="extension_container"></div>
+              <div id="expressions_container" class="extension_container"></div>
+              <div id="tts_container" class="extension_container"></div>
+              <div id="audio_container" class="extension_container"></div>
+            </div>
+            <div id="extensions_settings2" class="flex1 wide50p">
+              <div id="mt-extensions-right"></div>
+              <div id="qr_container" class="extension_container"></div>
+              <div id="regex_container" class="extension_container"></div>
+              <div id="translation_container" class="extension_container"></div>
+              <div id="summarize_container" class="extension_container"></div>
+              <div id="vectors_container" class="extension_container"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="persona-management-button" class="drawer">
+        <div class="drawer-toggle">
+          <div class="drawer-icon fa-solid fa-face-smile fa-fw closedIcon" title="Persona Management" data-i18n="[title]Persona Management"></div>
+        </div>
+        <div id="PersonaManagement" class="drawer-content closedDrawer"><div id="mt-persona"></div></div>
+      </div>
+      <div id="rightNavHolder" class="drawer">
+        <div id="unimportantYes" class="drawer-toggle drawer-header">
+          <div id="rightNavDrawerIcon" class="drawer-icon fa-solid fa-address-card fa-fw closedIcon" title="Character Management" data-i18n="[title]Character Management"></div>
+        </div>
+        <nav id="right-nav-panel" class="drawer-content closedDrawer fillRight">
+          <div id="right-nav-panelheader" class="fa-solid fa-grip drag-grabber"></div>
+          <div id="mt-characters" class="flex-container flexFlowColumn height100p"></div>
+        </nav>
+      </div>
+    </div>
+
+    <div id="movingDivs"></div>
+
+    <div id="sheld">
+      <div id="sheldheader" class="fa-solid fa-grip drag-grabber"></div>
+      <div id="chat" tabindex="-1"></div>
+      <div id="form_sheld">
+        <div id="dialogue_del_mes">
+          <div id="dialogue_del_mes_ok" class="menu_button" data-i18n="Delete">Delete</div>
+          <div id="dialogue_del_mes_cancel" class="menu_button" data-i18n="Cancel">Cancel</div>
+        </div>
+        <div id="send_form">
+          <div id="TH-script-buttons" class="qr--buttons th--buttons"></div>
+          <div id="nonQRFormItems">
+            <div id="leftSendForm" class="alignContentCenter">
+              <div id="options_button" class="fa-solid fa-bars interactable" tabindex="0"></div>
+              <div id="extensionsMenuButton" class="fa-solid fa-magic-wand-sparkles interactable" tabindex="0"></div>
+            </div>
+            <textarea id="send_textarea" name="text" class="mdHotkeys" placeholder="Type a message, or /? for help" data-i18n="[placeholder]Type a message, or /? for help" autocomplete="off"></textarea>
+            <div id="rightSendForm" class="alignContentCenter">
+              <div id="mes_stop" title="Abort request" data-i18n="[title]Abort request" class="mes_stop"><i class="fa-solid fa-circle-stop"></i></div>
+              <div id="mes_impersonate" class="fa-solid fa-user-secret interactable displayNone" title="Ask AI to write your message for you" data-i18n="[title]Ask AI to write your message for you" tabindex="0"></div>
+              <div id="mes_continue" class="fa-fw fa-solid fa-arrow-right interactable displayNone" title="Continue the last message" data-i18n="[title]Continue the last message" tabindex="0"></div>
+              <div id="send_but" class="fa-solid fa-paper-plane interactable" title="Send a message" data-i18n="[title]Send a message" tabindex="0"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="options" class="font-family-reset" style="display: none">
+      <div class="options-content">
+        <a id="option_toggle_AN"><i class="fa-lg fa-solid fa-note-sticky"></i><span data-i18n="Author's Note">Author's Note</span></a>
+        <a id="option_back_to_main"><i class="fa-lg fa-solid fa-left-long"></i><span data-i18n="Back to parent chat">Back to parent chat</span></a>
+        <a id="option_new_bookmark"><i class="fa-lg fa-solid fa-flag"></i><span data-i18n="Save checkpoint">Save checkpoint</span></a>
+        <hr />
+        <a id="option_start_new_chat"><i class="fa-lg fa-solid fa-comments"></i><span data-i18n="Start new chat">Start new chat</span></a>
+        <a id="option_close_chat"><i class="fa-lg fa-solid fa-times"></i><span data-i18n="Close chat">Close chat</span></a>
+        <a id="option_select_chat"><i class="fa-lg fa-solid fa-address-book"></i><span data-i18n="Manage chat files">Manage chat files</span></a>
+        <hr />
+        <a id="option_delete_mes"><i class="fa-lg fa-solid fa-trash-can"></i><span data-i18n="Delete messages">Delete messages</span></a>
+        <a id="option_regenerate"><i class="fa-lg fa-solid fa-repeat"></i><span data-i18n="Regenerate">Regenerate</span></a>
+        <a id="option_impersonate"><i class="fa-lg fa-solid fa-user-secret"></i><span data-i18n="Impersonate">Impersonate</span></a>
+        <a id="option_continue"><i class="fa-lg fa-solid fa-arrow-right"></i><span data-i18n="Continue">Continue</span></a>
+      </div>
+    </div>
+    <div id="extensionsMenu" class="options-content" style="display: none"></div>
+
+    <div id="mt-react"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

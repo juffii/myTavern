@@ -1,0 +1,705 @@
+/**
+ * Read/write access to a SillyTavern user data directory.
+ * File layout and formats are ST's; nothing here invents new on-disk structures inside it.
+ * Every overwrite of a user file (card, world, preset, chat) keeps a backup under myTavern's data dir.
+ */
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { readCardFromPng, writeCardToPng } from './png';
+import { normalizeCard, normalizeWorldBook } from '../core/st/card';
+import { normalizeQuickReplySet, type QuickReplySet } from '../core/quick-reply';
+import { parseChatJsonl, serializeChatJsonl } from '../core/st/chat';
+import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, WorldBook } from '../core/st/types';
+
+export class PathError extends Error {}
+
+/** Join a user-supplied file name under `base`, refusing traversal. */
+export function safeJoin(base: string, ...names: string[]): string {
+  for (const n of names) {
+    if (!n || n.includes('/') || n.includes('\\') || n === '.' || n === '..' || n.includes('\0')) throw new PathError(`invalid name: ${n}`);
+  }
+  const full = path.resolve(base, ...names);
+  if (!full.startsWith(path.resolve(base) + path.sep)) throw new PathError('path escapes base directory');
+  return full;
+}
+
+/** ST's sanitize for file names (characters, worlds, presets). */
+export function sanitizeFileName(name: string): string {
+  return String(name)
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 200) || 'untitled';
+}
+
+export interface STSettingsSummary {
+  userName: string;
+  userAvatar: string;
+  personas: Persona[];
+  wi: {
+    depth: number;
+    budgetPercent: number;
+    budgetCap: number;
+    recursive: boolean;
+    caseSensitive: boolean;
+    matchWholeWords: boolean;
+    useGroupScoring: boolean;
+    maxRecursionSteps: number;
+    minActivations: number;
+    minActivationsDepthMax: number;
+    includeNames: boolean;
+    characterStrategy: number;
+    overflowAlert?: boolean;
+    globalSelect: string[];
+    charLore: Array<{ name: string; extraBooks: string[] }>;
+  };
+  regex: RegexScript[];
+  characterAllowedRegex: string[];
+  presetAllowedRegex: Record<string, string[]>;
+  globalVariables: Record<string, any>;
+  presetName: string;
+  connection: {
+    source: string;
+    customUrl: string;
+    customModel: string;
+    model: string;
+    postProcessing: string;
+    reverseProxy: string;
+    temperature?: number;
+    maxContext?: number;
+    maxTokens?: number;
+  };
+}
+
+const MODEL_KEY: Record<string, string> = {
+  openai: 'openai_model',
+  claude: 'claude_model',
+  openrouter: 'openrouter_model',
+  deepseek: 'deepseek_model',
+  makersuite: 'google_model',
+  custom: 'custom_model',
+  siliconflow: 'siliconflow_model',
+  moonshot: 'moonshot_model',
+  zai: 'zai_model',
+  xai: 'xai_model',
+};
+
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+};
+
+export const contentTypeFor = (file: string) => IMAGE_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+
+/** Backups go to `<dataDir>/backups/<kind>/<sub>/<name>.<hour stamp><ext>` — one per hour per file. */
+async function backupFile(full: string, backupRoot: string | undefined, kind: string, sub = ''): Promise<void> {
+  if (!backupRoot || !fs.existsSync(full)) return;
+  const dir = path.join(backupRoot, kind, sub);
+  await fsp.mkdir(dir, { recursive: true });
+  const stamp = new Date().toISOString().slice(0, 13).replace(/[:T]/g, '-');
+  const ext = path.extname(full);
+  const target = path.join(dir, `${path.basename(full, ext)}.${stamp}${ext}`);
+  if (!fs.existsSync(target)) await fsp.copyFile(full, target);
+}
+
+/** Message count and last message of a chat file; an unreadable chat is still listed. */
+async function summarizeChat(full: string, stat: fs.Stats): Promise<ChatSummary> {
+  let messageCount = 0;
+  let lastMessage = '';
+  try {
+    const lines = (await fsp.readFile(full, 'utf8')).split('\n').filter(l => l.trim());
+    messageCount = Math.max(0, lines.length - 1);
+    const last = lines.length > 1 ? JSON.parse(lines[lines.length - 1]) : null;
+    lastMessage = String(last?.mes ?? '').replace(/<[^>]+>/g, '').slice(0, 160);
+  } catch { /* keep the defaults */ }
+  return { file: path.basename(full).replace(/\.jsonl$/, ''), messageCount, lastMessage, lastDate: stat.mtimeMs, size: stat.size };
+}
+
+const pendingWrites = new Map<string, Promise<void>>();
+async function writeAtomic(full: string, data: string | Buffer): Promise<void> {
+  const key = path.resolve(full).toLowerCase();
+  const write = (pendingWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const tmp = `${full}.${crypto.randomUUID()}.tmp`;
+    try { await fsp.writeFile(tmp, data); await fsp.rename(tmp, full); }
+    finally { await fsp.rm(tmp, { force: true }); }
+  });
+  pendingWrites.set(key, write);
+  try { await write; } finally { if (pendingWrites.get(key) === write) pendingWrites.delete(key); }
+}
+
+/** Card JSON as ST writes it: V1 mirror fields at the top level plus `data`. Unknown top-level fields are kept. */
+export function buildCardJson(character: Character, previous?: any): any {
+  const d = character.data;
+  const prev = previous && typeof previous === 'object' ? previous : {};
+  return {
+    ...prev,
+    name: d.name,
+    description: d.description,
+    personality: d.personality,
+    scenario: d.scenario,
+    first_mes: d.first_mes,
+    mes_example: d.mes_example,
+    creatorcomment: d.creator_notes,
+    avatar: 'none',
+    chat: character.chat ?? prev.chat,
+    talkativeness: d.extensions?.talkativeness ?? prev.talkativeness ?? '0.5',
+    fav: d.extensions?.fav ?? prev.fav ?? false,
+    tags: d.tags ?? [],
+    spec: 'chara_card_v3',
+    spec_version: '3.0',
+    data: d,
+    create_date: character.create_date ?? prev.create_date,
+  };
+}
+
+export class STData {
+  constructor(
+    public readonly root: string,
+    /** myTavern backup root (`<dataDir>/backups`) */
+    public readonly backupRoot?: string,
+  ) {}
+
+  get available(): boolean {
+    return !!this.root && fs.existsSync(path.join(this.root, 'characters'));
+  }
+
+  dir(name: string): string {
+    return path.join(this.root, name);
+  }
+
+  async listGroups(): Promise<import('../core/st/types').ChatGroup[]> {
+    const dir = this.dir('groups'); if (!fs.existsSync(dir)) return [];
+    const groups = [];
+    for (const file of await fsp.readdir(dir)) if (file.endsWith('.json')) {
+      try {
+        const g = JSON.parse(await fsp.readFile(safeJoin(dir, file), 'utf8'));
+        groups.push({ ...g, id: String(g.id ?? file.slice(0, -5)), members: g.members ?? [], disabled_members: g.disabled_members ?? [], chat_id: String(g.chat_id ?? g.id), chats: (g.chats ?? [g.chat_id ?? g.id]).map(String), activation_strategy: Number(g.activation_strategy ?? 0), generation_mode: Number(g.generation_mode ?? 0) });
+      } catch (error) { console.warn(`[st] skipping group ${file}:`, (error as Error).message); }
+    }
+    return groups;
+  }
+
+  async getGroup(id: string) {
+    const group = (await this.listGroups()).find(g => g.id === String(id)); if (!group) throw new PathError(`group "${id}" not found`); return group;
+  }
+
+  async saveGroup(group: import('../core/st/types').ChatGroup): Promise<void> {
+    if (!group.name?.trim() || !Array.isArray(group.members) || !Array.isArray(group.chats)) throw new PathError('Invalid group data');
+    const dir = this.dir('groups'); await fsp.mkdir(dir, { recursive: true });
+    const full = safeJoin(dir, `${group.id}.json`); await backupFile(full, this.backupRoot, 'groups');
+    await writeAtomic(full, JSON.stringify(group, null, 4));
+  }
+
+  async deleteGroup(id: string, deleteChats = true): Promise<void> {
+    const group = await this.getGroup(id), full = safeJoin(this.dir('groups'), `${id}.json`);
+    await backupFile(full, this.backupRoot, 'groups-deleted'); await fsp.unlink(full);
+    if (deleteChats) for (const file of group.chats) {
+      const chat = safeJoin(this.dir('group chats'), `${file}.jsonl`); await backupFile(chat, this.backupRoot, 'group-chats-deleted'); await fsp.rm(chat, { force: true });
+    }
+  }
+
+  async listGroupChats(id: string): Promise<ChatSummary[]> {
+    const group = await this.getGroup(id), chats = [];
+    for (const file of group.chats) {
+      const full = safeJoin(this.dir('group chats'), `${file}.jsonl`);
+      if (fs.existsSync(full)) chats.push(await summarizeChat(full, await fsp.stat(full)));
+    }
+    return chats;
+  }
+
+  async readGroupChat(id: string, file: string): Promise<ChatFile> {
+    const group = await this.getGroup(id); if (!group.chats.includes(file)) throw new PathError('Chat does not belong to group');
+    const chat = parseChatJsonl(await fsp.readFile(safeJoin(this.dir('group chats'), `${file}.jsonl`), 'utf8'));
+    if (!Object.keys(chat.header.chat_metadata).length) chat.header.chat_metadata = { ...(group.past_metadata?.[file] ?? group.chat_metadata ?? {}) };
+    return chat;
+  }
+
+  async writeGroupChat(id: string, file: string, header: ChatHeader, messages: ChatMessage[]): Promise<void> {
+    const group = await this.getGroup(id), dir = this.dir('group chats'); await fsp.mkdir(dir, { recursive: true });
+    const full = safeJoin(dir, `${file}.jsonl`); await backupFile(full, this.backupRoot, 'group-chats');
+    await writeAtomic(full, serializeChatJsonl(header, messages));
+    if (!group.chats.includes(file)) { group.chats.push(file); await this.saveGroup(group); }
+  }
+
+  async renameGroupChat(id: string, from: string, to: string): Promise<string> {
+    const group = await this.getGroup(id); if (!group.chats.includes(from)) throw new PathError('Chat does not belong to group');
+    const name = sanitizeFileName(to), dir = this.dir('group chats'), dst = safeJoin(dir, `${name}.jsonl`);
+    if (fs.existsSync(dst)) throw new PathError(`chat "${name}" already exists`);
+    await fsp.rename(safeJoin(dir, `${from}.jsonl`), dst);
+    group.chats = group.chats.map(file => file === from ? name : file); if (group.chat_id === from) group.chat_id = name;
+    await this.saveGroup(group); return name;
+  }
+
+  async deleteGroupChat(id: string, file: string): Promise<void> {
+    const group = await this.getGroup(id); if (!group.chats.includes(file)) throw new PathError('Chat does not belong to group');
+    const full = safeJoin(this.dir('group chats'), `${file}.jsonl`); await backupFile(full, this.backupRoot, 'group-chats-deleted'); await fsp.rm(full, { force: true });
+    group.chats = group.chats.filter(name => name !== file); if (group.chat_id === file) group.chat_id = group.chats.at(-1) ?? '';
+    await this.saveGroup(group);
+  }
+
+  // ---- characters --------------------------------------------------------
+
+  async listCharacters(): Promise<CharacterSummary[]> {
+    const dir = this.dir('characters');
+    if (!fs.existsSync(dir)) return [];
+    const files = (await fsp.readdir(dir)).filter(f => f.toLowerCase().endsWith('.png'));
+    const out: CharacterSummary[] = [];
+    for (const f of files) {
+      try {
+        const buf = await fsp.readFile(path.join(dir, f));
+        const c = normalizeCard(readCardFromPng(buf), f);
+        const chatDir = this.dir(path.join('chats', f.replace(/\.png$/i, '')));
+        let chatCount = 0;
+        let dateLastChat = 0;
+        if (fs.existsSync(chatDir)) {
+          for (const cf of await fsp.readdir(chatDir)) {
+            if (!cf.endsWith('.jsonl')) continue;
+            chatCount++;
+            const st = await fsp.stat(path.join(chatDir, cf));
+            dateLastChat = Math.max(dateLastChat, st.mtimeMs);
+          }
+        }
+        const stat = await fsp.stat(path.join(dir, f));
+        out.push({
+          avatar: f,
+          name: c.name,
+          tags: c.data.tags ?? [],
+          creator_notes: (c.data.creator_notes ?? '').slice(0, 400),
+          fav: !!c.data.extensions?.fav && String(c.data.extensions.fav) !== 'false',
+          dateLastChat,
+          chatCount,
+          creator: c.data.creator ?? '',
+          version: c.data.character_version ?? '',
+          create_date: c.create_date ?? '',
+          date_added: stat.birthtimeMs || stat.ctimeMs,
+          chat: c.chat ?? '',
+          data_size: JSON.stringify(c.data).length,
+        } as CharacterSummary);
+      } catch (err) {
+        console.warn(`[st] skipping character ${f}:`, (err as Error).message);
+      }
+    }
+    return out.sort((a, b) => b.dateLastChat - a.dateLastChat || a.name.localeCompare(b.name));
+  }
+
+  async readRawCard(avatar: string): Promise<any> {
+    const buf = await fsp.readFile(safeJoin(this.dir('characters'), avatar));
+    return readCardFromPng(buf);
+  }
+
+  async getCharacter(avatar: string): Promise<Character> {
+    return normalizeCard(await this.readRawCard(avatar), avatar);
+  }
+
+  avatarPath(avatar: string): string {
+    return safeJoin(this.dir('characters'), avatar);
+  }
+
+  /** Rewrite the card data inside an existing PNG (image untouched). */
+  async saveCharacter(avatar: string, character: Character): Promise<void> {
+    const full = this.avatarPath(avatar);
+    const image = await fsp.readFile(full);
+    let previous: any = {};
+    try {
+      previous = readCardFromPng(image);
+    } catch { /* image without card data */ }
+    await backupFile(full, this.backupRoot, 'characters');
+    await writeAtomic(full, writeCardToPng(image, buildCardJson(character, previous)));
+  }
+
+  /** Create a new character file; returns the avatar file name actually used. */
+  async createCharacter(character: Character, image?: Buffer): Promise<string> {
+    const dir = this.dir('characters');
+    await fsp.mkdir(dir, { recursive: true });
+    const base = sanitizeFileName(character.data.name || 'character');
+    let name = `${base}.png`;
+    for (let i = 1; fs.existsSync(path.join(dir, name)); i++) name = `${base}${i}.png`;
+    const img = image ?? (await this.defaultAvatar());
+    await writeAtomic(path.join(dir, name), writeCardToPng(img, buildCardJson({ ...character, avatar: name })));
+    return name;
+  }
+
+  async replaceCharacterImage(avatar: string, image: Buffer): Promise<void> {
+    const full = this.avatarPath(avatar);
+    const card = await this.readRawCard(avatar);
+    await backupFile(full, this.backupRoot, 'characters');
+    await writeAtomic(full, writeCardToPng(image, card));
+  }
+
+  async deleteCharacter(avatar: string, deleteChats: boolean): Promise<void> {
+    const full = this.avatarPath(avatar);
+    await backupFile(full, this.backupRoot, 'characters');
+    await fsp.unlink(full);
+    if (deleteChats) {
+      const dir = this.chatDir(avatar);
+      if (fs.existsSync(dir)) await fsp.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async duplicateCharacter(avatar: string): Promise<string> {
+    const image = await fsp.readFile(this.avatarPath(avatar));
+    const character = normalizeCard(readCardFromPng(image), avatar);
+    return this.createCharacter(character, image);
+  }
+
+  async renameCharacter(avatar: string, name: string, renameMessages = false): Promise<string> {
+    const original = await this.getCharacter(avatar), source = this.avatarPath(avatar);
+    const image = await fsp.readFile(source), raw = readCardFromPng(image);
+    const base = sanitizeFileName(name.trim()); if (!base) throw new PathError('Character name required');
+    let next = `${base}.png`;
+    for (let i = 1; next !== avatar && (fs.existsSync(this.avatarPath(next)) || fs.existsSync(this.chatDir(next))); i++) next = `${base}${i}.png`;
+    const card = { ...original, name: name.trim(), avatar: next, data: { ...original.data, name: name.trim() } };
+    await backupFile(source, this.backupRoot, 'characters');
+    await writeAtomic(this.avatarPath(next), writeCardToPng(image, buildCardJson(card, raw)));
+    if (next !== avatar) {
+      const from = this.chatDir(avatar), to = this.chatDir(next);
+      if (fs.existsSync(from)) await fsp.rename(from, to);
+      await fsp.unlink(source);
+    }
+    const updateMessages = (messages: ChatMessage[]) => {
+      for (const message of messages) {
+        if (renameMessages && !message.is_user && message.name === original.name) message.name = name.trim();
+        if (message.original_avatar === avatar) { message.original_avatar = next; message.force_avatar = `/thumbnail?type=avatar&file=${encodeURIComponent(next)}`; }
+      }
+    };
+    for (const chat of await this.listChats(next)) {
+      const data = await this.readChat(next, chat.file); updateMessages(data.messages); data.header.character_name = name.trim();
+      await this.writeChat(next, chat.file, data.header, data.messages);
+    }
+    for (const group of await this.listGroups()) if (group.members.includes(avatar)) {
+      group.members = group.members.map(a => a === avatar ? next : a); group.disabled_members = group.disabled_members.map(a => a === avatar ? next : a);
+      await this.saveGroup(group);
+      for (const chat of await this.listGroupChats(group.id)) {
+        const data = await this.readGroupChat(group.id, chat.file); updateMessages(data.messages); await this.writeGroupChat(group.id, chat.file, data.header, data.messages);
+      }
+    }
+    return next;
+  }
+
+  private async defaultAvatar(): Promise<Buffer> {
+    const candidates = [path.resolve(this.root, '..', '..', 'public', 'img', 'ai4.png'), path.resolve(this.root, '..', '..', 'default', 'content', 'default_Seraphina.png')];
+    for (const c of candidates) if (fs.existsSync(c)) return fsp.readFile(c);
+    // 1x1 transparent PNG
+    return Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  }
+
+  userAvatarPath(file: string): string {
+    return safeJoin(this.dir('User Avatars'), file);
+  }
+
+  async listUserAvatars(): Promise<string[]> {
+    const dir = this.dir('User Avatars');
+    if (!fs.existsSync(dir)) return [];
+    return (await fsp.readdir(dir)).filter(f => /\.(png|jpe?g|webp|gif)$/i.test(f)).sort();
+  }
+
+  async saveUserAvatar(file: string, data: Buffer): Promise<string> {
+    const dir = this.dir('User Avatars');
+    await fsp.mkdir(dir, { recursive: true });
+    const name = sanitizeFileName(file);
+    await writeAtomic(safeJoin(dir, name), data);
+    return name;
+  }
+
+  async deleteUserAvatar(file: string): Promise<void> {
+    const full = this.userAvatarPath(file);
+    await backupFile(full, this.backupRoot, 'user-avatars');
+    await fsp.unlink(full);
+  }
+
+  // ---- backgrounds ---------------------------------------------------------------
+
+  async listBackgrounds(): Promise<string[]> {
+    const dir = this.dir('backgrounds');
+    if (!fs.existsSync(dir)) return [];
+    return (await fsp.readdir(dir)).filter(f => /\.(png|jpe?g|webp|gif|bmp|mp4|webm)$/i.test(f)).sort((a, b) => a.localeCompare(b));
+  }
+
+  // ---- chats ----------------------------------------------------------------
+
+  chatDir(avatar: string): string {
+    return safeJoin(this.dir('chats'), avatar.replace(/\.png$/i, ''));
+  }
+
+  async listChats(avatar: string): Promise<ChatSummary[]> {
+    const dir = this.chatDir(avatar);
+    if (!fs.existsSync(dir)) return [];
+    const out: ChatSummary[] = [];
+    for (const f of await fsp.readdir(dir)) {
+      if (!f.endsWith('.jsonl')) continue;
+      const full = path.join(dir, f);
+      out.push(await summarizeChat(full, await fsp.stat(full)));
+    }
+    return out.sort((a, b) => b.lastDate - a.lastDate);
+  }
+
+  /** The most recently written chats of all characters (ST welcome screen). */
+  async recentChats(limit: number): Promise<Array<ChatSummary & { avatar: string }>> {
+    const charDir = this.dir('characters');
+    if (!fs.existsSync(charDir)) return [];
+    const found: Array<{ avatar: string; full: string; stat: fs.Stats }> = [];
+    for (const avatar of await fsp.readdir(charDir)) {
+      if (!avatar.toLowerCase().endsWith('.png')) continue;
+      const dir = this.chatDir(avatar);
+      if (!fs.existsSync(dir)) continue;
+      for (const f of await fsp.readdir(dir)) {
+        if (!f.endsWith('.jsonl')) continue;
+        const full = path.join(dir, f);
+        found.push({ avatar, full, stat: await fsp.stat(full) });
+      }
+    }
+    found.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+    return Promise.all(found.slice(0, limit).map(async x => ({ avatar: x.avatar, ...(await summarizeChat(x.full, x.stat)) })));
+  }
+
+  async readChat(avatar: string, file: string): Promise<ChatFile> {
+    const text = await fsp.readFile(safeJoin(this.chatDir(avatar), `${file}.jsonl`), 'utf8');
+    return parseChatJsonl(text);
+  }
+
+  async readChatRaw(avatar: string, file: string): Promise<string> {
+    return fsp.readFile(safeJoin(this.chatDir(avatar), `${file}.jsonl`), 'utf8');
+  }
+
+  /** Write a chat, keeping a backup of the previous version under `backupDir`. */
+  async writeChat(avatar: string, file: string, header: ChatHeader, messages: ChatMessage[], backupDir?: string): Promise<void> {
+    const dir = this.chatDir(avatar);
+    await fsp.mkdir(dir, { recursive: true });
+    const full = safeJoin(dir, `${file}.jsonl`);
+    if (backupDir && fs.existsSync(full)) {
+      const bdir = path.join(backupDir, path.basename(dir));
+      await fsp.mkdir(bdir, { recursive: true });
+      const stamp = new Date().toISOString().slice(0, 13).replace(/[:T]/g, '-');
+      const target = path.join(bdir, `${file}.${stamp}.jsonl`);
+      if (!fs.existsSync(target)) await fsp.copyFile(full, target);
+    }
+    await writeAtomic(full, serializeChatJsonl(header, messages));
+  }
+
+  async renameChat(avatar: string, from: string, to: string): Promise<string> {
+    const dir = this.chatDir(avatar);
+    const name = sanitizeFileName(to);
+    const src = safeJoin(dir, `${from}.jsonl`);
+    const dst = safeJoin(dir, `${name}.jsonl`);
+    if (fs.existsSync(dst)) throw new PathError(`chat "${name}" already exists`);
+    await fsp.rename(src, dst);
+    return name;
+  }
+
+  async deleteChat(avatar: string, file: string): Promise<void> {
+    const full = safeJoin(this.chatDir(avatar), `${file}.jsonl`);
+    await backupFile(full, this.backupRoot, 'chats-deleted', path.basename(this.chatDir(avatar)));
+    await fsp.unlink(full);
+  }
+
+  // ---- world info ------------------------------------------------------------
+
+  async listWorlds(): Promise<string[]> {
+    const dir = this.dir('worlds');
+    if (!fs.existsSync(dir)) return [];
+    return (await fsp.readdir(dir)).filter(f => f.endsWith('.json')).map(f => f.replace(/\.json$/, '')).sort((a, b) => a.localeCompare(b));
+  }
+
+  async getWorld(name: string): Promise<WorldBook | null> {
+    const full = safeJoin(this.dir('worlds'), `${name}.json`);
+    if (!fs.existsSync(full)) return null;
+    return normalizeWorldBook(JSON.parse(await fsp.readFile(full, 'utf8')), name);
+  }
+
+  async saveWorld(name: string, data: WorldBook): Promise<void> {
+    const dir = this.dir('worlds');
+    await fsp.mkdir(dir, { recursive: true });
+    const full = safeJoin(dir, `${sanitizeFileName(name)}.json`);
+    await backupFile(full, this.backupRoot, 'worlds');
+    const { name: _n, ...rest } = data as WorldBook & { name?: string };
+    await writeAtomic(full, JSON.stringify({ ...rest, entries: data.entries ?? {} }, null, 4));
+  }
+
+  async renameWorld(from: string, to: string): Promise<string> {
+    const dir = this.dir('worlds');
+    const name = sanitizeFileName(to);
+    const dst = safeJoin(dir, `${name}.json`);
+    if (fs.existsSync(dst)) throw new PathError(`world "${name}" already exists`);
+    await fsp.rename(safeJoin(dir, `${from}.json`), dst);
+    return name;
+  }
+
+  async deleteWorld(name: string): Promise<void> {
+    const full = safeJoin(this.dir('worlds'), `${name}.json`);
+    await backupFile(full, this.backupRoot, 'worlds');
+    await fsp.unlink(full);
+  }
+
+  // ---- presets ------------------------------------------------------------------
+
+  async listPresets(): Promise<string[]> {
+    const dir = this.dir('OpenAI Settings');
+    if (!fs.existsSync(dir)) return [];
+    return (await fsp.readdir(dir)).filter(f => f.endsWith('.json')).map(f => f.replace(/\.json$/, '')).sort((a, b) => a.localeCompare(b));
+  }
+
+  async getPreset(name: string): Promise<Preset | null> {
+    const full = safeJoin(this.dir('OpenAI Settings'), `${name}.json`);
+    if (!fs.existsSync(full)) return null;
+    return JSON.parse(await fsp.readFile(full, 'utf8')) as Preset;
+  }
+
+  async savePreset(name: string, data: Preset): Promise<string> {
+    const dir = this.dir('OpenAI Settings');
+    await fsp.mkdir(dir, { recursive: true });
+    const clean = sanitizeFileName(name);
+    const full = safeJoin(dir, `${clean}.json`);
+    await backupFile(full, this.backupRoot, 'presets');
+    await writeAtomic(full, JSON.stringify(data, null, 4));
+    return clean;
+  }
+
+  async renamePreset(from: string, to: string): Promise<string> {
+    const dir = this.dir('OpenAI Settings');
+    const name = sanitizeFileName(to);
+    const dst = safeJoin(dir, `${name}.json`);
+    if (fs.existsSync(dst)) throw new PathError(`preset "${name}" already exists`);
+    await fsp.rename(safeJoin(dir, `${from}.json`), dst);
+    return name;
+  }
+
+  async deletePreset(name: string): Promise<void> {
+    const full = safeJoin(this.dir('OpenAI Settings'), `${name}.json`);
+    await backupFile(full, this.backupRoot, 'presets');
+    await fsp.unlink(full);
+  }
+
+  // ---- themes / quick replies ----------------------------------------------------------
+
+  async listJsonDir(sub: string): Promise<Array<{ name: string; data: any }>> {
+    const dir = this.dir(sub);
+    if (!fs.existsSync(dir)) return [];
+    const out: Array<{ name: string; data: any }> = [];
+    for (const f of await fsp.readdir(dir)) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        out.push({ name: f.replace(/\.json$/, ''), data: JSON.parse(await fsp.readFile(path.join(dir, f), 'utf8')) });
+      } catch { /* skip broken file */ }
+    }
+    return out;
+  }
+
+  // ---- settings & secrets --------------------------------------------------------
+
+  async saveQuickReplySet(value: unknown, create = false): Promise<QuickReplySet> {
+    let set: QuickReplySet;
+    try { set = normalizeQuickReplySet(value); } catch (err) { throw new PathError((err as Error).message); }
+    if (sanitizeFileName(set.name) !== set.name) throw new PathError('回复集名称不能包含文件路径或特殊文件字符');
+    const dir = this.dir('QuickReplies');
+    const full = safeJoin(dir, `${set.name}.json`);
+    if (create && fs.existsSync(full)) throw new PathError(`回复集「${set.name}」已存在`);
+    await fsp.mkdir(dir, { recursive: true });
+    await backupFile(full, this.backupRoot, 'quick-replies');
+    await writeAtomic(full, JSON.stringify(set, null, 4));
+    return set;
+  }
+
+  async renameQuickReplySet(from: string, to: string): Promise<QuickReplySet> {
+    const source = safeJoin(this.dir('QuickReplies'), `${from}.json`);
+    const data = JSON.parse(await fsp.readFile(source, 'utf8'));
+    await backupFile(source, this.backupRoot, 'quick-replies');
+    const saved = await this.saveQuickReplySet({ ...data, name: to }, true);
+    await fsp.unlink(source);
+    return saved;
+  }
+
+  async deleteQuickReplySet(name: string): Promise<void> {
+    const full = safeJoin(this.dir('QuickReplies'), `${name}.json`);
+    await backupFile(full, this.backupRoot, 'quick-replies');
+    await fsp.unlink(full);
+  }
+
+  async rawSettings(): Promise<any> {
+    const full = this.dir('settings.json');
+    if (!fs.existsSync(full)) return {};
+    return JSON.parse(await fsp.readFile(full, 'utf8'));
+  }
+
+  async settingsSummary(): Promise<STSettingsSummary> {
+    const s = await this.rawSettings();
+    const pu = s.power_user ?? {};
+    const oai = s.oai_settings ?? {};
+    const wi = s.world_info_settings ?? {};
+    const ext = s.extension_settings ?? {};
+    const personaNames: Record<string, string> = pu.personas ?? {};
+    const personaDescs: Record<string, any> = pu.persona_descriptions ?? {};
+    const userAvatar = s.user_avatar ?? 'user-default.png';
+    const personas: Persona[] = Object.entries(personaNames).map(([avatar, name]) => {
+      const d = personaDescs[avatar] ?? {};
+      return {
+        avatar,
+        name: String(name),
+        description: String(d.description ?? (avatar === userAvatar ? pu.persona_description ?? '' : '')),
+        position: Number(d.position ?? pu.persona_description_position ?? 0),
+        depth: Number(d.depth ?? pu.persona_description_depth ?? 2),
+        role: Number(d.role ?? pu.persona_description_role ?? 0),
+        lorebook: d.lorebook ?? '',
+      };
+    });
+    const source = String(oai.chat_completion_source ?? 'openai');
+    return {
+      userName: String(personaNames[userAvatar] ?? s.username ?? 'User'),
+      userAvatar,
+      personas,
+      wi: {
+        depth: Number(wi.world_info_depth ?? 2),
+        budgetPercent: Number(wi.world_info_budget ?? 25),
+        budgetCap: Number(wi.world_info_budget_cap ?? 0),
+        recursive: !!wi.world_info_recursive,
+        caseSensitive: !!wi.world_info_case_sensitive,
+        matchWholeWords: !!wi.world_info_match_whole_words,
+        useGroupScoring: !!wi.world_info_use_group_scoring,
+        maxRecursionSteps: Number(wi.world_info_max_recursion_steps ?? 0),
+        minActivations: Number(wi.world_info_min_activations ?? 0),
+        minActivationsDepthMax: Number(wi.world_info_min_activations_depth_max ?? 0),
+        includeNames: wi.world_info_include_names ?? true,
+        characterStrategy: Number(wi.world_info_character_strategy ?? 1),
+        overflowAlert: !!wi.world_info_overflow_alert,
+        globalSelect: wi.world_info?.globalSelect ?? [],
+        charLore: wi.world_info?.charLore ?? [],
+      },
+      regex: Array.isArray(ext.regex) ? ext.regex : [],
+      characterAllowedRegex: Array.isArray(ext.character_allowed_regex) ? ext.character_allowed_regex : [],
+      presetAllowedRegex: ext.preset_allowed_regex ?? {},
+      globalVariables: ext.variables?.global ?? {},
+      presetName: String(oai.preset_settings_openai ?? 'Default'),
+      connection: {
+        source,
+        customUrl: String(oai.custom_url ?? ''),
+        customModel: String(oai.custom_model ?? ''),
+        model: String(oai[MODEL_KEY[source] ?? 'openai_model'] ?? ''),
+        postProcessing: String(oai.custom_prompt_post_processing ?? ''),
+        reverseProxy: String(oai.reverse_proxy ?? ''),
+        temperature: oai.temp_openai,
+        maxContext: oai.openai_max_context,
+        maxTokens: oai.openai_max_tokens,
+      },
+    };
+  }
+
+  /** Active secret value for a key such as `api_key_custom`. Never send this to the browser. */
+  async secret(key: string, id?: string): Promise<string | null> {
+    const full = this.dir('secrets.json');
+    if (!fs.existsSync(full)) return null;
+    const s = JSON.parse(await fsp.readFile(full, 'utf8'));
+    const v = s[key];
+    if (typeof v === 'string') return v;
+    if (Array.isArray(v)) {
+      const active = id ? v.find((x: any) => x?.id === id) : v.find((x: any) => x?.active) ?? v[0];
+      return active?.value ?? null;
+    }
+    return null;
+  }
+}
