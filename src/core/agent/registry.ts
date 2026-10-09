@@ -14,14 +14,34 @@ export interface FunctionTool {
 export class ToolRegistry {
   private entries = new Map<string, FunctionTool>();
   private owners = new Map<string, string>();
+  /** Tools the user switched off; the switch lasts while the tool stays registered. */
+  private disabled = new Set<string>();
+  private listeners = new Set<() => void>();
+  private changed = () => { for (const fn of this.listeners) fn(); };
+  /** Called after any tool is registered or removed; returns the unsubscribe function. */
+  subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => void this.listeners.delete(fn); };
   registerFunctionTool = (tool: FunctionTool): void => {
     if (!tool?.name || typeof tool.action !== 'function') throw new Error('A tool requires a name and action');
     this.entries.set(tool.name, { ...tool });
     this.owners.delete(tool.name);
+    this.changed();
   };
-  unregisterFunctionTool = (name: string): void => { this.entries.delete(name); this.owners.delete(name); };
+  unregisterFunctionTool = (name: string): void => {
+    const had = this.entries.delete(name);
+    this.owners.delete(name);
+    this.disabled.delete(name);
+    if (had) this.changed();
+  };
+  isToolEnabled = (name: string): boolean => !this.disabled.has(name);
+  setToolEnabled = (name: string, enabled: boolean): void => {
+    if (!this.entries.has(name) || enabled === !this.disabled.has(name)) return;
+    if (enabled) this.disabled.delete(name); else this.disabled.add(name);
+    this.changed();
+  };
+  /** The script frame that registered the tool, if any. */
+  ownerOf = (name: string): string | undefined => this.owners.get(name);
   forOwner = (owner: string) => ({
-    registerFunctionTool: (tool: FunctionTool) => { this.registerFunctionTool(tool); this.owners.set(tool.name, owner); },
+    registerFunctionTool: (tool: FunctionTool) => { this.registerFunctionTool(tool); this.owners.set(tool.name, owner); this.changed(); },
     unregisterFunctionTool: (name: string) => { if (this.owners.get(name) === owner) this.unregisterFunctionTool(name); },
   });
   releaseOwner = (owner: string): void => {
@@ -30,13 +50,13 @@ export class ToolRegistry {
   get tools() {
     return [...this.entries.values()].map(t => ({
       ...t,
-      shouldRegister: async () => t.shouldRegister ? !!(await t.shouldRegister()) : true,
+      shouldRegister: async () => !this.disabled.has(t.name) && (t.shouldRegister ? !!(await t.shouldRegister()) : true),
       toFunctionOpenAI: () => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }),
       invoke: (args: any) => t.action(args),
     }));
   }
   agentTools(): AgentTool[] {
-    return [...this.entries.values()].map(t => ({ ...t, run: (args, host) => t.action(args, host) }));
+    return [...this.entries.values()].filter(t => !this.disabled.has(t.name)).map(t => ({ ...t, run: (args, host) => t.action(args, host) }));
   }
   isStealthTool = (name: string): boolean => !!this.entries.get(name)?.stealth;
   getDisplayName = (name: string): string => this.entries.get(name)?.displayName || name;

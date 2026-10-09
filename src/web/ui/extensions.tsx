@@ -54,7 +54,7 @@ function versionText(v: VersionState | undefined): string {
 }
 
 function ExtensionRow({ name, title, version, author, description, status, source, enabled, onToggle, actions }: {
-  name: string; title: string; version?: unknown; author?: unknown; description?: ReactNode; status: { text: string; tone: string }; source: string;
+  name: string; title: string; version?: unknown; author?: unknown; description?: ReactNode; status: { text: string; tone: string }; source?: string;
   enabled?: boolean; onToggle?: (enabled: boolean) => void; actions?: ReactNode;
 }) {
   return (
@@ -67,7 +67,7 @@ function ExtensionRow({ name, title, version, author, description, status, sourc
         </span>
         {description ? <small>{description}</small> : null}
         <small className={`mt-ext-status ${status.tone}`}>{status.text}</small>
-        <small className="mt-ext-source mt-faint">{source}</small>
+        {source ? <small className="mt-ext-source mt-faint">{source}</small> : null}
       </div>
       <div className="extension_actions flex-container">
         {onToggle ? <label className="checkbox_label" title="启用状态在重新载入页面后生效"><input type="checkbox" aria-label={`启用 ${title}`} checked={!!enabled} onChange={e => onToggle(e.target.checked)} />启用</label> : null}
@@ -232,8 +232,8 @@ function ExtensionManager({ onClose }: { onClose: () => void }) {
               const replaced = records.find(r => r.status === 'replaced' && r.replacedBy === b.name);
               const url = homepage(b.homePage);
               return (
-                <ExtensionRow key={b.name} name={b.name.replace(/^third-party\//, '')} title={b.displayName} author="myTavern" description={b.description} status={builtinStatus(b)}
-                  source={replaced ? `内置 · 已安装的「${titleOf(replaced)}」不会加载` : '内置'}
+                <ExtensionRow key={b.name} name={b.name.replace(/^third-party\//, '')} title={b.displayName} description={b.description} status={builtinStatus(b)}
+                  source={replaced ? `已安装的「${titleOf(replaced)}」不会加载` : undefined}
                   enabled={extensionConfigured(b.name)} onToggle={enabled => toggle(b.name, enabled)}
                   actions={<>
                     <button type="button" className="menu_button fa-solid fa-gear" title="打开设置" aria-label={`打开 ${b.displayName} 设置`} onClick={() => openSettings(b)} />

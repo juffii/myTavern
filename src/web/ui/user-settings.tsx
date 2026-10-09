@@ -407,17 +407,6 @@ export function UserSettingsPanel() {
               </div>
             </div>
             <Check k="world_import_dialog" def label="Lorebook Import Dialog" title="Ask to import the World Info/Lorebook for every new character with embedded lorebook. If unchecked, a brief message will be shown instead." />
-            <label className="checkbox_label">
-              <input
-                type="checkbox"
-                checked={ui.showToolCalls !== false}
-                onChange={e => {
-                  void saveSettings({ ui: { ...ui, showToolCalls: e.target.checked } });
-                  chatRenderer.reloaded();
-                }}
-              />
-              <small>显示工具调用记录</small>
-            </label>
             <div id="CustomCSS-block" className="flex-container flexFlowColumn">
               <h4 className="title_restorable" title={t('Apply a custom CSS style to all of the ST GUI.')}>
                 <span>{t('Custom CSS')}</span>

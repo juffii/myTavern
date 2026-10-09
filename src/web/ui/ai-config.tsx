@@ -867,7 +867,7 @@ export function AIConfigPanel() {
             </ToggleBlock>
             <div className="range-block">
               <label className="checkbox_label flexWrap widthFreeExpand">
-                <input type="checkbox" checked={(profile.toolMode ?? 'native') !== 'off'} onChange={e => void updateProfile(profile, { toolMode: e.target.checked ? 'native' : 'off' })} />
+                <input type="checkbox" checked={(s.toolMode ?? 'native') !== 'off'} onChange={e => void saveSettings({ toolMode: e.target.checked ? 'native' : 'off' }, { reload: true })} />
                 <span>{t('Enable function calling')}</span>
               </label>
               <div className="flexBasis100p toggle-description justifyLeft">

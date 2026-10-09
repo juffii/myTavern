@@ -33,7 +33,7 @@ export interface BuiltinExtension {
 }
 
 export const BUILTIN_EXTENSIONS: BuiltinExtension[] = [
-  { name: 'expressions', displayName: 'Character Expressions', description: '角色表情图片、主 API 情绪识别、自定义表情与服装切换', replaces: ['expressions'], target: 'expression_settings', homePage: 'https://docs.sillytavern.app/extensions/expression-images/' },
+  { name: 'expressions', displayName: '角色表情', description: '角色表情图片、主 API 情绪识别、自定义表情与服装切换', replaces: ['expressions'], target: 'expression_settings', homePage: 'https://docs.sillytavern.app/extensions/expression-images/' },
   { name: 'third-party/JS-Slash-Runner', displayName: '酒馆助手', description: '脚本库、消息前端、变量、音频与工具', replaces: ['JS-Slash-Runner'], target: 'tavern_helper_panel', homePage: 'https://github.com/N0VI028/JS-Slash-Runner' },
   { name: 'third-party/ST-Prompt-Template', displayName: '提示词模板', description: '提示词与消息模板、世界书编辑和模板设置', replaces: ['ST-Prompt-Template'], target: 'prompt_template_settings', homePage: 'https://github.com/zonde306/ST-Prompt-Template' },
   { name: 'quick-reply', displayName: '快速回复', description: '回复集、自动执行、上下文、STscript 编辑与调试', replaces: ['quick-reply'], target: 'qr--settings' },

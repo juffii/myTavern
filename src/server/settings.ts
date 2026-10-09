@@ -54,6 +54,8 @@ export interface AppSettings {
   presetName: string;
   personaAvatar: string;
   maxSteps: number;
+  /** how the agent offers tools to the model, for every connection */
+  toolMode: 'native' | 'text' | 'off';
   /** character avatars whose embedded scripts may run */
   trustedScripts: string[];
   /** preset names whose embedded scripts may run */
@@ -84,7 +86,8 @@ export interface AppSettings {
   ui: {
     theme: 'st' | 'system' | 'light' | 'dark';
     showReasoning: boolean;
-    showToolCalls: boolean;
+    /** how tool calls appear in chat: process blocks, SillyTavern's own markup, or not at all */
+    toolCallRender: 'lines' | 'block' | 'sillytavern' | 'hidden';
     fontSize: number;
     inspector: boolean;
     sendOnEnter: boolean;
@@ -152,6 +155,7 @@ export class SettingsStore {
       presetName: 'Default',
       personaAvatar: '',
       maxSteps: 6,
+      toolMode: 'native',
       trustedScripts: [],
       trustedPresetScripts: [],
       allowedRegex: [],
@@ -183,7 +187,7 @@ export class SettingsStore {
       regex: [],
       background: { name: '', fitting: 'classic' },
       authorNote: { prompt: '', interval: 1, position: 1, depth: 4, role: 0 },
-      ui: { theme: 'st', showReasoning: true, showToolCalls: true, fontSize: 15, inspector: false, sendOnEnter: true },
+      ui: { theme: 'st', showReasoning: true, toolCallRender: 'block', fontSize: 15, inspector: false, sendOnEnter: true },
     };
   }
 
@@ -545,5 +549,5 @@ export function normalizeProfiles(list: AppSettings['profiles']): AppSettings['p
 }
 
 function mockProfile(): AppSettings['profiles'][number] {
-  return { id: 'mock', name: 'Mock (offline test)', provider: 'mock', baseUrl: '', model: 'mock', toolMode: 'native', postProcessing: 'none' };
+  return { id: 'mock', name: 'Mock (offline test)', provider: 'mock', baseUrl: '', model: 'mock', postProcessing: 'none' };
 }

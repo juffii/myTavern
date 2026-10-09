@@ -31,7 +31,7 @@ const PROFILE_FIELDS: Array<[keyof ConnectionSettings, string]> = [
   ['source', 'API'], ['baseUrl', 'Server URL'], ['model', 'Model'], ['presetName', 'Settings Preset'],
   ['keyId', 'Secret'],
   ['proxyPresetId', 'Proxy Preset'],
-  ['postProcessing', 'Prompt Post-Processing'], ['toolMode', '工具调用方式'],
+  ['postProcessing', 'Prompt Post-Processing'],
   ['cacheMode', '缓存模式'],
   ['extraBody', 'Additional Body Parameters'], ['extraHeaders', 'Additional HTTP Headers'], ['excludeBody', 'Excluded Body Parameters'],
   ['bypassStatusCheck', 'Bypass API status check'], ['showExternalModels', 'Show "External" models (provided by API)'],
@@ -547,7 +547,6 @@ export function ApiPanel() {
     </div>
     <div className="flex-container alignitemscenter spaceBetween wide100p"><label htmlFor="auto-connect-checkbox" className="checkbox_label"><input id="auto-connect-checkbox" type="checkbox" checked={!!s.autoConnect} onChange={e => void saveSettings({ autoConnect: e.target.checked })} /><span>{t('Auto-connect to Last Server')}</span></label></div>
     <div className="inline-drawer wide100p mt-api-agent-settings">
-      <details><summary>{t('工具调用方式')}</summary><select className="text_pole" aria-label="工具调用方式" value={p.toolMode ?? 'native'} onChange={e => void updateProfile(p.id, { toolMode: e.target.value as Profile['toolMode'] })}><option value="native">原生工具调用</option><option value="text">文本协议（用于不支持工具调用的接口）</option><option value="off">关闭</option></select></details>
     </div>
   </div>;
 }

@@ -71,7 +71,7 @@ export const ToolManager = Object.assign(functionTools, {
   isToolCallingSupported: () => {
     const s = st.settings;
     const p = s?.profiles.find(x => x.id === s.activeProfile);
-    return (p?.toolMode ?? 'native') !== 'off' && postProcessingAllowsTools((p?.postProcessing || 'none') as PostProcessing);
+    return (s?.toolMode ?? 'native') !== 'off' && postProcessingAllowsTools((p?.postProcessing || 'none') as PostProcessing);
   },
   canPerformToolCalls: (type: string) => !['impersonate', 'quiet', 'continue'].includes(type) && ToolManager.isToolCallingSupported(),
   RECURSE_LIMIT: 5,

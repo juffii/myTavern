@@ -71,7 +71,7 @@ export function sourceOf(profile: Pick<ConnectionProfile, 'source' | 'provider' 
 export function connectionSettings(profile: ConnectionProfile, presetName?: string): ConnectionSettings {
   return structuredClone({
     provider: profile.provider, source: sourceOf(profile).id, baseUrl: profile.baseUrl, model: profile.model,
-    toolMode: profile.toolMode ?? 'native', postProcessing: profile.postProcessing ?? 'none',
+    postProcessing: profile.postProcessing ?? 'none',
     cacheMode: profile.cacheMode ?? 'auto',
     extraHeaders: profile.extraHeaders ?? {}, extraBody: profile.extraBody ?? {}, excludeBody: profile.excludeBody ?? [],
     bypassStatusCheck: profile.bypassStatusCheck ?? false, showExternalModels: profile.showExternalModels ?? false,
@@ -91,7 +91,7 @@ export function sourcePatch(profile: ConnectionProfile, sourceId: string): Parti
   const source = COMPLETION_SOURCES.find(s => s.id === sourceId)!;
   const sourceSettings = { ...profile.sourceSettings, [sourceOf(profile).id]: connectionSettings(profile) };
   return {
-    ...connectionSettings({ id: '', name: '', provider: source.provider, source: source.id, baseUrl: source.url, model: '', toolMode: profile.toolMode }),
+    ...connectionSettings({ id: '', name: '', provider: source.provider, source: source.id, baseUrl: source.url, model: '' }),
     ...sourceSettings[sourceId], sourceSettings, hasKey: false,
   };
 }

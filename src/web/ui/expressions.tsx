@@ -54,7 +54,7 @@ export function ExpressionSettingsPanel() {
     });
   };
   const removeCustom = (label: string) => save({ custom: cfg.custom.filter(s => s !== label), ...(cfg.fallback_expression === label ? { fallback_expression: 'joy' } : {}) });
-  return <InlineDrawer id="expression_settings" title="Character Expressions · 角色表情">
+  return <InlineDrawer id="expression_settings" title="角色表情">
     <div className="mt-expression-settings">
       <label className="checkbox_label"><input type="checkbox" checked={cfg.visible} onChange={e => save({ visible: e.target.checked })} />显示角色表情</label>
       <label>表情识别来源<select className="text_pole" aria-label="表情识别来源" value={cfg.api === 2 ? 2 : 99} onChange={e => save({ api: Number(e.target.value) })}>

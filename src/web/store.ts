@@ -199,7 +199,7 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
       character: extensionEnabled('regex') && charAllowed ? ((character.data.extensions?.regex_scripts as any[]) ?? []).map(normalizeRegexScript) : [],
     },
     layout: 'conversation',
-    toolMode: profile.toolMode ?? 'native',
+    toolMode: s.toolMode ?? 'native',
     postProcessing: (profile.postProcessing as PostProcessing) || 'none',
     maxSteps: s.maxSteps,
     request: {

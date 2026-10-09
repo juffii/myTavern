@@ -9,11 +9,13 @@ import { countTokens } from '@core/tokens';
 import type { ChatSession, SessionUI } from '@core/session';
 import { ensureSwipes, swipeIndex } from '@core/st/chat';
 import type { ChatMessage } from '@core/st/types';
+import type { AppSettings } from '../api';
 import { st, powerUser } from './state';
 import { addCopyToCodeBlocks, getMessageTextHTML, messageFormatting } from './format';
 import { copyText, escapeHtml, formatTimestamp } from './util';
 import { POPUP_RESULT, POPUP_TYPE, callGenericPopup } from './popup';
 import { disposeMessageFrames } from './th/iframe-lifecycle';
+import { functionTools } from './context';
 import { eventSource, event_types } from './bus';
 import {
   MEDIA_DISPLAY, attachFiles, deleteMessageFile, deleteMessageMedia, expandMessageMedia, migrateMessageMedia, pickFiles, renderMessageMedia, swipeMessageMedia, switchMediaDisplay, viewMessageFile,
@@ -93,6 +95,110 @@ const MESSAGE_TEMPLATE = `
     <div class="swipes-counter"></div>
   </div>
 </div>`;
+
+// ---- agent process (tool calls), drawn like the reasoning block --------------------------------
+
+interface ProcessCall { id?: string; name: string; args: unknown; result?: string; error?: string; status?: string }
+
+/** Tool calls of a message: myTavern's audit, or ST's tool_invocations for chats made in SillyTavern. */
+function processCalls(mes: ChatMessage): ProcessCall[] {
+  const audit = mes.extra?.mytavern?.audit;
+  if (Array.isArray(audit) && audit.length) return audit;
+  const parse = (v: unknown) => { try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return v; } };
+  return (mes.extra?.tool_invocations ?? []).map((i: any) => ({ id: i.id, name: i.name, args: parse(i.parameters), result: i.result, error: i.error ? String(i.result ?? '') : undefined, status: i.error ? 'failed' : 'completed' }));
+}
+
+export const TOOL_CALL_RENDERS: Array<[AppSettings['ui']['toolCallRender'], string]> = [
+  ['lines', '逐行'],
+  ['block', '折叠块'],
+  ['sillytavern', 'SillyTavern 式'],
+  ['hidden', '隐藏'],
+];
+const toolCallRender = () => st.settings?.ui.toolCallRender ?? 'block';
+
+/** ST ToolManager.#formatToolInvocationMessage: "Tool calls: …" over the invocations as JSON. */
+function stToolCallsHTML(mes: ChatMessage): string {
+  const parse = (v: unknown) => { try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return v; } };
+  const data = (mes.extra?.tool_invocations ?? []).map((i: any) => ({ id: i.id, ...(i.displayName ? { displayName: i.displayName } : {}), name: i.name, parameters: parse(i.parameters), result: parse(i.result) }));
+  const counts = new Map<string, number>();
+  for (const i of data) counts.set(i.displayName || i.name, (counts.get(i.displayName || i.name) ?? 0) + 1);
+  const names = [...counts].map(([n, c]) => (c > 1 ? `${n} (${c})` : n)).join(', ');
+  return `<details><summary>Tool calls: ${escapeHtml(names)}</summary><pre><code class="language-json">${escapeHtml(JSON.stringify(data, null, 2))}</code></pre></details>`;
+}
+
+const toolLabel = (name: string) => { try { return functionTools.getDisplayName(name); } catch { return name; } };
+const pretty = (v: unknown) => (typeof v === 'string' ? (() => { try { return JSON.stringify(JSON.parse(v), null, 2); } catch { return v; } })() : JSON.stringify(v, null, 2) ?? '');
+const oneLine = (v: unknown) => {
+  const t = typeof v === 'object' && v !== null ? Object.values(v).map(x => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ') : String(v ?? '');
+  return t.length > 60 ? `${t.slice(0, 60)}…` : t;
+};
+const CALL_ICON: Record<string, string> = {
+  completed: 'fa-check mt-ok', failed: 'fa-xmark mt-err', cancelled: 'fa-ban mt-warn', unknown: 'fa-question mt-faint', running: 'fa-spinner fa-spin',
+};
+
+/**
+ * One collapsible block per agent step: a pill like ST's reasoning header, the step's thinking and
+ * calls as a timeline inside, in the order they happened.
+ */
+function processHTML(calls: ProcessCall[], active?: ProcessCall, reasoningHTML = ''): string {
+  const names = [...new Set([...calls, ...(active ? [active] : [])].map(c => toolLabel(c.name)))];
+  const failed = calls.filter(c => c.error || c.status === 'failed').length;
+  const title = active
+    ? `正在调用 ${escapeHtml(toolLabel(active.name))}…`
+    : `${reasoningHTML ? '思考并' : ''}调用了 ${escapeHtml(names.join('、'))}${calls.length > 1 ? `（${calls.length} 次）` : ''}`;
+  const icon = active ? 'fa-spinner fa-spin' : failed ? 'fa-triangle-exclamation mt-warn' : 'fa-screwdriver-wrench';
+  const rows = [...calls, ...(active ? [{ ...active, status: 'running' }] : [])].map(c => {
+    const status = c.error && c.status !== 'cancelled' ? 'failed' : c.status ?? 'completed';
+    const output = c.error ?? c.result ?? '';
+    return `<details class="mt_process_call" data-status="${escapeHtml(status)}">
+      <summary><i class="fa-solid fa-fw ${CALL_ICON[status] ?? CALL_ICON.unknown}"></i><span class="mt_process_name">${escapeHtml(toolLabel(c.name))}</span><span class="mt_process_args">${escapeHtml(oneLine(c.args))}</span></summary>
+      <div class="mt_process_io"><small>参数</small><pre>${escapeHtml(pretty(c.args))}</pre>${status === 'running' ? '' : `<small>${c.error ? '错误' : '结果'}</small><pre>${escapeHtml(pretty(output))}</pre>`}</div>
+    </details>`;
+  }).join('');
+  const thinking = reasoningHTML ? `<details class="mt_process_call mt_process_thinking"><summary><i class="fa-solid fa-fw fa-lightbulb"></i><span class="mt_process_name">思考</span></summary><div class="mt_process_io mt_process_reasoning">${reasoningHTML}</div></details>` : '';
+  return `<details class="mt_process"><summary class="mt_process_header"><i class="fa-solid fa-fw ${icon}"></i><span class="mt_process_title">${title}</span>${failed ? `<span class="mt_process_failed">${failed} 个失败</span>` : ''}<i class="mt_process_arrow fa-solid fa-chevron-up"></i></summary><div class="mt_process_steps">${thinking}${rows}</div></details>`;
+}
+
+/** First line of a tool result, printed under the call. */
+function resultLine(text: string): string {
+  const lines = text.split('\n').filter(l => l.trim());
+  const first = lines[0] ?? '（无输出）';
+  const cut = first.length > 80 ? `${first.slice(0, 80)}…` : first;
+  return lines.length > 1 ? `${cut}（共 ${lines.length} 行）` : cut;
+}
+
+/**
+ * Line by line, like a terminal transcript: no wrapper, one line per thinking and per call in the order they
+ * happened — "✻ 思考", "● 工具(参数)" with "⎿ 结果" under it; each opens to show everything.
+ */
+function transcriptHTML(calls: ProcessCall[], active?: ProcessCall, reasoningHTML = ''): string {
+  const thinking = reasoningHTML ? `<details class="mt_cc_item mt_cc_thinking"><summary><span class="mt_cc_mark">✻</span><span class="mt_cc_line">思考</span></summary><div class="mt_cc_body mt_process_reasoning">${reasoningHTML}</div></details>` : '';
+  const rows = [...calls, ...(active ? [{ ...active, status: 'running' }] : [])].map(c => {
+    const status = c.error && c.status !== 'cancelled' ? 'failed' : c.status ?? 'completed';
+    const output = c.error ?? c.result ?? '';
+    const under = status === 'running' ? '运行中…' : status === 'cancelled' ? `已取消${c.error ? `：${c.error}` : ''}` : status === 'failed' ? `错误：${resultLine(output)}` : resultLine(output);
+    return `<details class="mt_cc_item" data-status="${escapeHtml(status)}">
+      <summary><span class="mt_cc_mark">●</span><span class="mt_cc_line"><b>${escapeHtml(toolLabel(c.name))}</b>(${escapeHtml(oneLine(c.args))})</span><span class="mt_cc_result">⎿&nbsp; ${escapeHtml(under)}</span></summary>
+      <div class="mt_cc_body"><pre>${escapeHtml(pretty(c.args))}</pre>${status === 'running' ? '' : `<pre>${escapeHtml(pretty(output))}</pre>`}</div>
+    </details>`;
+  }).join('');
+  return `<div class="mt_cc">${thinking}${rows}</div>`;
+}
+
+/** The agent process in the chosen style (empty for SillyTavern's own markup and when hidden). */
+function agentHTML(calls: ProcessCall[], active?: ProcessCall, reasoningHTML = ''): string {
+  const mode = toolCallRender();
+  return mode === 'lines' ? transcriptHTML(calls, active, reasoningHTML) : mode === 'block' ? processHTML(calls, active, reasoningHTML) : '';
+}
+
+/** Re-render a process block, keeping which parts the reader had opened. */
+function setProcess(box: HTMLElement, html: string, forceOpen?: boolean): void {
+  const opened = [...box.querySelectorAll<HTMLDetailsElement>('details')].map(d => d.open);
+  box.innerHTML = html;
+  box.querySelectorAll<HTMLDetailsElement>('details').forEach((d, i) => { if (opened[i]) d.open = true; });
+  const block = box.querySelector<HTMLDetailsElement>(':scope > .mt_process');
+  if (block && forceOpen) block.open = true;
+}
 
 let templateEl: HTMLElement | null = null;
 function newMessageElement(): HTMLElement {
@@ -223,7 +329,7 @@ export class ChatRenderer implements SessionUI {
   renderMessage(mes: ChatMessage, index: number, el: HTMLElement = newMessageElement()): HTMLElement {
     disposeMessageFrames(el);
     el.style.display = (this.session && !isActiveMessage(mes, this.session.messages)) ||
-      (mes.extra?.tool_invocations?.length && st.settings?.ui.showToolCalls === false) ||
+      (mes.extra?.tool_invocations?.length && toolCallRender() === 'hidden') ||
       (!mes.mes && mes.is_system && mes.extra?.mytavern?.responseId && !mes.extra?.tool_invocations?.length) ? 'none' : '';
     el.classList.toggle('toolCall', !!mes.extra?.tool_invocations?.length);
     ensureSwipes(mes);
@@ -275,7 +381,9 @@ export class ChatRenderer implements SessionUI {
     (el.querySelector('.mes_prompt') as HTMLElement).style.display = showPrompt ? '' : 'none';
 
     const text = el.querySelector<HTMLElement>('.mes_text')!;
-    text.innerHTML = getMessageTextHTML(mes, index);
+    if (mes.extra?.tool_invocations?.length && toolCallRender() === 'sillytavern') text.innerHTML = stToolCallsHTML(mes);
+    else if (mes.extra?.tool_invocations?.length) setProcess(text, agentHTML(processCalls(mes), undefined, this.stepReasoningHTML(mes, index)));
+    else text.innerHTML = getMessageTextHTML(mes, index);
     addCopyToCodeBlocks(el);
     renderMessageMedia(el, mes);
     if (!mes.is_user) this.updateSwipeCounter(el, mes);
@@ -298,26 +406,34 @@ export class ChatRenderer implements SessionUI {
     title.textContent = live !== undefined ? '思考中…' : mes.extra?.reasoning_duration ? `思考了 ${Math.round(Number(mes.extra.reasoning_duration) / 1000)} 秒` : '思考过程';
   }
 
-  /** myTavern: tool calls of the agent loop, collapsed above the reply. */
+  /**
+   * Thinking of a tool step, kept on its tool floor. A step that also wrote text keeps its thinking
+   * on that reply (ST's reasoning block), so it is only shown here when that reply isn't there.
+   */
+  private stepReasoningHTML(mes: ChatMessage, index: number): string {
+    if (st.settings?.ui.showReasoning === false) return '';
+    const reasoning = String(mes.extra?.tool_invocations?.find((i: any) => i.reasoning)?.reasoning ?? '');
+    if (!reasoning.trim()) return '';
+    const prev = this.chat[index - 1];
+    if (prev && !prev.is_user && !prev.is_system && String(prev.extra?.reasoning ?? '') === reasoning) return '';
+    return messageFormatting(reasoning, '', false, false, index, {}, true);
+  }
+
+  /** myTavern: the agent process of this message (live calls while streaming, stealth calls after), collapsed above the reply. */
   private updateAgent(el: HTMLElement, mes: ChatMessage, live?: { steps: any[]; activeTool?: any }): void {
     const box = el.querySelector<HTMLElement>('.mt_agent');
     if (!box) return;
     const steps = live?.steps ?? mes.extra?.agent?.steps ?? [];
-    const calls = mes.extra?.mytavern?.audit ?? steps.flatMap((s: any) => s.toolCalls ?? []);
+    const calls: ProcessCall[] = live ? steps.at(-1)?.toolCalls ?? [] : mes.extra?.mytavern?.audit ?? steps.flatMap((s: any) => s.toolCalls ?? []);
     const injected = [...(mes.extra?.mytavern?.lore ?? []), ...(mes.extra?.agent?.injected ?? [])];
-    if (st.settings?.ui.showToolCalls === false || (!calls.length && !live?.activeTool && !injected.length)) {
+    const show = toolCallRender() !== 'hidden';
+    const process = calls.length || live?.activeTool ? agentHTML(calls, live?.activeTool) : '';
+    const pinned = show && injected.length ? `<div class="mt_tool_pinned" title="${escapeHtml(injected.map((l: any) => l.title).join('\n'))}"><i class="fa-solid fa-book"></i> 持久世界书 ×${injected.length}</div>` : '';
+    if (!process && !pinned) {
       box.innerHTML = '';
       return;
     }
-    const rows = calls
-      .map((c: any) => {
-        const args = typeof c.args === 'object' ? JSON.stringify(c.args) : String(c.args ?? '');
-        return `<details class="mt_tool_call"><summary><i class="fa-solid fa-wrench"></i> <code>${escapeHtml(c.name)}</code> <span class="mt_tool_args">${escapeHtml(args.length > 90 ? args.slice(0, 90) + '…' : args)}</span>${c.error ? ' <span class="mt_tool_err">失败</span>' : ''}</summary><pre>${escapeHtml(JSON.stringify(c.args, null, 2))}</pre><pre>${escapeHtml(c.result ?? c.error ?? '')}</pre></details>`;
-      })
-      .join('');
-    const active = live?.activeTool ? `<div class="mt_tool_active"><i class="fa-solid fa-spinner fa-spin"></i> 正在调用 <code>${escapeHtml(live.activeTool.name)}</code></div>` : '';
-    const pinned = injected.length ? `<div class="mt_tool_pinned" title="${escapeHtml(injected.map((l: any) => l.title).join('\n'))}"><i class="fa-solid fa-book"></i> 持久世界书 ×${injected.length}</div>` : '';
-    box.innerHTML = rows + active + pinned;
+    setProcess(box, process + pinned, live?.activeTool ? true : undefined);
   }
 
   private updateSwipeCounter(el: HTMLElement, mes: ChatMessage): void {

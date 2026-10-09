@@ -90,8 +90,6 @@ export interface ConnectionProfile {
   keyId?: string;
   proxyPresetId?: string;
   hasProxyPassword?: boolean;
-  /** native = provider tool calling, text = XML tool protocol in plain text, off = no tools */
-  toolMode?: 'native' | 'text' | 'off';
   /** auto selects the documented default; explicit only on supported transports/models. */
   cacheMode?: 'auto' | 'implicit' | 'explicit';
   extraHeaders?: Record<string, string>;
@@ -108,4 +106,4 @@ export interface ConnectionProfile {
   sourceSettings?: Record<string, ConnectionSettings>;
 }
 
-export type ConnectionSettings = Pick<ConnectionProfile, 'provider' | 'source' | 'baseUrl' | 'model' | 'toolMode' | 'cacheMode' | 'postProcessing' | 'extraHeaders' | 'extraBody' | 'excludeBody' | 'bypassStatusCheck' | 'showExternalModels' | 'keyId' | 'proxyPresetId'> & { presetName?: string };
+export type ConnectionSettings = Pick<ConnectionProfile, 'provider' | 'source' | 'baseUrl' | 'model' | 'cacheMode' | 'postProcessing' | 'extraHeaders' | 'extraBody' | 'excludeBody' | 'bypassStatusCheck' | 'showExternalModels' | 'keyId' | 'proxyPresetId'> & { presetName?: string };

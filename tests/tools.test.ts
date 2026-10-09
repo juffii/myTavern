@@ -24,6 +24,25 @@ describe('ST tool registry and protocol', () => {
     expect(await registry.invokeFunctionTool('echo', '{}')).toBeInstanceOf(Error);
   });
 
+  it('keeps switched-off tools registered but out of requests until they are unregistered', async () => {
+    const registry = new ToolRegistry();
+    registry.forOwner('card-A').registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'A' });
+    registry.setToolEnabled('echo', false);
+    expect(registry.tools).toHaveLength(1);
+    expect(registry.agentTools()).toHaveLength(0);
+    const data: any = {};
+    await registry.registerFunctionToolsOpenAI(data);
+    expect(data.tools).toBeUndefined();
+    expect(await registry.invokeFunctionTool('echo', '{}')).toBe('A');
+    registry.registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'A2' });
+    expect(registry.isToolEnabled('echo')).toBe(false);
+    registry.releaseOwner('card-A');
+    registry.unregisterFunctionTool('echo');
+    registry.registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'B' });
+    expect(registry.isToolEnabled('echo')).toBe(true);
+    expect(registry.agentTools()).toHaveLength(1);
+  });
+
   it('stops after stealth tools without inventing a followup result', async () => {
     let requests = 0;
     const result = await runAgent({ messages: [], tools: [{ name: 'hidden', description: '', parameters: {}, stealth: true, run: () => 'private' }],

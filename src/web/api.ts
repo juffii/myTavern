@@ -62,6 +62,7 @@ export interface AppSettings {
   presetName: string;
   personaAvatar: string;
   maxSteps: number;
+  toolMode: 'native' | 'text' | 'off';
   trustedScripts: string[];
   trustedPresetScripts: string[];
   allowedRegex: string[];
@@ -78,7 +79,7 @@ export interface AppSettings {
   regex: RegexScript[];
   background: { name: string; fitting: string };
   authorNote: { prompt: string; interval: number; position: number; depth: number; role: number };
-  ui: { theme: 'st' | 'system' | 'light' | 'dark'; showReasoning: boolean; showToolCalls: boolean; fontSize: number; inspector: boolean; sendOnEnter: boolean };
+  ui: { theme: 'st' | 'system' | 'light' | 'dark'; showReasoning: boolean; toolCallRender: 'lines' | 'block' | 'sillytavern' | 'hidden'; fontSize: number; inspector: boolean; sendOnEnter: boolean };
 }
 
 export interface Bootstrap {

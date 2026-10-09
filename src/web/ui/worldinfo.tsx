@@ -786,6 +786,7 @@ function ActiveBooks() {
           value={s.globalLorebooks ?? []}
           options={worldNames.map(n => ({ value: n, label: n }))}
           onChange={v => void saveSettings({ globalLorebooks: v }, { reload: true })}
+          onChoiceClick={name => worldNames.includes(name) && window.dispatchEvent(new CustomEvent('mt-world-select', { detail: name }))}
         />
       </div>
     </div>

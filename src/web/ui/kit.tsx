@@ -192,17 +192,33 @@ export function useLocalStorage<T>(key: string, initial: T): [T, (v: T) => void]
  * select2 owns the selection, React supplies the options and pushes `value` in after each render.
  * With `tags`, free text becomes a value (ST keyword fields).
  */
-export function Select2({ value, options, onChange, placeholder, tags = false, className = '', id }: { value: string[]; options: Array<{ value: string; label: string }>; onChange: (v: string[]) => void; placeholder?: string; tags?: boolean; className?: string; id?: string }) {
+export function Select2({ value, options, onChange, onChoiceClick, placeholder, tags = false, className = '', id }: { value: string[]; options: Array<{ value: string; label: string }>; onChange: (v: string[]) => void; onChoiceClick?: (label: string) => void; placeholder?: string; tags?: boolean; className?: string; id?: string }) {
   const ref = useRef<HTMLSelectElement>(null);
   const changed = useRef(onChange);
   changed.current = onChange;
+  const choiceClicked = useRef(onChoiceClick);
+  choiceClicked.current = onChoiceClick;
+  const clickable = !!onChoiceClick;
   useEffect(() => {
     const $ = (window as any).jQuery;
     const el = ref.current;
     if (!$?.fn?.select2 || !el) return;
     $(el).select2({ width: '100%', placeholder, allowClear: !tags, closeOnSelect: tags, tags, tokenSeparators: tags ? [','] : [], language: { noResults: () => '—' } });
     $(el).on('change.mt', () => changed.current(($(el).val() as string[] | null) ?? []));
+    // ST select2ChoiceClickSubscribe: clicking a chip's label acts on it instead of opening the dropdown
+    const container: HTMLElement | undefined = clickable ? $(el).next('span.select2-container')[0] : undefined;
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.classList.contains('select2-selection__choice__display')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.type === 'click') choiceClicked.current?.(target.textContent ?? '');
+    };
+    container?.addEventListener('mousedown', onClick, true);
+    container?.addEventListener('click', onClick, true);
     return () => {
+      container?.removeEventListener('mousedown', onClick, true);
+      container?.removeEventListener('click', onClick, true);
       $(el).off('change.mt');
       try {
         $(el).select2('destroy');
@@ -210,7 +226,7 @@ export function Select2({ value, options, onChange, placeholder, tags = false, c
         /* already gone */
       }
     };
-  }, [tags, placeholder]);
+  }, [tags, placeholder, clickable]);
   const all = [...options, ...value.filter(v => !options.some(o => o.value === v)).map(v => ({ value: v, label: v }))];
   useEffect(() => {
     const $ = (window as any).jQuery;
@@ -222,7 +238,7 @@ export function Select2({ value, options, onChange, placeholder, tags = false, c
     if (current.join('\u0001') !== value.join('\u0001')) $(el).val(value).trigger('change.select2');
   });
   return (
-    <select ref={ref} id={id} className={className} multiple defaultValue={value}>
+    <select ref={ref} id={id} className={`${className} ${clickable ? 'select2_choice_clickable select2_choice_clickable_buttonstyle' : ''}`.trim()} multiple defaultValue={value}>
       {all.map(o => (
         <option key={o.value} value={o.value}>
           {o.label}
