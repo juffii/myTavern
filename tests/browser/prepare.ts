@@ -4,6 +4,8 @@ import { STData } from '../../src/server/stdata';
 import { normalizeCard, normalizeWorldEntry } from '../../src/core/st/card';
 const root = path.resolve('data/browser-refactor/st');
 await fs.mkdir(root, { recursive: true });
+// myTavern's own data (chats, copies of changed world books) starts over with the fixture
+await fs.rm(path.resolve('data/browser-refactor/app/library'), { recursive: true, force: true });
 const data = new STData(root);
 if (!(await data.listCharacters()).length) await data.createCharacter(normalizeCard({ name: 'RefactorTest', description: 'Test character.', first_mes: 'Hello.', extensions: { world: 'TestWorld' } }, 'RefactorTest.png'));
 await data.saveWorld('TestWorld', { entries: {

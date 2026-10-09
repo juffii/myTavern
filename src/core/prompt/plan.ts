@@ -32,8 +32,6 @@ export interface PlanSection {
   marker: boolean;
   /** true for ST's built-in system prompts (main/nsfw/jailbreak/markers) */
   systemPrompt: boolean;
-  /** anchor id (anchors.ts): where the section is placed and how long its rendering lives */
-  anchor: string;
   /** dynamic sections change between turns (triggered lore, random macros) */
   dynamic: boolean;
   /** lore entries that produced this section's content, for the inspector */
@@ -49,8 +47,13 @@ export interface PlanMessage {
   name?: string;
   /** index into the chat array; -1 for synthetic messages */
   index: number;
-  /** depth from the end (0 = newest) */
+  /**
+   * Depth in units from the end of the completed history (0 = newest); -1 for the response
+   * being generated (continued, or between tool steps), as ST gives a continued message.
+   */
   depth: number;
+  /** depth unit (see `depthUnits`); messages of one model response share it */
+  unit: number;
   isUser: boolean;
   /** stored reasoning for providers that replay it */
   reasoning?: string;
@@ -58,6 +61,8 @@ export interface PlanMessage {
   toolSteps?: import('../st/types').AgentStep[];
   /** lore persisted into history before this message (tail layout) */
   injectedLore?: import('../st/types').InjectedLore[];
+  /** pictures sent with the message (the preset's media_inlining) */
+  images?: Array<{ url: string; detail?: string }>;
 }
 
 export interface PlanInjection {
@@ -85,9 +90,8 @@ export interface PromptPlan {
   charName: string;
   /** prompt-order sections; `chatHistory` / `dialogueExamples` appear as placeholder sections */
   sections: PlanSection[];
-  /** turn-evaluated anchors with entries: their signature and, when it matches the latest input's
-   * saved rendering, that rendering (its sections were not evaluated) */
-  anchored: Record<string, { sig: string; saved?: import('../llm/types').LLMMessage[] }>;
+  /** Saved history snapshots plus entries first evaluated in the current turn. */
+  historyEntries: Array<{ owner: number; entry: import('../st/types').HistoryEntry; fresh: boolean }>;
   history: PlanMessage[];
   examples: PlanExample[];
   injections: PlanInjection[];

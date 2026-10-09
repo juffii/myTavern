@@ -2,6 +2,7 @@
 import { cloneDeep, debounce, defaultsDeep, omit } from 'lodash-es';
 import type { Character, RegexScript } from '@core/st/types';
 import { RegexPlacement } from '@core/st/types';
+import { chatDepths } from '@core/st/history';
 import { st, chat, name2, extensionSettings, charaFileName, type STCharacter } from '../state';
 import { api } from '../../api';
 import { getCharacterFull, saveCharacter, savePresetData, loadPresetData } from '../data';
@@ -310,7 +311,7 @@ export function formatAsTavernRegexedString(text: string, source: string, destin
   let result = s.regexed(text, placement, { characterOverride: character_name, isMarkdown: destination === 'display', isPrompt: destination === 'prompt', depth });
   result = s.substitute(result, character_name ? { char: character_name } : {});
   const role = ({ user_input: 'user', ai_output: 'assistant' } as Record<string, any>)[source] ?? 'system';
-  return replaceMacroLike(result, { role, message_id: depth !== undefined ? chat().length - depth - 1 : undefined });
+  return replaceMacroLike(result, { role, message_id: depth !== undefined ? chatDepths(chat(), { completed: destination === 'prompt' }).indexAt(depth) : undefined });
 }
 
 export function isCharacterTavernRegexesEnabled(): boolean {

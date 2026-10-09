@@ -1,6 +1,7 @@
 /** Anthropic Messages API streaming adapter with prompt-cache breakpoints. */
 import type { ConnectionProfile, LLMMessage, LLMRequest, LLMStreamEvent } from '../../core/llm/types';
 import { errorText, readSSE } from './sse';
+import { nativeCacheBreakpoints, recognizeCacheRule } from '../../core/context/cache-rules';
 
 type Block = Record<string, unknown>;
 
@@ -27,13 +28,15 @@ export async function listAnthropicModels(profile: ConnectionProfile, key: strin
 interface AMsg {
   role: 'user' | 'assistant';
   content: Block[];
-  cache?: boolean;
 }
 
 function contentBlocks(m: LLMMessage): Block[] {
   if (!m.blocks) return m.content ? [{ type: 'text', text: m.content }] : [];
   return m.blocks.map(b => {
-    if (b.type !== 'image_url') return { ...b };
+    if (b.type !== 'image_url') {
+      const { cache_control: _cache, prompt_cache_breakpoint: _breakpoint, ...part } = b;
+      return part;
+    }
     const url = String(b.image_url?.url ?? '');
     const data = /^data:([^;]+);base64,(.+)$/s.exec(url);
     return { type: 'image', source: data ? { type: 'base64', media_type: data[1], data: data[2] } : { type: 'url', url } };
@@ -41,20 +44,27 @@ function contentBlocks(m: LLMMessage): Block[] {
 }
 
 export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest): Record<string, unknown> {
+  // one lifetime for every breakpoint (Anthropic wants longer ones before shorter ones)
+  const model = typeof profile.extraBody?.model === 'string' ? profile.extraBody.model : req.model || profile.model;
+  const { rule } = recognizeCacheRule(profile, model);
+  const cacheControl = req.cache_retention === 'long' && rule.long === 'anthropic' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
   const system: Block[] = [];
   let i = 0;
-  const msgs = req.messages;
+  const selected = new Set(nativeCacheBreakpoints(rule, req.messages));
+  const msgs = req.messages.map((m, index) => ({ ...m, cache: selected.has(index) }));
   for (; i < msgs.length && msgs[i].role === 'system'; i++) {
-    system.push({ type: 'text', text: msgs[i].content, ...(msgs[i].cache ? { cache_control: { type: 'ephemeral' } } : {}) });
+    system.push({ type: 'text', text: msgs[i].content, ...(msgs[i].cache && rule.mode === 'explicit' ? { cache_control: { ...cacheControl } } : {}) });
   }
   const out: AMsg[] = [];
+  // consecutive messages of a role merge into one; a breakpoint stays on its own message's last
+  // block, not the merged end (the input would otherwise take everything after it along)
+  const flagged = new Set<Block>();
   const push = (role: 'user' | 'assistant', blocks: Block[], cache?: boolean) => {
     if (!blocks.length) return;
+    if (cache) flagged.add(blocks[blocks.length - 1]);
     const last = out[out.length - 1];
-    if (last && last.role === role) {
-      last.content.push(...blocks);
-      last.cache = cache || last.cache;
-    } else out.push({ role, content: blocks, cache });
+    if (last && last.role === role) last.content.push(...blocks);
+    else out.push({ role, content: blocks });
   };
   for (; i < msgs.length; i++) {
     const m: LLMMessage = msgs[i];
@@ -84,14 +94,13 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
     if (lb.type === 'text') lb.text = String(lb.text).trimEnd();
   }
   // up to 4 cache breakpoints: system + the last flagged messages
-  let budget = 4 - (system.some(b => b.cache_control) ? 1 : 0);
-  for (let k = out.length - 1; k >= 0 && budget > 0; k--) {
-    if (!out[k].cache) continue;
-    out[k].content[out[k].content.length - 1].cache_control = { type: 'ephemeral' };
-    budget--;
-  }
+  const systemMarked = system.filter(b => b.cache_control);
+  for (const b of systemMarked.slice(0, Math.max(0, systemMarked.length - rule.maxBreakpoints))) delete b.cache_control;
+  const budget = rule.maxBreakpoints - system.filter(b => b.cache_control).length;
+  const marked = out.flatMap(m => m.content.filter(b => flagged.has(b)));
+  for (const b of budget > 0 ? marked.slice(-budget) : []) b.cache_control = { ...cacheControl };
   const body: Record<string, unknown> = {
-    model: req.model || profile.model,
+    model,
     max_tokens: req.max_tokens || 4096,
     messages: out.map(m => ({ role: m.role, content: m.content })),
     stream: true,
@@ -119,7 +128,9 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
     if (req.tool_choice === 'none') body.tool_choice = { type: 'none' };
     else if (req.tool_choice === 'required') body.tool_choice = { type: 'any' };
   }
-  return { ...body, ...(profile.extraBody ?? {}) };
+  const result = { ...body, ...(profile.extraBody ?? {}) };
+  for (const key of profile.excludeBody ?? []) delete result[key];
+  return result;
 }
 
 export async function* streamAnthropic(profile: ConnectionProfile, key: string | null, req: LLMRequest, signal: AbortSignal): AsyncGenerator<LLMStreamEvent> {
@@ -154,7 +165,8 @@ export async function* streamAnthropic(profile: ConnectionProfile, key: string |
     switch (j.type) {
       case 'message_start': {
         const u = j.message?.usage ?? {};
-        yield { type: 'usage', input: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), cached: u.cache_read_input_tokens };
+        const long = u.cache_creation?.ephemeral_1h_input_tokens;
+        yield { type: 'usage', input: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), cached: u.cache_read_input_tokens, cacheWrite: u.cache_creation_input_tokens, ...(long ? { cacheWriteLong: long } : {}), model: j.message?.model };
         break;
       }
       case 'content_block_start':

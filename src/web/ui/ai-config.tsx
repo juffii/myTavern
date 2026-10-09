@@ -7,8 +7,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { debounce } from 'lodash-es';
 import { getPromptOrder } from '@core/prompt/assemble';
-import { ANCHORS, DEFAULT_ANCHOR, anchorable, promptAnchor, setPromptAnchor } from '@core/prompt/anchors';
-import { countMessageTokens } from '@core/tokens';
+import { lifecycleOf, setLifecycle, messageDepth, migratePromptLifecycle } from '@core/prompt/lifecycle';
+import { useTokenCounts } from './token-count';
+import { resolveCachePolicy, type LongCache } from '@core/context/cache-rules';
 import type { Preset, PresetPrompt, PromptOrderEntry } from '@core/st/types';
 import { st } from '../st/state';
 import { presetNames, savePresetData, deletePresetData, loadPresetData, invalidatePreset } from '../st/data';
@@ -162,34 +163,10 @@ function lastPromptParts(id: string): import('@core/llm/types').LLMMessage[] {
   const snapshot = st.session?.lastPrompt;
   if (!snapshot) return [];
   return snapshot.result.blocks.filter(b => b.source === id
+    || (b.source?.startsWith('history-entry:') && b.source.includes(`:preset:${id}:`))
     || (id === 'chatHistory' && b.source?.startsWith('chatHistory-'))
     || (id === 'dialogueExamples' && b.kind === 'examples'))
     .map(b => snapshot.messages[b.message]).filter((m): m is import('@core/llm/types').LLMMessage => !!m);
-}
-
-/** myTavern anchors offered in the edit form (anchors.ts). */
-const ANCHOR_OPTIONS: Array<{ id: string; label: string; hint: string }> = [
-  { id: 'request', label: '原位置', hint: '按提示词顺序放置，每次请求重新求值，与 ST 相同。在 Chat History 之后即位于本次工具结果之后。' },
-  { id: 'input', label: '附在本轮输入', hint: '紧随最新用户输入，本轮首次生成时求值并随该输入保存；工具步骤、继续、滑动和重新生成复用，条目改动后重新求值。' },
-];
-
-/** A copy of the entry with an anchor; the default when the entry's role cannot use it. */
-function withAnchor(p: PresetPrompt, id: string): PresetPrompt {
-  const next = { ...p };
-  const roles = ANCHORS[id]?.roles;
-  setPromptAnchor(next, roles && !roles.includes(next.role ?? 'system') ? DEFAULT_ANCHOR.id : id);
-  return next;
-}
-
-/** Relative entries after Chat History that can be anchored to the latest input. */
-function afterHistory(p: Preset): PresetPrompt[] {
-  const ids = getPromptOrder(p).map(o => o.identifier);
-  const at = ids.indexOf('chatHistory');
-  const byId = new Map(p.prompts.map(x => [x.identifier, x]));
-  return at < 0 ? [] : ids.slice(at + 1).flatMap(id => {
-    const x = byId.get(id);
-    return x && promptAnchor(withAnchor(x, 'input')).id === 'input' ? [x] : [];
-  });
 }
 
 function PopupShell({ children }: { children: ReactNode }) {
@@ -204,6 +181,7 @@ function PopupShell({ children }: { children: ReactNode }) {
 /** ST #completion_prompt_manager_popup_inspect: the messages a marker produced in the last prompt. */
 function PromptInspector({ id, onClose }: { id: string; onClose: () => void }) {
   const parts = lastPromptParts(id);
+  const counts = useTokenCounts(parts.map(message => ({ message, model: st.session?.lastPrompt?.plan.tokenizerModel })));
   return (
     <PopupShell>
       <div id="completion_prompt_manager_popup_inspect">
@@ -220,7 +198,7 @@ function PromptInspector({ id, onClose }: { id: string; onClose: () => void }) {
               <div className="text_muted">{t('The list of prompts associated with this marker.')}</div>
               <div id="completion_prompt_manager_popup_entry_form_inspect_list">
                 {parts.map((m, i) => (
-                  <Drawer key={i} className="completion_prompt_manager_prompt" header={<span>{`Name: ${m.name || (m.content.length > 32 ? m.content.slice(0, 32) + '...' : m.content)}, Role: ${m.role}, Tokens: ${countMessageTokens(m, st.session?.lastPrompt?.plan.tokenizerModel)}`}</span>}>
+                  <Drawer key={i} className="completion_prompt_manager_prompt" header={<span>{`Name: ${m.name || (m.content.length > 32 ? m.content.slice(0, 32) + '...' : m.content)}, Role: ${m.role}, Tokens: ${counts[i] ?? '—'}`}</span>}>
                     <div style={{ whiteSpace: 'pre-wrap' }}>{m.content || 'No Content'}</div>
                   </Drawer>
                 ))}
@@ -235,13 +213,12 @@ function PromptInspector({ id, onClose }: { id: string; onClose: () => void }) {
 
 /** ST #completion_prompt_manager_popup_edit. */
 function PromptEditor({ prompt, onClose }: { prompt: PresetPrompt; onClose: () => void }) {
-  const [draft, setDraft] = useState<PresetPrompt>({ ...prompt });
+  const [draft, setDraft] = useState<PresetPrompt>({ ...migratePromptLifecycle(prompt) });
   const inChat = (draft.injection_position ?? 0) === 1;
-  const anchor = promptAnchor(draft).id;
   const source = SOURCES[prompt.identifier];
   const save = () => {
     editPreset(() => {
-      // the draft can drop keys (an anchor reset to the default); keep the entry object itself
+      // The draft may remove optional settings; keep the entry object itself.
       for (const k of Object.keys(prompt)) if (!(k in draft)) delete prompt[k];
       Object.assign(prompt, draft);
     });
@@ -276,10 +253,7 @@ function PromptEditor({ prompt, onClose }: { prompt: PresetPrompt; onClose: () =
                 <label htmlFor="completion_prompt_manager_popup_entry_form_role">
                   <span>{t('Role')}</span>
                 </label>
-                <select id="completion_prompt_manager_popup_entry_form_role" className="text_pole" value={draft.role ?? 'system'} onChange={e => setDraft(d => {
-                  const next = { ...d, role: e.target.value as PresetPrompt['role'] };
-                  return promptAnchor(next).id === promptAnchor(d).id ? next : withAnchor(next, DEFAULT_ANCHOR.id);
-                })}>
+                <select id="completion_prompt_manager_popup_entry_form_role" className="text_pole" value={draft.role ?? 'system'} onChange={e => setDraft({ ...draft, role: e.target.value as PresetPrompt['role'] })}>
                   <option value="system">{t('System')}</option>
                   <option value="user">{t('User')}</option>
                   <option value="assistant">{t('AI Assistant')}</option>
@@ -312,31 +286,12 @@ function PromptEditor({ prompt, onClose }: { prompt: PresetPrompt; onClose: () =
                 </select>
                 <div className="text_muted">{t('Relative (to other prompts in prompt manager) or In-chat @ Depth.')}</div>
               </div>
-              {anchorable(draft) ? (
-                <>
-                  <div id="mt_prompt_anchor_block" className="completion_prompt_manager_popup_entry_form_control flex1">
-                    <label htmlFor="mt_prompt_anchor">
-                      <span>锚定</span>
-                    </label>
-                    <select id="mt_prompt_anchor" className="text_pole" value={anchor} onChange={e => setDraft(d => withAnchor(d, e.target.value))}>
-                      {ANCHOR_OPTIONS.map(o => (
-                        <option key={o.id} value={o.id} disabled={!!ANCHORS[o.id].roles && !ANCHORS[o.id].roles!.includes(draft.role ?? 'system')}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="text_muted">{ANCHOR_OPTIONS.find(o => o.id === anchor)?.hint}</div>
-                  </div>
-                  <div className="flex1"></div>
-                </>
-              ) : (
-                <>
                   <div id="completion_prompt_manager_depth_block" className="completion_prompt_manager_popup_entry_form_control flex1" style={hidden(inChat)}>
                     <label htmlFor="completion_prompt_manager_popup_entry_form_injection_depth">
                       <span>{t('prompt_manager_depth', 'Depth')}</span>
                     </label>
-                    <input id="completion_prompt_manager_popup_entry_form_injection_depth" className="text_pole" type="number" min={0} max={9999} value={draft.injection_depth ?? 4} onChange={e => setDraft({ ...draft, injection_depth: Number(e.target.value) })} />
-                    <div className="text_muted">{t('0 = after the last message, 1 = before the last message, etc.')}</div>
+                    <input id="completion_prompt_manager_popup_entry_form_injection_depth" className="text_pole" type="number" min={0} max={9999} value={draft.injection_depth ?? 4} onChange={e => setDraft({ ...draft, injection_depth: messageDepth(e.target.value) })} />
+                    <div className="text_muted">按消息条数计：0 = 最后一条之后，1 = 最后一条之前；在本轮插入时确定。</div>
                   </div>
                   <div id="completion_prompt_manager_order_block" className="completion_prompt_manager_popup_entry_form_control flex1" style={hidden(inChat)}>
                     <label htmlFor="completion_prompt_manager_popup_entry_form_injection_order">
@@ -345,8 +300,16 @@ function PromptEditor({ prompt, onClose }: { prompt: PresetPrompt; onClose: () =
                     <input id="completion_prompt_manager_popup_entry_form_injection_order" className="text_pole" type="number" min={0} max={9999} value={draft.injection_order ?? 100} onChange={e => setDraft({ ...draft, injection_order: Number(e.target.value) })} />
                     <div className="text_muted">{t('Ordered from low/top to high/bottom, and at same order: Assistant, User, System.')}</div>
                   </div>
-                </>
-              )}
+                  <div className="completion_prompt_manager_popup_entry_form_control flex1" style={hidden(inChat)}>
+                    <label htmlFor="mt_prompt_lifecycle"><span>生命周期</span></label>
+                    <select id="mt_prompt_lifecycle" className="text_pole" value={lifecycleOf(draft)} onChange={e => setDraft(d => {
+                      const next = { ...d }; setLifecycle(next, e.target.value); return next;
+                    })}>
+                      <option value="turn">单轮</option>
+                      <option value="persistent">持久</option>
+                    </select>
+                    <div className="text_muted">每轮加入一次。单轮保留至下一次用户输入；持久保留历轮内容。</div>
+                  </div>
             </div>
             <div className="completion_prompt_manager_popup_entry_form_control">
               <div className="flex-container alignItemsCenter">
@@ -423,14 +386,23 @@ function PromptManager() {
       }
     };
   }, [p]);
-  if (!p) return null;
-  const byId = new Map(p.prompts.map(x => [x.identifier, x]));
-  const tokensOf = (pr: PresetPrompt) => {
+  const byId = new Map(p?.prompts.map(x => [x.identifier, x]));
+  const orderedPrompts = order.map(o => byId.get(o.identifier)).filter((pr): pr is PresetPrompt => !!pr);
+  const tokenInputs = orderedPrompts.map(pr => {
     const parts = lastPromptParts(pr.identifier);
-    if (parts.length) return parts.reduce((n, m) => n + countMessageTokens(m, st.session?.lastPrompt?.plan.tokenizerModel), 0);
-    return pr.marker || !pr.content ? 0 : countMessageTokens({ role: pr.role, content: pr.content });
-  };
-  const total = order.filter(o => o.enabled && byId.has(o.identifier)).reduce((n, o) => n + tokensOf(byId.get(o.identifier)!), 0);
+    if (parts.length) return parts.map(message => ({ message, model: st.session?.lastPrompt?.plan.tokenizerModel }));
+    return pr.marker || !pr.content ? [] : [{ message: { role: pr.role, content: pr.content }, model: undefined }];
+  });
+  const counts = useTokenCounts(tokenInputs.flat());
+  let offset = 0;
+  const promptCounts = new Map(orderedPrompts.map((pr, i) => {
+    const values = counts.slice(offset, offset += tokenInputs[i].length);
+    return [pr.identifier, values.some(n => n === undefined) ? undefined : values.reduce<number>((n, value) => n + value!, 0)] as const;
+  }));
+  const tokensOf = (pr: PresetPrompt) => promptCounts.get(pr.identifier);
+  if (!p) return null;
+  const enabledCounts = order.filter(o => o.enabled && byId.has(o.identifier)).map(o => tokensOf(byId.get(o.identifier)!));
+  const total = enabledCounts.some(n => n === undefined) ? '—' : enabledCounts.reduce<number>((n, value) => n + value!, 0);
   const toggle = (id: string) =>
     editPreset(pr => {
       const e = orderEntry(pr).order.find(x => x.identifier === id);
@@ -496,11 +468,6 @@ function PromptManager() {
       notify('error', (err as Error).message);
     }
   };
-  const tail = afterHistory(p);
-  const tailAnchored = tail.length > 0 && tail.every(x => promptAnchor(x).id === 'input');
-  const toggleTail = () => editPreset(pr => {
-    for (const x of afterHistory(pr)) setPromptAnchor(x, tailAnchored ? DEFAULT_ANCHOR.id : 'input');
-  });
   const open = (pr: PresetPrompt) => {
     setInspecting(null);
     setEditing(pr);
@@ -538,7 +505,6 @@ function PromptManager() {
             <a className="menu_button fa-file-import fa-solid fa-fw" id="prompt-manager-import" title={t('Import a prompt list')} onClick={() => void importList()}></a>
             <a className="menu_button fa-file-export fa-solid fa-fw" id="prompt-manager-export" title={t('Export this prompt list')} onClick={exportList}></a>
             <a className="menu_button fa-undo fa-solid fa-fw" id="prompt-manager-reset-character" title={t('Reset current character')} onClick={() => void resetOrder()}></a>
-            {tail.length ? <a className={`menu_button fa-anchor fa-solid fa-fw ${tailAnchored ? 'active' : ''}`} title={tailAnchored ? 'Chat History 之后的条目恢复为原位置' : 'Chat History 之后的条目全部附在本轮输入（assistant 条目除外）'} onClick={toggleTail}></a> : null}
             <a className="menu_button fa-plus-square fa-solid fa-fw" title={t('New prompt')} onClick={add}></a>
           </div>
           <ul id="completion_prompt_manager_list" className="text_pole" ref={listRef}>
@@ -551,8 +517,9 @@ function PromptManager() {
               <hr />
             </li>
             {order.map(o => {
-              const pr = byId.get(o.identifier);
-              if (!pr) return null;
+              const raw = byId.get(o.identifier);
+              if (!raw) return null;
+              const pr = migratePromptLifecycle(raw);
               const marker = !!pr.marker || MARKERS.has(pr.identifier);
               const injection = pr.injection_position === 1;
               const isMarker = marker && !injection;
@@ -564,8 +531,6 @@ function PromptManager() {
               const canToggle = !(marker && !FORCE_TOGGLE.has(pr.identifier));
               const tokens = tokensOf(pr);
               const name = pr.name ?? pr.identifier;
-              const anchorId = promptAnchor(pr).id;
-              const anchorLabel = anchorId === DEFAULT_ANCHOR.id ? '' : ANCHOR_OPTIONS.find(o => o.id === anchorId)?.label ?? anchorId;
               return (
                 <li
                   key={o.identifier}
@@ -579,7 +544,6 @@ function PromptManager() {
                     {isImportant ? <span className="fa-fw fa-solid fa-star" title="Important Prompt"></span> : null}
                     {isUser ? <span className="fa-fw fa-solid fa-asterisk" title="Preset Prompt"></span> : null}
                     {injection ? <span className="fa-fw fa-solid fa-syringe" title="In-Chat Injection"></span> : null}
-                    {anchorLabel ? <span className="fa-fw fa-solid fa-anchor" title={anchorLabel}></span> : null}
                     <a title={name} className="prompt-manager-inspect-action" onClick={() => inspect(pr)}>
                       {name}
                     </a>
@@ -589,7 +553,7 @@ function PromptManager() {
                   <span>
                     <span className="prompt_manager_prompt_controls">
                       {pr.system_prompt === false || (!pr.system_prompt && !marker) ? <span title="Remove" className="prompt-manager-detach-action caution fa-solid fa-chain-broken fa-xs" onClick={() => detach(pr.identifier)}></span> : <span className="fa-solid"></span>}
-                      {canEdit ? <span title="edit" className="prompt-manager-edit-action fa-solid fa-pencil fa-xs" onClick={() => open(pr)}></span> : <span className="fa-solid"></span>}
+                      {canEdit ? <span title="edit" className="prompt-manager-edit-action fa-solid fa-pencil fa-xs" onClick={() => open(raw)}></span> : <span className="fa-solid"></span>}
                       {canToggle ? <span className={`prompt-manager-toggle-action fa-solid ${o.enabled ? 'fa-toggle-on' : 'fa-toggle-off'}`} onClick={() => toggle(o.identifier)}></span> : <span className="fa-solid"></span>}
                     </span>
                   </span>
@@ -760,6 +724,39 @@ function FormatHint({ k, macro }: { k: string; macro: string }) {
   );
 }
 
+/** What a longer cache is on each kind of connection that can ask for one. */
+const LONG_CACHE_LABELS: Record<LongCache, { label: string; hint: string }> = {
+  anthropic: { label: '1 小时', hint: '默认 5 分钟；1 小时的缓存写入价为输入的 2 倍。' },
+  'openrouter-anthropic': { label: '1 小时', hint: '默认 5 分钟；1 小时的缓存写入价为输入的 2 倍。' },
+  openai: { label: '24 小时', hint: '最长保留 24 小时，不保证一直命中；以实际用量为准。' },
+  moonshot: { label: '1 小时', hint: '默认 5 分钟；5 分钟与 1 小时档独立，写入分别计费。' },
+};
+
+/** The request's prompt cache lifetime, where the connection can set one. */
+function CacheRetention({ value, profile, onChange }: { value: unknown; profile: Profile; onChange: (v: string) => void }) {
+  const policy = resolveCachePolicy(profile);
+  const kind = policy.settable ? policy.rule.long : null;
+  const long = kind ? LONG_CACHE_LABELS[kind] : null;
+  return (
+    <div className="flex-container flexFlowColumn wide100p textAlignCenter marginTop10">
+      <div className="flex-container oneline-dropdown">
+        <label htmlFor="mt_cache_retention">
+          <span>提示词缓存时长</span>
+        </label>
+        <select id="mt_cache_retention" value={long && value === 'long' ? 'long' : 'default'} disabled={!long} onChange={e => onChange(e.target.value)}>
+          <option value="default">默认</option>
+          {long ? <option value="long">{long.label}</option> : null}
+        </select>
+        <div className="toggle-description justifyLeft marginBot5">
+          {long
+            ? long.hint
+            : `${policy.rule.service}：${policy.rule.note} 详情见扩展程序 → 上下文管理。`}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 async function updateProfile(profile: Profile, patch: Partial<Profile>) {
   const s = st.settings!;
   await saveSettings({ profiles: s.profiles.map(x => (x.id === profile.id ? { ...x, ...patch } : x)) }, { reload: true });
@@ -885,6 +882,23 @@ export function AIConfigPanel() {
               </div>
             </div>
             <div className="range-block">
+              <label className="checkbox_label widthFreeExpand" htmlFor="openai_media_inlining">
+                <input id="openai_media_inlining" type="checkbox" checked={(p.media_inlining ?? p.image_inlining ?? true) !== false} onChange={e => set('media_inlining')(e.target.checked)} />
+                <span>发送消息里的图片</span>
+              </label>
+              <div className="toggle-description justifyLeft marginBot5">
+                <span>聊天消息附带的图片会一起发给模型（画廊只发当前显示的那张）。模型目录标明不能识图的模型只收到文字。</span>
+              </div>
+              <div className="flex-container oneline-dropdown">
+                <label htmlFor="openai_inline_image_quality">图片清晰度</label>
+                <select id="openai_inline_image_quality" value={String(p.inline_image_quality ?? 'auto')} onChange={e => set('inline_image_quality')(e.target.value)}>
+                  <option value="auto">自动</option>
+                  <option value="low">低（省 token）</option>
+                  <option value="high">高</option>
+                </select>
+              </div>
+            </div>
+            <div className="range-block">
               <label className="checkbox_label widthFreeExpand">
                 <input
                   type="checkbox"
@@ -934,6 +948,7 @@ export function AIConfigPanel() {
                 <div className="toggle-description justifyLeft marginBot5">{t("Constrains the verbosity of the model's response.")}</div>
               </div>
             </div>
+            <CacheRetention value={p.cache_retention} profile={profile} onChange={set('cache_retention')} />
             <div className="range-block">
               <div className="wide100p">
                 <div className="flex-container alignItemsCenter">

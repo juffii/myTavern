@@ -14,6 +14,76 @@ export function isActiveMessage(m: ChatMessage, chat: ChatMessage[]): boolean {
   return !owner || owner.extra?.mytavern?.operationId === meta.operationId;
 }
 
+/** Messages that reach the prompt and count toward depth: active, not hidden (tool records count). */
+export function isDepthMessage(m: ChatMessage, chat: ChatMessage[]): boolean {
+  return isActiveMessage(m, chat) && (!m.is_system || !!m.extra?.tool_invocations?.length);
+}
+
+const responseOf = (m: ChatMessage) => m.extra?.mytavern?.responseId;
+/** An ST tool record (no myTavern response id) belongs to the response around it. */
+const isLooseRecord = (m: ChatMessage) => !!m.extra?.tool_invocations?.length && !responseOf(m);
+
+/**
+ * Depth units, oldest first: every message of one model response (prose steps, tool records,
+ * the final reply) forms one unit; any other message is a unit of its own.
+ */
+export function depthUnits<T>(items: T[], message: (item: T) => ChatMessage): T[][] {
+  const units: T[][] = [];
+  let prev: ChatMessage | undefined;
+  for (const item of items) {
+    const m = message(item);
+    const key = responseOf(m);
+    const join = !!prev && !m.is_user && !prev.is_user && (key ? key === responseOf(prev)
+      : isLooseRecord(prev) || (isLooseRecord(m) && !responseOf(prev) && prev.extra?.type !== 'narrator'));
+    if (join) units[units.length - 1].push(item);
+    else units.push([item]);
+    prev = m;
+  }
+  return units;
+}
+
+/** A response whose final reply is not yet in the chat is still being generated. */
+export function isPendingUnit(unit: ChatMessage[]): boolean {
+  const last = unit.at(-1);
+  if (!last || unit.some(m => m.is_user)) return false;
+  return !!last.extra?.tool_invocations?.length || unit.every(m => m.extra?.mytavern?.intermediate && responseOf(m));
+}
+
+export interface ChatDepths {
+  /** depth units of the depth-counted messages, as chat indices, oldest first */
+  units: number[][];
+  /** completed units: the depth base, and the clock of world-info timed effects */
+  completed: number;
+  /** depth of a chat index; a hidden message takes the depth of the unit before it; -1 = in progress */
+  depthOf(index: number): number;
+  /** chat index of the last message at a depth, if any */
+  indexAt(depth: number): number | undefined;
+}
+
+/**
+ * The single definition of depth: units counted back from the end of the chat. With `completed`,
+ * as when building a prompt, a response still being generated (between tool steps, or the reply
+ * being continued) is left out and sits at depth -1.
+ */
+export function chatDepths(chat: ChatMessage[], { completed = false, continuing = false } = {}): ChatDepths {
+  const units = depthUnits(chat.flatMap((m, i) => (isDepthMessage(m, chat) ? [i] : [])), i => chat[i]);
+  const last = units.at(-1)?.map(i => chat[i]) ?? [];
+  const pending = completed && (isPendingUnit(last) || (continuing && last.length > 0 && !last.some(m => m.is_user)));
+  const count = units.length - (pending ? 1 : 0);
+  const unitOf = new Map(units.flatMap((u, n) => u.map(i => [i, n] as const)));
+  return {
+    units,
+    completed: count,
+    depthOf(index) {
+      const n = unitOf.get(index) ?? units.filter(u => u[0] < index).length - 1;
+      return Math.max(-1, count - n - 1);
+    },
+    indexAt(depth) {
+      return units[count - depth - 1]?.at(-1);
+    },
+  };
+}
+
 export function invocationMessages(invocations: ToolInvocation[]): LLMMessage[] {
   if (!invocations.length) return [];
   return [

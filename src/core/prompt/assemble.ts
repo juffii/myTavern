@@ -5,17 +5,17 @@
  *   card fields → world info scan (entry contents) → preset prompts in prompt order →
  *   chat history (newest first).
  */
-import type { Character, ChatMessage, ChatMetadata, Persona, Preset, PresetPrompt, RegexScript, Role } from '../st/types';
+import type { Character, ChatMessage, ChatMetadata, HistoryEntry, Persona, Preset, PresetPrompt, RegexScript, Role } from '../st/types';
 import { RegexPlacement } from '../st/types';
 import { substituteMacros, escapeRegexMacro, type MacroEnv, type MacroChatInfo } from '../macros/engine';
 import { applyRegexScripts, type RegexMacroHooks } from '../regex';
-import { checkWorldInfo, getStringHash, type LoreBookRef, type WIScanSettings, type WIScanResult } from '../worldinfo/scan';
+import { checkWorldInfo, type LoreBookRef, type WIScanSettings, type WIScanResult } from '../worldinfo/scan';
 import { countTokens, getTokenizerModel } from '../tokens';
 import type { VariableStore } from '../vars';
 import { swipeIndex } from '../st/chat';
-import { isActiveMessage, toolHistory } from '../st/history';
+import { chatDepths, toolHistory } from '../st/history';
 import type { GenerationType, PlanExample, PlanInjection, PlanMessage, PlanSection, PromptPlan, SectionKind } from './plan';
-import { ANCHORS, DEFAULT_ANCHOR, promptAnchor } from './anchors';
+import { lifecycleOf, messageDepth, migratePromptLifecycle } from './lifecycle';
 
 export interface ScriptInjection {
   id: string;
@@ -43,6 +43,8 @@ export interface AssembleInput {
   regex: RegexScript[];
   vars: VariableStore;
   wiSettings: WIScanSettings;
+  /** text of a file attached to a message, by its url (when the file entry carries none) */
+  fileText?: (url: string) => string | undefined;
   injections?: ScriptInjection[];
   forcedLore?: Array<{ world: string; uid: number; content?: string }>;
   model?: string;
@@ -222,11 +224,30 @@ export function assemble(input: AssembleInput): AssembleResult {
 
   // ---- chat history (regexed for prompt) ---------------------------------
   // hidden messages (is_system === true) never reach the model; narrator messages are sent as system
-  const core = chat.map((m, i) => ({ m, i })).filter(({ m }) => isActiveMessage(m, chat) && (!m.is_system || m.extra?.tool_invocations?.length));
-  const history: PlanMessage[] = core.map(({ m, i }, idx) => {
+  // Depth counts units back from the end of the completed history. The response being generated
+  // (a continued reply, or the steps of a tool operation) is not counted: it sits at depth -1.
+  const depths = chatDepths(chat, { completed: true, continuing: isContinue });
+  // ST media_inlining (image_inlining before 1.19): a message's pictures go with it; a gallery sends the one shown
+  const inlineImages = (preset.media_inlining ?? preset.image_inlining ?? true) !== false;
+  const imageDetail = String(preset.inline_image_quality ?? 'auto');
+  const imagesOf = (m: ChatMessage) => {
+    const media = Array.isArray(m.extra?.media) ? m.extra.media : [];
+    if (!inlineImages || !media.length) return undefined;
+    const index = Number(m.extra?.media_index ?? 0);
+    const shown = m.extra?.media_display === 'gallery' ? [media[index >= 0 && index < media.length ? index : 0]] : media;
+    const images = shown.filter(x => x?.url && (x.type ?? 'image') === 'image').map(x => ({ url: x.url, detail: imageDetail }));
+    return images.length ? images : undefined;
+  };
+  const unitOf = new Map(depths.units.flatMap((unit, u) => unit.map(i => [i, u] as const)));
+  const core = depths.units.flat().map(i => ({ m: chat[i], i }));
+  const history: PlanMessage[] = core.map(({ m, i }) => {
     const placement = m.is_user ? RegexPlacement.USER_INPUT : RegexPlacement.AI_OUTPUT;
-    const regexDepth = core.length - idx - (isContinue ? 2 : 1);
-    const content = applyRegexScripts(m.mes ?? '', regex, placement, { isPrompt: true, depth: regexDepth }, hooks).replace(/\r/g, '');
+    const unit = unitOf.get(i)!;
+    const regexDepth = depths.depthOf(i);
+    const regexed = applyRegexScripts(m.mes ?? '', regex, placement, { isPrompt: true, depth: regexDepth }, hooks);
+    // ST appendFileContent: the texts of attached files go before the message
+    const fileTexts = (Array.isArray(m.extra?.files) ? m.extra.files : []).map(f => (typeof f?.text === 'string' ? f.text : f?.url ? input.fileText?.(f.url) : undefined)).filter(Boolean);
+    const content = (fileTexts.length ? `${fileTexts.join('\n\n')}\n\n${regexed}` : regexed).replace(/\r/g, '');
     const role: Role = m.is_user ? 'user' : m.extra?.type === 'narrator' ? 'system' : 'assistant';
     const toolMessages = toolHistory(m);
     if ((input.model && m.extra?.model && m.extra.model !== input.model) || (input.api && m.extra?.api && m.extra.api !== input.api)) {
@@ -240,24 +261,57 @@ export function assemble(input: AssembleInput): AssembleResult {
       content: m.extra?.tool_invocations?.length ? '' : content,
       name: m.name,
       index: i,
-      depth: core.length - idx - 1,
+      depth: regexDepth,
+      unit,
       isUser: !!m.is_user,
       reasoning: typeof m.extra?.reasoning === 'string' ? m.extra.reasoning : undefined,
       toolSteps: m.extra?.agent?.steps,
       injectedLore: m.extra?.agent?.injected,
+      images: imagesOf(m),
     };
   });
 
+  const historyUnits = depths.units.map((_, u) => history.filter(h => h.unit === u));
+  // In-chat entries are evaluated once per input, then replayed at their original message boundary.
+  const latestInput = history.findLast(h => h.isUser);
+  const historyEntries: PromptPlan['historyEntries'] = history.flatMap(h =>
+    (chat[h.index].extra?.mytavern?.historyEntries ?? [])
+      .filter(e => e.lifecycle === 'persistent' || h.index === latestInput?.index)
+      .map(entry => ({ owner: h.index, entry, fresh: false })));
+  const currentEntries = new Set(historyEntries.filter(e => e.owner === latestInput?.index).map(e => e.entry.key));
+  const addHistoryEntry = (key: string, label: string, role: Role, content: string, depth: number, order: number, kind: HistoryEntry['kind'], config: { [key: string]: unknown; mytavern?: unknown }) => {
+    if (currentEntries.has(key)) return;
+    const done = historyUnits.filter(u => u[0].depth >= 0);
+    const target = depth === 0 ? done.at(-1)?.at(-1) : done[Math.max(0, done.length - depth)]?.[0];
+    if (!latestInput || !target) {
+      injections.push({ key, label, role, content, depth, order, kind, extension: false });
+      return;
+    }
+    historyEntries.push({ owner: latestInput.index, fresh: true, entry: {
+      key, label, kind, lifecycle: lifecycleOf(config), order,
+      target: { id: target.sourceId, index: target.index, side: depth === 0 ? 'after' : 'before' },
+      messages: content ? [{ role, content, sourceId: `history-entry:${latestInput.sourceId ?? latestInput.index}:${key}:0` }] : [],
+    } });
+    currentEntries.add(key);
+  };
+
   // ---- world info -------------------------------------------------------
   metadata.timedWorldInfo ??= { sticky: {}, cooldown: {} };
-  const chatForWI = history.map(h => (input.wiSettings.includeNames ? `${h.name}: ${h.content}` : h.content)).reverse();
+  // One scan buffer item per depth unit; a pending response is scanned with the newest unit.
+  const chatForWI = historyUnits.map(u => u.map(h => (input.wiSettings.includeNames ? `${h.name}: ${h.content}` : h.content)).filter(Boolean).join('\n'));
+  if (chatForWI.length > 1 && historyUnits.at(-1)![0].depth < 0) chatForWI.push([chatForWI.pop(), chatForWI.pop()].reverse().join('\n'));
+  chatForWI.reverse();
   const injectionsForScan = (input.injections ?? []).filter(x => x.should_scan).map(x => x.content);
   const books = input.prepareBooks ? input.prepareBooks(input.books) : input.books;
   const lore: WIScanResult = checkWorldInfo({
     reuseConditional: input.reuseConditional,
-    frozenConditional: Object.fromEntries(history.flatMap(h => [...(h.attachedLore ?? []), ...(h.injectedLore ?? [])]).map(l => [l.id, l.content])),
+    frozenConditional: Object.fromEntries(history.flatMap(h => [...(h.attachedLore ?? []), ...(h.injectedLore ?? [])]
+      .filter(l => h.index === latestInput?.index || l.via === 'tool' || !l.lifecycle)).map(l => [l.id, l.content])),
+    frozenInChat: Object.fromEntries(historyEntries.filter(e => e.owner === latestInput?.index && e.entry.key.startsWith('lore:'))
+      .map(e => [e.entry.key.slice(5), e.entry.messages.map(m => m.content).join('\n')])),
     books,
     chat: chatForWI,
+    chatLength: depths.completed,
     globalScanData: {
       personaDescription: persona,
       characterDescription: description,
@@ -297,6 +351,8 @@ export function assemble(input: AssembleInput): AssembleResult {
   // ---- extension prompts: author's note, depth prompt, WI@depth, persona, scripts
   const injections: PlanInjection[] = [];
   const aroundMain: PromptPlan['aroundMain'] = [];
+  for (const e of lore.inChat) addHistoryEntry(`lore:${e.world}#${e.uid}`, e.comment || e.key[0] || `#${e.uid}`,
+    roleFromNumber(e.role), e.promptContent ?? e.content, messageDepth(e.depth, 4), e.order, 'lore', e);
 
   const notePrompt = String(metadata.note_prompt ?? '');
   const noteInterval = Number(metadata.note_interval ?? 1);
@@ -365,7 +421,7 @@ export function assemble(input: AssembleInput): AssembleResult {
   }
 
   // ---- preset prompts in prompt order ------------------------------------
-  const prompts = new Map<string, PresetPrompt>((preset.prompts ?? []).map(p => [p.identifier, p]));
+  const prompts = new Map<string, PresetPrompt>((preset.prompts ?? []).map(p => [p.identifier, migratePromptLifecycle(p)]));
   const order = getPromptOrder(preset);
   const sections: PlanSection[] = [];
   const promptOf = (id: string) => prompts.get(id) ?? (MARKERS.has(id) ? ({ identifier: id, marker: true, system_prompt: true } as PresetPrompt) : undefined);
@@ -393,31 +449,6 @@ export function assemble(input: AssembleInput): AssembleResult {
         return '';
     }
   };
-  /** The unrendered text an entry is built from, for anchor signatures. */
-  const sourceText = (id: string, p: PresetPrompt): string => {
-    if (p.marker || MARKERS.has(id)) return ({ charDescription: card.description, charPersonality: card.personality, scenario: card.scenario, personaDescription: personaText } as Record<string, string | undefined>)[id] ?? '';
-    const override = id === 'jailbreak' ? card.post_history_instructions : '';
-    return preferChar && override?.trim() && p.forbid_overrides !== true ? override : p.content ?? '';
-  };
-
-  // Turn-evaluated anchors reuse the latest input's saved rendering while their entries are
-  // unchanged; reused entries are not evaluated again (no rerolled macros or repeated side effects).
-  const latestInput = history.findLast(h => h.isUser);
-  const canAttach = !!latestInput && order.some(e => e.identifier === 'chatHistory' && e.enabled);
-  const savedAnchors = latestInput ? chat[latestInput.index].extra?.mytavern?.anchored : undefined;
-  const anchored: PromptPlan['anchored'] = {};
-  for (const a of Object.values(ANCHORS)) {
-    if (a.evaluate !== 'turn') continue;
-    const own = order.flatMap(e => {
-      const p = e.enabled ? promptOf(e.identifier) : undefined;
-      return p && promptAnchor(p).id === a.id ? [p] : [];
-    });
-    if (!own.length) continue;
-    const sig = getStringHash(JSON.stringify(own.map(p => [p.identifier, p.role ?? 'system', sourceText(p.identifier, p), p.injection_trigger ?? []]))).toString(36);
-    const saved = canAttach ? savedAnchors?.[a.id] : undefined;
-    anchored[a.id] = saved?.sig === sig ? { sig, saved: saved.messages } : { sig };
-  }
-
   for (const entry of order) {
     const id = entry.identifier;
     const p = promptOf(id);
@@ -433,7 +464,6 @@ export function assemble(input: AssembleInput): AssembleResult {
         content: '',
         marker: true,
         systemPrompt: true,
-        anchor: DEFAULT_ANCHOR.id,
         dynamic: isHistory,
       });
       continue;
@@ -442,8 +472,7 @@ export function assemble(input: AssembleInput): AssembleResult {
     const triggerOk = !triggers.length || triggers.includes(input.type);
     const enabled = entry.enabled && triggerOk;
     if (!enabled && id !== 'main') continue;
-    const anchor = promptAnchor(p).id;
-    if (anchored[anchor]?.saved) continue;
+    if (Number(p.injection_position) === 1 && currentEntries.has(`preset:${id}`)) continue;
 
     const isMarker = !!p.marker || MARKERS.has(id);
     let content: string;
@@ -464,16 +493,8 @@ export function assemble(input: AssembleInput): AssembleResult {
     const role: Role = roleFromString(p.role);
 
     if (Number(p.injection_position) === 1) {
-      injections.push({
-        key: id,
-        label,
-        role,
-        depth: Number(p.injection_depth ?? 4),
-        order: Number(p.injection_order ?? 100),
-        content,
-        kind: isMarker ? markerKind[id] ?? 'instruction' : 'instruction',
-        extension: false,
-      });
+      addHistoryEntry(`preset:${id}`, label, role, content, messageDepth(p.injection_depth, 4),
+        Number(p.injection_order ?? 100), 'instruction', p);
       continue;
     }
 
@@ -486,7 +507,6 @@ export function assemble(input: AssembleInput): AssembleResult {
       content,
       marker: isMarker,
       systemPrompt: !!p.system_prompt,
-      anchor,
       dynamic: kind === 'lore' || DYNAMIC_MACRO.test(p.content ?? ''),
       lore: id === 'worldInfoBefore' ? lore.before : id === 'worldInfoAfter' ? lore.after : undefined,
     });
@@ -502,7 +522,7 @@ export function assemble(input: AssembleInput): AssembleResult {
     userName,
     charName,
     sections,
-    anchored,
+    historyEntries,
     history,
     examples,
     injections,

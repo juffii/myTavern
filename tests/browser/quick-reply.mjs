@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { cleanupFixture } from './cleanup.mjs';
 import { chromium } from 'playwright-core';
 import { STData } from '../../src/server/stdata.ts';
+import { Library } from '../../src/server/library.ts';
 import { normalizeCard } from '../../src/core/st/card.ts';
 import { normalizeQuickReplySet } from '../../src/core/quick-reply.ts';
 
@@ -14,24 +15,26 @@ fs.mkdirSync(path.resolve('data'), { recursive: true });
 const fixture = fs.mkdtempSync(path.resolve('data/browser-qr-'));
 const stDir = path.join(fixture, 'st');
 const data = new STData(stDir);
+// quick reply sets are myTavern's own; the character and preset come from SillyTavern's directory
+const library = new Library(path.join(fixture, 'app', 'library'), undefined, stDir);
 await data.createCharacter(normalizeCard({ name: 'QRTest', first_mes: 'Hello.' }, 'QRTest.png'));
 await data.savePreset('Default', { prompts: [
   { identifier: 'script_a', name: 'Shared', content: 'Alpha', role: 'system' },
   { identifier: 'script_b', name: 'Shared', content: 'Beta', role: 'system' },
 ], prompt_order: [{ character_id: 100001, order: [{ identifier: 'script_a', enabled: true }, { identifier: 'script_b', enabled: false }] }], openai_max_context: 16000, openai_max_tokens: 1000 });
-await data.saveQuickReplySet(normalizeQuickReplySet({ name: 'Main', disableSend: true, injectInput: true, color: '#234567', onlyBorderColor: true, qrList: [
+await library.saveQuickReplySet(normalizeQuickReplySet({ name: 'Main', disableSend: true, injectInput: true, color: '#234567', onlyBorderColor: true, qrList: [
   { id: 1, label: 'Insert', message: 'Hello {{char}}' }, { id: 2, label: 'Macro', message: '{{input}} / {{char}}' },
 ] }), true);
-await data.saveQuickReplySet(normalizeQuickReplySet({ name: 'Auto', qrList: [{ id: 1, label: 'Auto', message: '/addvar key=qr_auto 1', isHidden: true, executeBeforeGeneration: true }] }), true);
-await data.saveQuickReplySet(normalizeQuickReplySet({ name: 'Context', disableSend: true, qrList: [{ id: 1, label: 'Child', message: 'child of %%parent%%' }] }), true);
-await data.saveQuickReplySet(normalizeQuickReplySet({ name: 'Scripts', qrList: [
+await library.saveQuickReplySet(normalizeQuickReplySet({ name: 'Auto', qrList: [{ id: 1, label: 'Auto', message: '/addvar key=qr_auto 1', isHidden: true, executeBeforeGeneration: true }] }), true);
+await library.saveQuickReplySet(normalizeQuickReplySet({ name: 'Context', disableSend: true, qrList: [{ id: 1, label: 'Child', message: 'child of %%parent%%' }] }), true);
+await library.saveQuickReplySet(normalizeQuickReplySet({ name: 'Scripts', qrList: [
   { id: 1, label: 'Args', message: '/return {{arg::value}}', isHidden: true },
   { id: 2, label: 'Scope', message: '/return {{var::outer}} {{arg::value}}', isHidden: true },
   { id: 3, label: 'Failure', message: '/not-a-command | /setvar key=dbg_late bad', isHidden: true },
 ] }), true);
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0' },
+  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' },
 });
 let browser, page;
 try {
@@ -514,7 +517,7 @@ try {
   const exported = JSON.parse(fs.readFileSync(exportFile, 'utf8')); assert.equal(exported.version, 2);
   const chooser = page.waitForEvent('filechooser'); await page.locator('#qr--set-import').click(); await chooser;
   // Close this chooser through the DOM to exercise cancellation, then start a fresh import.
-  await page.evaluate(() => document.querySelector('input[type=file]')?.dispatchEvent(new Event('cancel'))); await idle();
+  await page.evaluate(() => document.querySelector('body > input[type=file]')?.dispatchEvent(new Event('cancel'))); await idle();
   const importChooser = page.waitForEvent('filechooser'); await page.locator('#qr--set-import').click();
   await (await importChooser).setFiles(exportFile);
   await page.locator('dialog.popup .popup-input').fill('Imported'); await page.locator('dialog.popup .popup-button-ok').click(); await idle();
@@ -522,7 +525,7 @@ try {
   const invalidChooser = page.waitForEvent('filechooser'); await page.locator('#qr--set-import').click();
   await (await invalidChooser).setFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"name":"Main","qrList":[null]}') }); await idle();
   assert.equal(await page.locator('#qr--set').inputValue(), 'Imported');
-  assert.equal(await page.locator('input[type=file]').count(), 0);
+  assert.equal(await page.locator('body > input[type=file]').count(), 0);
   // A failed save restores the previous checkbox state and leaves the file intact.
   await page.locator('#qr--set').selectOption('Main');
   await page.route('**/api/quick-replies/Main', route => route.request().method() === 'PUT' ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"QR_WRITE_FAILED"}' }) : route.continue());

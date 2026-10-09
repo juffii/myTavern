@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { convertCharacterBook } from '@core/st/card';
-import { countTokens } from '@core/tokens';
+import { TokenCount, useTokenCounts } from './token-count';
 import type { Character, CharacterSummary } from '@core/st/types';
 import { api } from '../api';
 import { t } from '../i18n';
@@ -77,11 +77,13 @@ async function importCharacters(): Promise<void> {
   await refreshCharacters();
 }
 
-const charTokens = (d: Character['data'] | undefined, name = '') => {
-  if (!d) return { total: 0, permanent: 0 };
-  const depth = String((d.extensions?.depth_prompt as any)?.prompt ?? '');
-  const permanent = countTokens([name, d.description, d.personality, d.scenario, depth].join('\n'));
-  return { permanent, total: permanent + countTokens([d.first_mes, d.mes_example, d.system_prompt, d.post_history_instructions].join('\n')) };
+const useCharTokens = (d: Character['data'] | undefined, name = '') => {
+  const depth = String((d?.extensions?.depth_prompt as any)?.prompt ?? '');
+  const [permanent, other] = useTokenCounts(d ? [
+    { text: [name, d.description, d.personality, d.scenario, depth].join('\n') },
+    { text: [d.first_mes, d.mes_example, d.system_prompt, d.post_history_instructions].join('\n') },
+  ] : []);
+  return { permanent: permanent ?? '—', total: permanent === undefined || other === undefined ? '—' : permanent + other };
 };
 
 // ---- list ----------------------------------------------------------------------------------------------
@@ -364,7 +366,7 @@ function DefArea({ id, value, onCommit, rows = 4, placeholder, counter = true, c
       <textarea id={id} className={className} rows={rows} placeholder={placeholder} autoComplete="off" value={v} onChange={e => setV(e.target.value)} onBlur={() => v !== value && onCommit(v)} />
       {counter ? (
         <div className="extension_token_counter">
-          <span>{t('extension_token_counter', 'Tokens:')}</span> <span>{countTokens(v)}</span>
+          <span>{t('extension_token_counter', 'Tokens:')}</span> <span><TokenCount text={v} /></span>
         </div>
       ) : null}
     </>
@@ -491,7 +493,7 @@ function AdvancedDefinitions({ name, d, set, onClose }: { name: string; d: Chara
             <option value="assistant">{t('Assistant')}</option>
           </select>
           <div className="extension_token_counter">
-            <span>{t('extension_token_counter', 'Tokens:')}</span> <span>{countTokens(depth.prompt ?? '')}</span>
+            <span>{t('extension_token_counter', 'Tokens:')}</span> <span><TokenCount text={depth.prompt ?? ''} /></span>
           </div>
         </div>
       </div>
@@ -647,7 +649,7 @@ function CharacterEditor({ avatar }: { avatar: string }) {
     await refreshCharacters();
   };
   const convertToPersona = async () => {
-    const blob = await fetch(api.avatarUrl(avatar)).then(r => r.blob());
+    const blob = await fetch(api.avatarUrl(avatar, true)).then(r => r.blob());
     await createPersona(character.name, { avatar: blob, description: d.description });
     notify('success', t('You can now pick ${0} as a persona in the Persona Management menu.').replace('${0}', character.name), t('Persona Created'));
   };
@@ -690,7 +692,7 @@ function CharacterEditor({ avatar }: { avatar: string }) {
               }}
             />
             <div className="extension_token_counter">
-              <span>{t('extension_token_counter', 'Tokens:')}</span> <span>{countTokens(character.name)}</span>
+              <span>{t('extension_token_counter', 'Tokens:')}</span> <span><TokenCount text={character.name} /></span>
             </div>
           </div>
           <div className="flex-container flexFlowColumn expander flexNoGap">
@@ -823,7 +825,8 @@ export function CharactersPanel() {
   const [infoHidden, setInfoHidden] = useState(false);
   const character = st.character ?? session?.character;
   const showEditor = editing === NEW || (!!editing && character?.avatar === editing);
-  const tokens = showEditor && character && editing !== NEW ? charTokens(character.data, character.name) : null;
+  const counts = useCharTokens(showEditor && editing !== NEW ? character?.data : undefined, character?.name);
+  const tokens = showEditor && character && editing !== NEW ? counts : null;
   const favs = characters.filter(c => c.fav);
   useEffect(() => {
     const block = document.getElementById('avatar-and-name-block');

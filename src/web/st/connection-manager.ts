@@ -48,11 +48,11 @@ export class ConnectionManagerRequestService {
     const saved: any = { ...profile, ...profile.saved }; for (const field of profile.excludedSettings ?? []) saved[field] = (active() as any)[field];
     const preset = opts.includePreset ? await loadPresetData(saved.presetName ?? st.settings!.presetName) : null;
     const request: LLMRequest = { model: saved.model, messages: Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }], stream: !!opts.stream,
-      ...(preset ? { temperature: preset.temperature, top_p: preset.top_p, top_k: preset.top_k, frequency_penalty: preset.frequency_penalty, presence_penalty: preset.presence_penalty, reasoning_effort: preset.reasoning_effort, verbosity: preset.verbosity, seed: Number(preset.seed ?? -1) } : {}), max_tokens: maxTokens, ...override };
+      ...(preset ? { temperature: preset.temperature, top_p: preset.top_p, top_k: preset.top_k, frequency_penalty: preset.frequency_penalty, presence_penalty: preset.presence_penalty, reasoning_effort: preset.reasoning_effort, verbosity: preset.verbosity, cache_retention: preset.cache_retention === 'long' ? 'long' : undefined, seed: Number(preset.seed ?? -1) } : {}), max_tokens: maxTokens, ...override };
     request.messages = postProcess(request.messages, (override.custom_prompt_post_processing ?? saved.postProcessing ?? 'none') as PostProcessing, { charName: st.character?.name ?? '', userName: st.session?.config.userName ?? 'User' }, !!request.tools?.length);
     const chunks = async function* () {
       let text = '', reasoning = '', signature = ''; const calls: any[] = [];
-      for await (const event of api.stream(profileId, request, opts.signal ?? undefined, true)) {
+      for await (const event of api.stream(profileId, request, opts.signal ?? undefined, true, { source: 'extension', chat: st.session?.file || undefined, character: st.session?.charName })) {
         if (event.type === 'error') throw new Error(event.message);
         if (event.type === 'text') text += event.delta;
         if (event.type === 'reasoning') reasoning += event.delta;

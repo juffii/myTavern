@@ -5,6 +5,7 @@ import { useApp } from '../store';
 import { AIConfigPanel } from './ai-config';
 import { ApiPanel } from './api-panel';
 import { FormattingPanel } from './formatting';
+import { AgentPanel } from './agent';
 import { WorldInfoPanel } from './worldinfo';
 import { UserSettingsPanel } from './user-settings';
 import { BackgroundsPanel } from './backgrounds';
@@ -15,8 +16,9 @@ import { CharactersPanel } from './characters';
 import { Dialogs } from './dialogs';
 import { ThToolWindows } from './th-tools';
 import { restorePins } from './shell';
-import { Welcome } from './welcome';
+import { Welcome, TemporaryChatStatus } from './welcome';
 import { ScriptAutocomplete } from './script-autocomplete';
+import { ExpressionStage } from './expressions';
 
 function Portal({ target, children }: { target: string; children: ReactNode }) {
   const el = document.getElementById(target);
@@ -57,6 +59,9 @@ export function App() {
       <Portal target="mt-formatting">
         <FormattingPanel />
       </Portal>
+      <Portal target="mt-agent">
+        <AgentPanel />
+      </Portal>
       <Portal target="mt-worldinfo">
         <WorldInfoPanel />
       </Portal>
@@ -85,9 +90,11 @@ export function App() {
         <CharactersPanel />
       </Portal>
       <Welcome />
+      <TemporaryChatStatus />
       <Dialogs />
       <ThToolWindows />
       <ScriptAutocomplete />
+      <ExpressionStage />
     </>
   );
 }

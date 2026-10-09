@@ -9,11 +9,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { sourceOf, normalizeEndpoint, connectionSettings } from '../core/llm/connections';
-import { parse as parseYaml } from 'yaml';
+import { sourceOf, normalizeEndpoint } from '../core/llm/connections';
 import type { ConnectionProfile } from '../core/llm/types';
 import type { Persona, RegexScript } from '../core/st/types';
-import type { STData, STSettingsSummary } from './stdata';
+import type { STData } from './stdata';
+import type { UserCacheRule } from '../core/context/cache-user-rules';
 
 export interface WorldInfoSettings {
   depth: number;
@@ -39,6 +39,8 @@ type StoredProfile = ConnectionProfile & {
 };
 
 export interface AppSettings {
+  /** prompt-cache rules the user added or overrode (core/context/cache-user-rules.ts) */
+  cacheRules?: UserCacheRule[];
   tags?: Array<{ id: string; name: string; [key: string]: unknown }>;
   tagMap?: Record<string, string[]>;
   version: 2;
@@ -47,6 +49,8 @@ export interface AppSettings {
   activeProfile: string;
   autoConnect?: boolean;
   proxyPresets?: Array<{ id: string; name: string; url: string; keyRef?: string; hasPassword?: boolean }>;
+  /** Vector Storage API keys by embedding source (secret references, never sent to the browser) */
+  vectorKeyRefs?: Record<string, string>;
   presetName: string;
   personaAvatar: string;
   maxSteps: number;
@@ -85,57 +89,11 @@ export interface AppSettings {
     inspector: boolean;
     sendOnEnter: boolean;
   };
-  /** last time ST settings were imported (ms) */
-  importedAt?: number;
 }
 
-const ST_ENDPOINTS: Record<string, { provider: ConnectionProfile['provider']; baseUrl: string; secret: string }> = {
-  openai: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', secret: 'api_key_openai' },
-  claude: { provider: 'anthropic', baseUrl: 'https://api.anthropic.com', secret: 'api_key_claude' },
-  openrouter: { provider: 'openai', baseUrl: 'https://openrouter.ai/api/v1', secret: 'api_key_openrouter' },
-  deepseek: { provider: 'openai', baseUrl: 'https://api.deepseek.com/v1', secret: 'api_key_deepseek' },
-  siliconflow: { provider: 'openai', baseUrl: 'https://api.siliconflow.cn/v1', secret: 'api_key_siliconflow' },
-  makersuite: { provider: 'openai', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', secret: 'api_key_makersuite' },
-  moonshot: { provider: 'openai', baseUrl: 'https://api.moonshot.cn/v1', secret: 'api_key_moonshot' },
-  xai: { provider: 'openai', baseUrl: 'https://api.x.ai/v1', secret: 'api_key_xai' },
-  zai: { provider: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', secret: 'api_key_zai' },
-};
-
-function parseObject(value: unknown): Record<string, unknown> {
-  try {
-    const parsed = typeof value === 'string' ? parseYaml(value) : value;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch { return {}; }
-}
-
-function parseExcluded(value: unknown): string[] {
-  try {
-    const parsed = typeof value === 'string' ? parseYaml(value) : value;
-    return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === 'string') : [];
-  } catch { return []; }
-}
-
-/** power_user keys myTavern imports (theme + chat display). */
-const POWER_USER_KEYS = [
-  'instruct', 'context', 'sysprompt', 'custom_stopping_strings', 'custom_stopping_strings_macro', 'user_prompt_bias', 'movingUI', 'movingUIState', 'movingUIPreset',
-  'theme', 'main_text_color', 'italics_text_color', 'underline_text_color', 'quote_text_color', 'blur_tint_color', 'chat_tint_color',
-  'user_mes_blur_tint_color', 'bot_mes_blur_tint_color', 'shadow_color', 'border_color', 'shadow_width', 'blur_strength', 'font_scale',
-  'chat_width', 'chat_display', 'avatar_style', 'fast_ui_mode', 'noShadows', 'custom_css', 'timestamps_enabled', 'timestamp_model_icon',
-  'mesIDDisplay_enabled', 'message_token_count_enabled', 'timer_enabled', 'hotswap_enabled', 'reduced_motion', 'compact_input_area',
-  'show_swipe_num_all_messages', 'expand_message_actions', 'send_on_enter', 'auto_scroll_chat_to_bottom', 'encode_tags',
-  'forbid_external_media', 'auto_fix_generated_markdown', 'trim_sentences', 'trim_spaces', 'collapse_newlines', 'pin_examples',
-  'strip_examples', 'disable_group_trimming', 'persona_description_lorebook', 'reasoning', 'sort_field', 'sort_order', 'swipe_numbers',
-  'fastui_bg_color', 'click_to_edit', 'confirm_message_delete', 'continue_on_send', 'single_line', 'gestures', 'smooth_streaming',
-  'smooth_streaming_speed', 'stscript', 'chat_truncation', 'zoomed_avatar_magnification', 'avatar_style', 'waifuMode',
-  'quick_continue', 'quick_impersonate', 'auto_load_chat', 'toastr_position', 'aux_field', 'show_card_avatar_urls', 'world_import_dialog',
-  'allow_name2_display', 'enableZenSliders', 'enableLabMode', 'bogus_folders', 'hideChatAvatars_enabled', 'default_persona', 'persona_show_notifications',
-];
-
-function stPowerUser(raw: any): Record<string, any> {
-  const pu = raw?.power_user ?? {};
-  const out: Record<string, any> = {};
-  for (const k of POWER_USER_KEYS) if (pu[k] !== undefined) out[k] = pu[k];
-  return out;
+/** SillyTavern's mask: the last 3 characters behind 7 asterisks; short values are all asterisks. */
+export function maskSecret(value: string): string {
+  return value.length <= 10 ? '*'.repeat(10) : '*'.repeat(7) + value.slice(-3);
 }
 
 export class SettingsStore {
@@ -148,18 +106,9 @@ export class SettingsStore {
     this.secretsFile = path.join(dataDir, 'secrets.json');
   }
 
+  /** `st` (SillyTavern's data directory) is only read to move keys earlier versions referred to. */
   async load(st: STData): Promise<AppSettings> {
-    let stSummary: STSettingsSummary | null = null;
-    let stRaw: any = null;
-    if (st.available) {
-      try {
-        stSummary = await st.settingsSummary();
-        stRaw = await st.rawSettings();
-      } catch (err) {
-        console.warn('[settings] cannot read SillyTavern settings:', (err as Error).message);
-      }
-    }
-    const defaults = this.defaults(stSummary, stRaw);
+    const defaults = this.defaults();
     if (fs.existsSync(this.file)) {
       try {
         const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
@@ -180,6 +129,7 @@ export class SettingsStore {
       this.save();
     }
     this.data.profiles = normalizeProfiles(this.data.profiles);
+    this.migrateSTSecrets(st);
     for (const p of this.data.profiles) {
       const keys = this.keyList(p);
       if (p.saved && !p.saved.keyId && !p.excludedSettings?.includes('keyId')) p.saved.keyId = keys.find(k => k.ref === p.keyRef)?.id;
@@ -189,125 +139,31 @@ export class SettingsStore {
     return this.data;
   }
 
-  /** Refresh the ST-derived parts (keeps connection profiles, trust lists and myTavern-only options). */
-  async reimport(st: STData): Promise<AppSettings> {
-    const summary = await st.settingsSummary();
-    const raw = await st.rawSettings();
-    const d = this.defaults(summary, raw);
-    this.data = {
-      ...this.data,
-      extensionSettings: d.extensionSettings,
-      tags: d.tags,
-      tagMap: d.tagMap,
-      powerUser: d.powerUser,
-      personas: d.personas,
-      worldInfo: d.worldInfo,
-      globalLorebooks: d.globalLorebooks,
-      charLore: d.charLore,
-      regex: d.regex,
-      background: d.background,
-      allowedRegex: [...new Set([...this.data.allowedRegex, ...d.allowedRegex])],
-      allowedPresetRegex: [...new Set([...this.data.allowedPresetRegex, ...d.allowedPresetRegex])],
-      importedAt: Date.now(),
-    };
-    this.save();
-    return this.data;
-  }
-
-  private defaults(st: STSettingsSummary | null, raw: any): AppSettings {
-    const profiles: AppSettings['profiles'] = [];
-    const proxyPresets: NonNullable<AppSettings['proxyPresets']> = [{ id: 'none', name: 'None', url: '' }, ...(raw?.proxies ?? []).filter((p: any) => p?.name && p.url).map((p: any) => ({ id: randomUUID(), name: String(p.name), url: String(p.url), keyRef: p.password ? `stproxy:${p.name}` : undefined }))];
-    if (st) {
-      const c = st.connection;
-      if (c.source === 'custom' && c.customUrl) {
-        profiles.push({
-          id: 'st-custom',
-          name: `ST: ${c.customModel || 'custom'}`,
-          provider: 'openai',
-          source: 'custom',
-          baseUrl: c.customUrl,
-          model: c.customModel,
-          keyRef: 'st:api_key_custom',
-          toolMode: 'native',
-          postProcessing: c.postProcessing || 'none',
-          extraBody: parseObject(raw?.oai_settings?.custom_include_body),
-          extraHeaders: parseObject(raw?.oai_settings?.custom_include_headers) as Record<string, string>,
-          excludeBody: parseExcluded(raw?.oai_settings?.custom_exclude_body),
-          bypassStatusCheck: !!raw?.oai_settings?.bypass_status_check,
-        });
-      } else if (ST_ENDPOINTS[c.source]) {
-        const ep = ST_ENDPOINTS[c.source];
-        profiles.push({
-          id: `st-${c.source}`,
-          name: `ST: ${c.model || c.source}`,
-          provider: ep.provider,
-          source: c.source,
-          baseUrl: c.reverseProxy || ep.baseUrl,
-          model: c.model,
-          keyRef: `st:${ep.secret}`,
-          toolMode: 'native',
-          postProcessing: 'none',
-          bypassStatusCheck: !!raw?.oai_settings?.bypass_status_check,
-          showExternalModels: !!raw?.oai_settings?.show_external_models,
-          proxyPresetId: proxyPresets.find(p => p.name === raw?.selected_proxy?.name)?.id,
-          proxyKeyRefs: raw?.oai_settings?.proxy_password ? { [c.source]: 'stproxy:__current' } : undefined,
-        });
-      }
-    }
-    const connectionManager = raw?.extension_settings?.connectionManager;
-    for (const saved of connectionManager?.profiles ?? []) {
-      if (saved?.mode !== 'cc' || !saved.id || !saved.name) continue;
-      const source = String(saved.api ?? st?.connection.source ?? 'custom');
-      const endpoint = source === 'custom' ? { provider: 'openai' as const, baseUrl: String(saved['api-url'] ?? raw?.oai_settings?.custom_url ?? ''), secret: 'api_key_custom' } : ST_ENDPOINTS[source];
-      if (!endpoint || profiles.some(p => p.id === saved.id)) continue;
-      const proxy = proxyPresets.find(p => p.name === saved.proxy);
-      const p: StoredProfile = {
-        id: saved.id, name: String(saved.name), provider: endpoint.provider, source,
-        baseUrl: proxy?.url || endpoint.baseUrl, model: String(saved.model ?? ''),
-        keyRef: `st:${endpoint.secret}${saved['secret-id'] ? `:${saved['secret-id']}` : ''}`,
-        proxyPresetId: proxy?.id, toolMode: 'native', postProcessing: saved['prompt-post-processing'] || 'none',
-        extraBody: source === 'custom' ? parseObject(raw?.oai_settings?.custom_include_body) : {},
-        extraHeaders: source === 'custom' ? parseObject(raw?.oai_settings?.custom_include_headers) as Record<string, string> : {},
-        excludeBody: source === 'custom' ? parseExcluded(raw?.oai_settings?.custom_exclude_body) : [],
-      };
-      p.saved = connectionSettings(p, saved.preset || st?.presetName || 'Default');
-      const excluded: Record<string, keyof NonNullable<StoredProfile['saved']>> = { api: 'source', 'api-url': 'baseUrl', model: 'model', preset: 'presetName', proxy: 'proxyPresetId', 'secret-id': 'keyId', 'prompt-post-processing': 'postProcessing' };
-      p.excludedSettings = (saved.exclude ?? []).map((key: string) => excluded[key]).filter(Boolean);
-      if (p.excludedSettings!.includes('source')) p.excludedSettings!.push('provider');
-      for (const key of p.excludedSettings!) delete p.saved[key];
-      profiles.push(p);
-    }
-    profiles.push(mockProfile());
-    const persona = st?.personas.find(p => p.avatar === st.userAvatar) ?? st?.personas[0];
-    const ext = structuredClone(raw?.extension_settings ?? {});
-    ext.variables ??= {};
-    ext.variables.global ??= {};
-    const thScript = ext.tavern_helper?.script;
-    const enabledChars: string[] = thScript?.enabled?.characters ?? [];
-    const enabledPresets: string[] = thScript?.enabled?.presets ?? [];
-    const { globalSelect: _g, charLore: _c, ...wi } = st?.wi ?? ({} as any);
+  /** A fresh install's settings (nothing is taken from SillyTavern). */
+  private defaults(): AppSettings {
+    const profiles: AppSettings['profiles'] = [mockProfile()];
     return {
       version: 2,
       connectionUiVersion: 2,
-      autoConnect: !!raw?.power_user?.auto_connect,
-      proxyPresets,
+      autoConnect: false,
+      proxyPresets: [{ id: 'none', name: 'None', url: '' }],
       profiles,
-      activeProfile: profiles.find(p => p.id === connectionManager?.selectedProfile)?.id ?? profiles[0].id,
-      presetName: st?.presetName ?? 'Default',
-      personaAvatar: persona?.avatar ?? '',
+      activeProfile: profiles[0].id,
+      presetName: 'Default',
+      personaAvatar: '',
       maxSteps: 6,
-      trustedScripts: enabledChars.map(n => `${n}.png`),
-      trustedPresetScripts: [...enabledPresets],
-      allowedRegex: [...(st?.characterAllowedRegex ?? [])],
-      allowedPresetRegex: Object.values(st?.presetAllowedRegex ?? {}).flat(),
+      trustedScripts: [],
+      trustedPresetScripts: [],
+      allowedRegex: [],
+      allowedPresetRegex: [],
       characterVars: {},
       presetVars: {},
       scriptVars: {},
-      extensionSettings: ext,
-      tags: structuredClone(raw?.tags ?? []),
-      tagMap: structuredClone(raw?.tag_map ?? {}),
-      powerUser: stPowerUser(raw),
-      personas: st?.personas ?? [],
+      extensionSettings: { variables: { global: {} } },
+      tags: [],
+      tagMap: {},
+      powerUser: {},
+      personas: [],
       worldInfo: {
         depth: 2,
         budgetPercent: 25,
@@ -321,21 +177,13 @@ export class SettingsStore {
         minActivationsDepthMax: 0,
         includeNames: true,
         characterStrategy: 1,
-        ...wi,
       },
-      globalLorebooks: [...(st?.wi.globalSelect ?? [])],
-      charLore: structuredClone(st?.wi.charLore ?? []),
-      regex: structuredClone(st?.regex ?? []),
-      background: { name: raw?.background?.name ?? '', fitting: raw?.background?.fitting ?? 'classic' },
-      authorNote: {
-        prompt: String(ext.note?.default ?? ''),
-        interval: Number(ext.note?.defaultInterval ?? 1),
-        position: Number(ext.note?.defaultPosition ?? 1),
-        depth: Number(ext.note?.defaultDepth ?? 4),
-        role: Number(ext.note?.defaultRole ?? 0),
-      },
+      globalLorebooks: [],
+      charLore: [],
+      regex: [],
+      background: { name: '', fitting: 'classic' },
+      authorNote: { prompt: '', interval: 1, position: 1, depth: 4, role: 0 },
       ui: { theme: 'st', showReasoning: true, showToolCalls: true, fontSize: 15, inspector: false, sendOnEnter: true },
-      importedAt: Date.now(),
     };
   }
 
@@ -351,19 +199,71 @@ export class SettingsStore {
     return this.data;
   }
 
+  /**
+   * Keys are myTavern's own (data/secrets.json). Earlier versions referred to SillyTavern's secrets
+   * and proxy passwords instead; the ones still referred to are copied once, then never read again.
+   */
+  private migrateSTSecrets(st: STData) {
+    const refs = new Set<string>();
+    const visit = (ref?: string) => { if (ref?.startsWith('st:') || ref?.startsWith('stproxy:')) refs.add(ref); };
+    for (const p of this.data.profiles) {
+      visit(p.keyRef);
+      Object.values(p.sourceKeyRefs ?? {}).forEach(visit);
+      Object.values(p.proxyKeyRefs ?? {}).forEach(visit);
+      Object.values(p.keyChoices ?? {}).flat().forEach(k => visit(k.ref));
+    }
+    for (const proxy of this.data.proxyPresets ?? []) visit(proxy.keyRef);
+    // without SillyTavern's files the references stay (unusable) until they can be copied
+    if (!refs.size || !st.available) return;
+    const read = (name: string) => { try { return JSON.parse(fs.readFileSync(st.dir(name), 'utf8')); } catch { return {}; } };
+    const stSecrets = read('secrets.json'), stSettings = read('settings.json');
+    const secrets = this.readSecrets();
+    const moved = new Map<string, string | undefined>();
+    for (const ref of refs) {
+      let value: unknown;
+      if (ref.startsWith('stproxy:')) {
+        value = ref === 'stproxy:__current' ? stSettings?.oai_settings?.proxy_password : stSettings?.proxies?.find((p: any) => p?.name === ref.slice(8))?.password;
+      } else {
+        const [key, id] = ref.slice(3).split(':');
+        const v = stSecrets[key];
+        value = typeof v === 'string' ? v : Array.isArray(v) ? (id ? v.find((x: any) => x?.id === id) : v.find((x: any) => x?.active) ?? v[0])?.value : undefined;
+      }
+      const id = randomUUID();
+      if (typeof value === 'string' && value) secrets[id] = value;
+      moved.set(ref, typeof value === 'string' && value ? `local:${id}` : undefined);
+    }
+    const map = (ref?: string) => (ref && moved.has(ref) ? moved.get(ref) : ref);
+    const mapRecord = (r?: Record<string, string | undefined>) => r && Object.fromEntries(Object.entries(r).map(([k, v]) => [k, map(v)]));
+    for (const p of this.data.profiles) {
+      p.keyRef = map(p.keyRef);
+      p.sourceKeyRefs = mapRecord(p.sourceKeyRefs);
+      p.proxyKeyRefs = mapRecord(p.proxyKeyRefs);
+      for (const choices of Object.values(p.keyChoices ?? {})) {
+        for (let i = choices.length - 1; i >= 0; i--) {
+          const ref = map(choices[i].ref);
+          if (ref) choices[i].ref = ref; else choices.splice(i, 1);
+        }
+      }
+    }
+    for (const proxy of this.data.proxyPresets ?? []) proxy.keyRef = map(proxy.keyRef);
+    fs.writeFileSync(this.secretsFile, JSON.stringify(secrets, null, 2));
+    this.save();
+  }
+
   /** Settings as sent to the browser: profiles carry `hasKey` instead of key references. */
-  async publicView(st: STData): Promise<AppSettings> {
+  async publicView(): Promise<AppSettings> {
     const profiles = await Promise.all(
       this.data.profiles.map(async p => {
         const { keyRef, sourceKeyRefs: _refs, keyChoices: _choices, proxyKeyRefs: _proxyRefs, ...rest } = p;
-        return { ...rest, keyId: this.keyList(p).find(k => k.ref === p.keyRef)?.id, hasKey: !!(await this.resolveKey({ id: p.id, keyRef }, st)), hasProxyPassword: !!(await this.resolveKey({ id: p.id, keyRef: this.proxyKeyRef(p) }, st)) };
+        return { ...rest, keyId: this.keyList(p).find(k => k.ref === p.keyRef)?.id, hasKey: !!(await this.resolveKey({ id: p.id, keyRef })), hasProxyPassword: !!(await this.resolveKey({ id: p.id, keyRef: this.proxyKeyRef(p) })) };
       }),
     );
     const proxyPresets = await Promise.all((this.data.proxyPresets ?? []).map(async proxy => {
       const { keyRef, ...rest } = proxy;
-      return { ...rest, hasPassword: !!(await this.resolveKey({ id: proxy.id, keyRef }, st)) };
+      return { ...rest, hasPassword: !!(await this.resolveKey({ id: proxy.id, keyRef })) };
     }));
-    return { ...this.data, profiles, proxyPresets };
+    const { vectorKeyRefs: _vectorKeys, ...data } = this.data;
+    return { ...data, profiles, proxyPresets };
   }
 
   private readSecrets(): Record<string, string> {
@@ -375,20 +275,16 @@ export class SettingsStore {
     }
   }
 
-  private async scriptSecrets(key: string, st: STData): Promise<{ file: string; all: Record<string, Array<{ id: string; label: string; value: string; active: boolean }>> }> {
+  private async scriptSecrets(key: string): Promise<{ file: string; all: Record<string, Array<{ id: string; label: string; value: string; active: boolean }>> }> {
     if (!/^[\w-]+$/.test(key)) throw new Error('Invalid secret key');
     const file = path.join(path.dirname(this.secretsFile), 'script-secrets.json');
     const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-    if (!Object.hasOwn(all, key)) {
-      const importedFile = st.dir('secrets.json'); const imported = fs.existsSync(importedFile) ? JSON.parse(fs.readFileSync(importedFile, 'utf8'))[key] : undefined;
-      all[key] = Array.isArray(imported) ? imported.map(s => ({ id: String(s.id), label: String(s.label ?? ''), value: String(s.value ?? ''), active: !!s.active })) : typeof imported === 'string' ? [{ id: randomUUID(), label: 'SillyTavern', value: imported, active: true }] : [];
-      fs.writeFileSync(file, JSON.stringify(all, null, 2));
-    }
+    all[key] ??= [];
     return { file, all };
   }
 
-  async manageScriptSecret(key: string, action: 'id' | 'write' | 'delete' | 'rename' | 'read', value: string, id: string, label: string, allowEmpty: boolean, st: STData): Promise<string> {
-    const { file, all } = await this.scriptSecrets(key, st), list = all[key];
+  async manageScriptSecret(key: string, action: 'id' | 'write' | 'delete' | 'rename' | 'read', value: string, id: string, label: string, allowEmpty: boolean): Promise<string> {
+    const { file, all } = await this.scriptSecrets(key), list = all[key];
     let secret = list.find(s => s.id === (action === 'rename' ? id : value) || s.label === (action === 'rename' ? id : value));
     if (action !== 'id') secret ??= list.find(s => s.active);
     let result = '';
@@ -410,7 +306,7 @@ export class SettingsStore {
     const source = key.replace(/^api_key_/, '');
     for (const profile of this.data.profiles) {
       const choices = (profile.keyChoices ??= {})[source] ??= [];
-      for (let i = choices.length - 1; i >= 0; i--) if ((choices[i].ref.startsWith(`script:${key}:`) || choices[i].ref.startsWith(`st:${key}`)) && !list.some(s => s.id === choices[i].id)) choices.splice(i, 1);
+      for (let i = choices.length - 1; i >= 0; i--) if (choices[i].ref.startsWith(`script:${key}:`) && !list.some(s => s.id === choices[i].id)) choices.splice(i, 1);
       for (const s of list) { const existing = choices.find(c => c.id === s.id); const data = { id: s.id, name: s.label, ref: `script:${key}:${s.id}` }; if (existing) Object.assign(existing, data); else choices.push(data); }
       const ref = list.find(s => s.active); (profile.sourceKeyRefs ??= {})[source] = ref ? `script:${key}:${ref.id}` : undefined;
       if (sourceOf(profile).id === source) profile.keyRef = profile.sourceKeyRefs[source];
@@ -438,29 +334,37 @@ export class SettingsStore {
   private keyList(p: StoredProfile) {
     const choices = (p.keyChoices ??= {})[sourceOf(p).id] ??= [];
     if (p.keyRef && !choices.some(k => k.ref === p.keyRef)) {
-      choices.push({ id: randomUUID(), name: p.keyRef.startsWith('st:') ? 'SillyTavern' : 'API Key', ref: p.keyRef });
+      choices.push({ id: randomUUID(), name: 'API Key', ref: p.keyRef });
     }
     return choices;
   }
 
-  async listKeys(profileId: string, st: STData) {
+  /** Saved keys of a profile, with values masked like SillyTavern does (unless key exposure is allowed). */
+  async listKeys(profileId: string, expose = false) {
     const p = this.data.profiles.find(x => x.id === profileId);
     if (!p) throw new Error('unknown connection profile');
     const list = this.keyList(p);
     this.save();
-    const available = await Promise.all(list.map(async k => await this.resolveKey({ id: p.id, keyRef: k.ref }, st) ? k : null));
-    return available.filter((k): k is NonNullable<typeof k> => !!k).map(k => ({ id: k.id, name: k.name, active: k.ref === p.keyRef, imported: k.ref.startsWith('st:') }));
+    const available = await Promise.all(list.map(async k => ({ k, value: await this.resolveKey({ id: p.id, keyRef: k.ref }) })));
+    return available.filter(({ value }) => !!value).map(({ k, value }) => ({ id: k.id, name: k.name, value: expose ? value! : maskSecret(value!), active: k.ref === p.keyRef }));
   }
 
-  async manageKey(profileId: string, id: string, action: 'select' | 'delete' | 'rename', name?: string, st?: STData) {
+  /** A saved key's value (only for key exposure). */
+  async keyValue(profileId: string, id: string): Promise<string | null> {
+    const p = this.data.profiles.find(x => x.id === profileId);
+    const key = p && this.keyList(p).find(k => k.id === id);
+    return key ? this.resolveKey({ id: p.id, keyRef: key.ref }) : null;
+  }
+
+  async manageKey(profileId: string, id: string, action: 'select' | 'delete' | 'rename', name?: string) {
     const p = this.data.profiles.find(x => x.id === profileId);
     if (!p) throw new Error('unknown connection profile');
     const list = this.keyList(p);
     const key = list.find(k => k.id === id);
     if (!key) throw new Error('unknown API key');
-    if (key.ref.startsWith('script:') && st) {
+    if (key.ref.startsWith('script:')) {
       const [, bucket, secretId] = key.ref.split(':');
-      await this.manageScriptSecret(bucket, action === 'select' ? 'id' : action, action === 'rename' ? name?.trim() || key.name : secretId, secretId, '', false, st);
+      await this.manageScriptSecret(bucket, action === 'select' ? 'id' : action, action === 'rename' ? name?.trim() || key.name : secretId, secretId, '', false);
       return;
     }
     if (action === 'select') p.keyRef = key.ref;
@@ -558,23 +462,46 @@ export class SettingsStore {
     return result;
   }
 
-  async resolveKey(profile: { id: string; keyRef?: string }, st: STData): Promise<string | null> {
+  /** Vector Storage: save (or with an empty key, forget) the key of an embedding source. */
+  setVectorKey(source: string, key: string): void {
+    const refs = this.data.vectorKeyRefs ??= {};
+    const secrets = this.readSecrets();
+    const old = refs[source];
+    if (old?.startsWith('local:')) delete secrets[old.slice(6)];
+    if (key) {
+      const id = randomUUID();
+      secrets[id] = key;
+      refs[source] = `local:${id}`;
+    } else delete refs[source];
+    fs.writeFileSync(this.secretsFile, JSON.stringify(secrets, null, 2));
+    this.save();
+  }
+
+  /**
+   * Vector Storage: the key of an embedding source — its own, else the key a connection profile keeps
+   * for the matching completion source (the active profile first), as ST reads both from one secrets file.
+   */
+  async vectorKey(source: string, completionSource?: string): Promise<{ key: string | null; from: 'vectors' | 'connection' | null }> {
+    const own = this.data.vectorKeyRefs?.[source];
+    const value = own ? await this.resolveKey({ id: '', keyRef: own }) : null;
+    if (value) return { key: value, from: 'vectors' };
+    if (!completionSource) return { key: null, from: null };
+    const profiles = [...this.data.profiles].sort((a, b) => Number(b.id === this.data.activeProfile) - Number(a.id === this.data.activeProfile));
+    for (const p of profiles) {
+      const ref = p.sourceKeyRefs?.[completionSource] ?? (sourceOf(p).id === completionSource ? p.keyRef : undefined);
+      const key = ref ? await this.resolveKey({ id: p.id, keyRef: ref }) : null;
+      if (key) return { key, from: 'connection' };
+    }
+    return { key: null, from: null };
+  }
+
+  async resolveKey(profile: { id: string; keyRef?: string }): Promise<string | null> {
     if ('provider' in profile) {
       const proxyRef = this.proxyKeyRef(profile as StoredProfile);
-      if (proxyRef) return this.resolveKey({ id: profile.id, keyRef: proxyRef }, st);
+      if (proxyRef) return this.resolveKey({ id: profile.id, keyRef: proxyRef });
     }
-    if (profile.keyRef?.startsWith('script:')) { const [, key, id] = profile.keyRef.split(':'); const { all } = await this.scriptSecrets(key, st); return all[key]?.find(s => s.id === id)?.value ?? null; }
+    if (profile.keyRef?.startsWith('script:')) { const [, key, id] = profile.keyRef.split(':'); const { all } = await this.scriptSecrets(key); return all[key]?.find(s => s.id === id)?.value ?? null; }
     if (!profile.keyRef) return null;
-    if (profile.keyRef.startsWith('stproxy:')) {
-      if (!st.available) return null;
-      const raw = await st.rawSettings();
-      if (profile.keyRef === 'stproxy:__current') return raw?.oai_settings?.proxy_password || null;
-      return raw?.proxies?.find((p: any) => p.name === profile.keyRef!.slice(8))?.password ?? null;
-    }
-    if (profile.keyRef.startsWith('st:')) {
-      const [key, id] = profile.keyRef.slice(3).split(':');
-      return st.available ? st.secret(key, id) : null;
-    }
     if (profile.keyRef.startsWith('local:')) return this.readSecrets()[profile.keyRef.slice(6)] ?? null;
     return null;
   }

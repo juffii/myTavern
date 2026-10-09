@@ -10,7 +10,8 @@ import type { AgentStep, AgentToolCall } from '../st/types';
 import { toolGuide, toLLMTools, type AgentTool, type ToolHost } from './tools';
 import { countMessagesTokens, countTokens } from '../tokens';
 
-export type StreamFn = (req: LLMRequest, signal?: AbortSignal) => AsyncIterable<LLMStreamEvent>;
+/** `meta.source` tags the request in the usage ledger (chat, quiet, impersonate, script …). */
+export type StreamFn = (req: LLMRequest, signal?: AbortSignal, meta?: { source?: string }) => AsyncIterable<LLMStreamEvent>;
 
 export type AgentEvent =
   | { type: 'text'; delta: string }
@@ -18,7 +19,7 @@ export type AgentEvent =
   | { type: 'step'; index: number }
   | { type: 'tool_start'; call: AgentToolCall }
   | { type: 'tool_end'; call: AgentToolCall }
-  | { type: 'usage'; input?: number; output?: number; cached?: number };
+  | { type: 'usage'; input?: number; output?: number; cached?: number; cacheWrite?: number };
 
 export interface AgentRunOptions {
   tokenizerModel?: string;
@@ -43,7 +44,7 @@ export interface AgentRunResult {
   text: string;
   reasoning: string;
   steps: AgentStep[];
-  usage: { input?: number; output?: number; cached?: number };
+  usage: { input?: number; output?: number; cached?: number; cacheWrite?: number };
   finishReason?: string;
   /** toolMode actually used (may fall back from native to text) */
   toolMode: 'native' | 'text' | 'off';
@@ -128,6 +129,24 @@ function safeParseArgs(raw: string): unknown {
   }
 }
 
+/** One step's request: the text protocol writes tool traffic into the messages, native tools ride along. */
+export function stepRequest(base: Omit<LLMRequest, 'messages' | 'tools'>, messages: LLMMessage[], available: AgentTool[], toolMode: AgentRunOptions['toolMode'], isLast = false): LLMRequest {
+  const req: LLMRequest = { ...base, messages };
+  if (toolMode === 'text') {
+    req.messages = messages.map(m => {
+      if (m.role === 'tool') return { role: 'user' as const, content: `<tool_result id=${JSON.stringify(m.tool_call_id)}>\n${m.content}\n</tool_result>`, cache: m.cache };
+      if (m.tool_calls?.length) return { role: 'assistant' as const, content: [m.content, ...m.tool_calls.map(c => `<tool_call>{"name":${JSON.stringify(c.name)},"arguments":${c.arguments}}</tool_call>`)].filter(Boolean).join('\n'), cache: m.cache };
+      return m;
+    });
+    if (available.length) req.messages = [{ role: 'system', content: toolGuide(available) }, ...req.messages];
+  }
+  if (toolMode === 'native' && available.length) {
+    req.tools = toLLMTools(available);
+    req.tool_choice = isLast ? 'none' : req.tool_choice ?? 'auto';
+  }
+  return req;
+}
+
 export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
   const maxSteps = opts.maxSteps ?? 6;
   let toolMode = opts.toolMode;
@@ -148,19 +167,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
     const toolsByName = new Map(available.map(t => [t.name, t]));
     emit({ type: 'step', index: stepIndex });
     const isLast = stepIndex === maxSteps - 1;
-    const req: LLMRequest = { ...(prepared?.request ?? opts.request), messages };
-    if (toolMode === 'text') {
-      req.messages = messages.map(m => {
-        if (m.role === 'tool') return { role: 'user' as const, content: `<tool_result id=${JSON.stringify(m.tool_call_id)}>\n${m.content}\n</tool_result>`, cache: m.cache };
-        if (m.tool_calls?.length) return { role: 'assistant' as const, content: [m.content, ...m.tool_calls.map(c => `<tool_call>{"name":${JSON.stringify(c.name)},"arguments":${c.arguments}}</tool_call>`)].filter(Boolean).join('\n'), cache: m.cache };
-        return m;
-      });
-      if (available.length) req.messages = [{ role: 'system', content: toolGuide(available) }, ...req.messages];
-    }
-    if (toolMode === 'native' && available.length) {
-      req.tools = toLLMTools(available);
-      req.tool_choice = isLast ? 'none' : req.tool_choice ?? 'auto';
-    }
+    const req = stepRequest(prepared?.request ?? opts.request, messages, available, toolMode, isLast);
     const tokenizerModel = req.model === opts.request.model ? opts.tokenizerModel ?? req.model : req.model;
     if (opts.contextLimit && countMessagesTokens(req.messages, tokenizerModel) + (req.tools?.length ? countTokens(JSON.stringify(req.tools), tokenizerModel) : 0) + (req.max_tokens ?? 0) > opts.contextLimit) {
       throw new Error('Encoded prompt and tools exceed the context budget');
@@ -203,7 +210,8 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
           usage.input = (usage.input ?? 0) + (ev.input ?? 0);
           usage.output = (usage.output ?? 0) + (ev.output ?? 0);
           usage.cached = (usage.cached ?? 0) + (ev.cached ?? 0);
-          emit({ type: 'usage', input: ev.input, output: ev.output, cached: ev.cached });
+          if (ev.cacheWrite) usage.cacheWrite = (usage.cacheWrite ?? 0) + ev.cacheWrite;
+          emit({ type: 'usage', input: ev.input, output: ev.output, cached: ev.cached, cacheWrite: ev.cacheWrite });
         } else if (ev.type === 'done') {
           finishReason = ev.finishReason;
         } else if (ev.type === 'error') {

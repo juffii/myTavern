@@ -1,10 +1,42 @@
 /** Modal dialogs opened from the options menu: chat file manager and the chat's author's note. */
 import { useEffect, useState } from 'react';
+import { parseChatJsonl, serializeChatJsonl, newChatFileName } from '@core/st/chat';
 import { st, chatMetadata } from '../st/state';
+import { download } from '../st/util';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from '../st/popup';
 import { api } from '../api';
-import { useApp, openChat, openGroupChat, newChat, deleteChat, renameChat, notify } from '../store';
+import { useApp, openChat, openGroupChat, openTemporaryChat, isTemporaryChat, newChat, deleteChat, renameChat, notify } from '../store';
 import { Modal, Range, Select } from './kit';
+import { AuthorNoteDefaults } from './author-note-defaults';
+
+function TemporaryChatManager({ onClose }: { onClose: () => void }) {
+  const session = useApp(s => s.session)!;
+  const exportChat = (format: 'jsonl' | 'txt') => {
+    const text = format === 'jsonl' ? serializeChatJsonl(session.header, session.messages) : session.messages.map(m => `${m.name}: ${m.mes}`).join('\n\n');
+    download(text, `${newChatFileName('Assistant')}.${format}`, format === 'jsonl' ? 'application/jsonl' : 'text/plain;charset=utf-8');
+  };
+  const importChat = async (file: File) => {
+    try {
+      const chat = parseChatJsonl(await file.text());
+      if (!chat.header.chat_metadata || typeof chat.header.chat_metadata !== 'object' || Array.isArray(chat.header.chat_metadata)
+        || chat.messages.some(m => !m || typeof m.mes !== 'string' || typeof m.name !== 'string')) throw new Error('无效的聊天 JSONL 文件');
+      await openTemporaryChat(chat);
+      onClose();
+    } catch (err) { notify('error', (err as Error).message, '导入失败'); }
+  };
+  return (
+    <Modal title="临时聊天" onClose={onClose}>
+      <p>临时聊天不会自动保存，离开或刷新页面后会清空。可以导出当前记录，之后导入 JSONL 文件继续临时对话。</p>
+      <div className="flex-container">
+        <button className="menu_button menu_button_icon" onClick={() => exportChat('jsonl')}><i className="fa-solid fa-file-export"></i><span>导出 JSONL</span></button>
+        <button className="menu_button menu_button_icon" onClick={() => exportChat('txt')}><i className="fa-solid fa-file-lines"></i><span>导出 TXT</span></button>
+        <label className="menu_button menu_button_icon"><i className="fa-solid fa-file-import"></i><span>导入 JSONL</span>
+          <input type="file" accept=".jsonl" hidden onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file) void importChat(file); }} />
+        </label>
+      </div>
+    </Modal>
+  );
+}
 
 function ChatManager({ onClose }: { onClose: () => void }) {
   const chats = useApp(s => s.chats);
@@ -95,7 +127,8 @@ function AuthorNote({ onClose }: { onClose: () => void }) {
   if (!session) {
     return (
       <Modal title="作者注释" onClose={onClose}>
-        <div className="mt-empty">先打开一个聊天。</div>
+        <div className="mt-empty">打开聊天后可以编辑本聊天的作者注释。也可以先设置新聊天的默认值。</div>
+        <AuthorNoteDefaults open />
       </Modal>
     );
   }
@@ -105,9 +138,11 @@ function AuthorNote({ onClose }: { onClose: () => void }) {
     onClose();
   };
   return (
-    <Modal title="作者注释（本聊天）" onClose={onClose} footer={<div className="menu_button" onClick={save}>保存</div>}>
+    <Modal title="作者注释" onClose={onClose} footer={<div className="menu_button" onClick={save}>保存本聊天注释</div>}>
       <div className="flex-container flexFlowColumn">
-        <textarea className="text_pole" rows={8} value={prompt} onChange={e => setPrompt(e.target.value)} />
+        <h4 className="margin0">本聊天的作者注释</h4>
+        <small className="mt-hint">按指定位置和频率向提示词插入文字，可用于叙事风格、剧情提醒等要求。</small>
+        <textarea className="text_pole" aria-label="本聊天的作者注释" rows={8} value={prompt} onChange={e => setPrompt(e.target.value)} />
         <Range label="插入频率（0 = 禁用）" value={interval} min={0} max={100} onChange={setInterval_} />
         <Range label="深度" value={depth} min={0} max={100} onChange={setDepth} />
         <div className="range-block">
@@ -134,6 +169,8 @@ function AuthorNote({ onClose }: { onClose: () => void }) {
             onChange={setRole}
           />
         </div>
+        <hr />
+        <AuthorNoteDefaults />
       </div>
     </Modal>
   );
@@ -147,7 +184,7 @@ export function Dialogs() {
     return () => window.removeEventListener('mt-open', onOpen);
   }, []);
   const close = () => setOpen(null);
-  if (open === 'chats') return <ChatManager onClose={close} />;
+  if (open === 'chats') return isTemporaryChat() ? <TemporaryChatManager onClose={close} /> : <ChatManager onClose={close} />;
   if (open === 'authorNote') return <AuthorNote onClose={close} />;
   return null;
 }

@@ -1,0 +1,24 @@
+.mt-expression-settings { display: flex; flex-direction: column; gap: 10px; }
+.mt-expression-settings .menu_button { width: auto; white-space: nowrap; flex-shrink: 0; }
+.mt-expression-settings > form { flex-wrap: nowrap; align-items: center; }
+.mt-expression-settings > form .text_pole { flex: 1; width: 0; min-width: 0; }
+.mt-expression-settings label > select, .mt-expression-settings input[type="range"] { display: block; width: 100%; }
+.mt-expression-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(125px, 1fr)); gap: 8px; }
+.mt-expression-card { border: 1px solid var(--SmartThemeBorderColor); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.mt-expression-selected { border-color: var(--SmartThemeQuoteColor); background: color-mix(in srgb, var(--SmartThemeQuoteColor) 10%, transparent); }
+.mt-expression-card strong { font-size: 12px; overflow-wrap: anywhere; text-align: center; }
+.mt-expression-preview { border: 0; background: transparent; cursor: pointer; height: 105px; width: 100%; padding: 0; }
+.mt-expression-preview img { width: 100%; height: 100%; object-fit: contain; }
+.mt-expression-preview span { font-size: 48px; }
+.mt-expression-upload { font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+.mt-expression-upload input[type="file"] { display: block; width: 100%; min-width: 0; font-size: 11px; }
+.mt-expression-file { display: flex; min-width: 0; gap: 3px; }
+.mt-expression-file button:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: 11px; }
+#expression-holder.mt-expression-stage { position: fixed; bottom: 0; top: auto; height: min(72vh, 760px); max-width: 32vw; pointer-events: none; z-index: 2; display: flex; align-items: flex-end; justify-content: center; overflow: hidden; }
+#expression-holder.mt-expression-left { left: 8px; right: auto; }
+#expression-holder.mt-expression-right { right: 8px; left: auto; }
+#expression-holder.mt-expression-stage img { max-height: 100%; max-width: 100%; width: 100%; height: 100%; object-fit: contain; object-position: bottom; }
+.mt-expression-emoji { font-size: clamp(60px, 12vw, 150px); padding-bottom: 24px; }
+@media (max-width: 1000px) {
+  #expression-holder.mt-expression-stage { height: 24vh; max-width: 24vw; bottom: 100px; opacity: .9; z-index: 1001; }
+}

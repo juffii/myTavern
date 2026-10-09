@@ -10,7 +10,7 @@ import { api } from '../api';
 import { t } from '../i18n';
 import { messageFormatting } from '../st/format';
 import { callGenericPopup, Popup, POPUP_TYPE } from '../st/popup';
-import { useApp, openChat, notify } from '../store';
+import { useApp, openChat, openTemporaryChat, isTemporaryChat, notify } from '../store';
 import { openDrawerById } from './shell';
 import { useLocalStorage } from './kit';
 
@@ -113,16 +113,9 @@ function WelcomePanel() {
   const [recentHidden, setRecentHidden] = useLocalStorage('mytavern:welcomeRecentHidden', false);
   const [expanded, setExpanded] = useState(false);
   const [chats, setChats] = useState<RecentChat[]>([]);
-  const [version, setVersion] = useState('');
   const [tick, setTick] = useState(0);
   const reload = () => setTick(x => x + 1);
 
-  useEffect(() => {
-    void api
-      .version()
-      .then(v => setVersion(v.pkgVersion))
-      .catch(() => setVersion(''));
-  }, []);
   useEffect(() => {
     let alive = true;
     void api
@@ -186,7 +179,7 @@ function WelcomePanel() {
     <div className={`welcomePanel ${recentHidden ? 'recentHidden' : ''}`}>
       <div className="welcomeHeaderTitle">
         <img src="/img/logo.png" alt={t('SillyTavern Logo')} className="welcomeHeaderLogo" />
-        <span className="welcomeHeaderVersionDisplay">{version ? `SillyTavern ${version} · myTavern` : 'myTavern'}</span>
+        <span className="welcomeHeaderVersionDisplay">MyTavern 0.0.1</span>
         <div className="mes_button showRecentChats" title={t('Show recent chats')} onClick={() => setRecentHidden(false)}>
           <i className="fa-solid fa-circle-chevron-down fa-fw fa-lg"></i>
         </div>
@@ -298,6 +291,10 @@ function AssistantMessages() {
           <div className="ch_name"></div>
           <div className="mes_text">
             <div className="flex-container justifyCenter">
+              <button id="mt-start-temp-chat" className="menu_button menu_button_icon inline-flex" onClick={() => void openTemporaryChat().catch(err => notify('error', err.message))}>
+                <i className="fa-solid fa-comment-dots"></i>
+                <span>临时聊天</span>
+              </button>
               <button className="menu_button menu_button_icon drawer-opener inline-flex" onClick={open('rm_api_block')}>
                 <i className="fa-solid fa-plug"></i>
                 <span>{t('API Connections')}</span>
@@ -315,6 +312,19 @@ function AssistantMessages() {
         </div>
       </div>
     </>
+  );
+}
+
+export function TemporaryChatStatus() {
+  const session = useApp(s => s.session);
+  if (!isTemporaryChat(session)) return null;
+  return createPortal(
+    <div className="mt-temp-chat-status" role="status">
+      <i className="fa-solid fa-comment-dots" aria-hidden="true"></i>
+      <span><strong>临时聊天</strong> · 与 Assistant 对话，不自动保存；离开或刷新后清空。</span>
+      <button className="menu_button" onClick={() => window.dispatchEvent(new CustomEvent('mt-open', { detail: 'chats' }))}>导出 / 导入</button>
+    </div>,
+    document.getElementById('mt-chat-status')!,
   );
 }
 

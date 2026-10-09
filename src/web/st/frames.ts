@@ -6,13 +6,16 @@
  */
 import { eventSource, event_types } from './bus';
 import { chat, st } from './state';
+import { depthUnits } from '@core/st/history';
 import { isFrontend } from './format';
 import { thSettings, setFrameContent, useBlobUrl } from './th/scripts';
 import { disposeIframe } from './th/iframe-lifecycle';
 import { getThumbnailUrl } from './chat-dom';
+// the Tailwind browser build Tavern Helper bundles (lib/tailwindcss.min.js), from npm
+import tailwindUrl from '@tailwindcss/browser?url';
 
 const THIRD_PARTY_MESSAGE = `<link rel="stylesheet" href="https://testingcf.jsdelivr.net/npm/@fortawesome/fontawesome-free/css/all.min.css" />
-<script src="/scripts/extensions/third-party/JS-Slash-Runner/lib/tailwindcss.min.js"></script>
+<script src="${tailwindUrl}"></script>
 <script src="https://testingcf.jsdelivr.net/npm/jquery/dist/jquery.min.js"></script>
 <script src="https://testingcf.jsdelivr.net/npm/jquery-ui/dist/jquery-ui.min.js"></script>
 <link rel="stylesheet" href="https://testingcf.jsdelivr.net/npm/jquery-ui/themes/base/theme.min.css" />
@@ -91,7 +94,8 @@ function toRender(): number[] {
   const ignoreHidden = !!thSettings().render?.depth_ignore_hidden;
   const ids: number[] = [];
   for (let i = first; i < msgs.length; i++) if (!ignoreHidden || !msgs[i]?.is_system) ids.push(i);
-  return depth > 0 ? ids.slice(-depth) : ids;
+  // depth in units: one model response with its steps counts once
+  return depth > 0 ? depthUnits(ids, i => msgs[i]).slice(-depth).flat() : ids;
 }
 
 const frames = new Map<HTMLIFrameElement, { content: string; blob: boolean }>();

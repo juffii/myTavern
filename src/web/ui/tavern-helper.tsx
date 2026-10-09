@@ -1535,7 +1535,8 @@ function OptimizeTab() {
 
 // ---- developer ------------------------------------------------------------------------------------------------
 
-const TH_DIST = '/scripts/extensions/third-party/JS-Slash-Runner/dist';
+/** Tavern Helper's type definitions for script authors, from its repository. */
+const TH_DIST = 'https://raw.githubusercontent.com/N0VI028/JS-Slash-Runner/main/dist';
 const DOC_URL = 'https://n0vi028.github.io/JS-Slash-Runner-Doc/guide/基本用法/如何正确使用酒馆助手.html';
 
 function ListenerBox() {
@@ -1604,10 +1605,10 @@ function ReferenceBox() {
         </div>
         {menu ? (
           <div className="list-group th-reference-menu">
-            <a className="list-group-item" href={`${TH_DIST}/@types.zip`} download="@types.zip">
+            <a className="list-group-item" href={`${TH_DIST}/@types.zip`} download="@types.zip" target="_blank" rel="noopener noreferrer">
               电脑编写模板用 <i className="fa-solid fa-download"></i>
             </a>
-            <a className="list-group-item" href={`${TH_DIST}/@types.txt`} download="@types.txt">
+            <a className="list-group-item" href={`${TH_DIST}/@types.txt`} download="@types.txt" target="_blank" rel="noopener noreferrer">
               手机或 AI 官网用 <i className="fa-solid fa-download"></i>
             </a>
           </div>

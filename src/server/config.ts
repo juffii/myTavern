@@ -5,6 +5,8 @@ export interface ServerConfig {
   allowKeysExposure?: boolean;
   port: number;
   host: string;
+  /** password for the whole UI and API (HTTP basic auth); required when host is not loopback */
+  auth?: { username: string; password: string };
   /** SillyTavern user data directory, e.g. D:/SillyTavern/data/default-user */
   stDataDir: string;
   /** SillyTavern installation root (contains public/); its stylesheets, fonts and libraries are served to the UI */
@@ -13,6 +15,11 @@ export interface ServerConfig {
   dataDir: string;
   /** write chats back into the ST directory (otherwise into dataDir/chats) */
   writeToST: boolean;
+  /**
+   * terminal log of generations: summary = one line each, with the full prompt and response in
+   * dataDir/logs/generations; full = the prompt and response in the terminal too; off = nothing
+   */
+  logGenerations: 'summary' | 'full' | 'off';
 }
 
 const ROOT = process.cwd();
@@ -64,10 +71,13 @@ export function loadConfig(): ServerConfig {
     allowKeysExposure: file.allowKeysExposure ?? false,
     port: Number(process.env.MYTAVERN_PORT ?? file.port ?? 8100),
     host: file.host ?? '127.0.0.1',
+    // MYTAVERN_AUTH=off: the browser tests start their own local server
+    ...(file.auth?.password && process.env.MYTAVERN_AUTH !== 'off' ? { auth: { username: String(file.auth.username ?? ''), password: String(file.auth.password) } } : {}),
     stDataDir,
     stRootDir,
     dataDir: path.resolve(ROOT, process.env.MYTAVERN_DATA_DIR || file.dataDir || 'data'),
     writeToST: file.writeToST ?? true,
+    logGenerations: (['summary', 'full', 'off'] as const).find(v => v === (process.env.MYTAVERN_LOG ?? file.logGenerations)) ?? 'summary',
   };
   if (!fs.existsSync(CONFIG_PATH) && !process.env.ST_DATA_DIR) {
     fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...cfg, dataDir: 'data' }, null, 2));

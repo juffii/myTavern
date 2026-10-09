@@ -17,7 +17,7 @@ import { getVariables, replaceVariables, type VariableOption } from '../st/th/va
 import { refreshOneMessage } from '../st/th/chat';
 import { iframeLogs, type LogLevel } from '../st/th/logs';
 import { notify, previewWithoutChat, useApp } from '../store';
-import { useLocalStorage, useVersion } from './kit';
+import { currentWindowLayer, nextWindowLayer, useLocalStorage, useVersion } from './kit';
 import './th-tools.css';
 
 // ---- shared helpers ---------------------------------------------------------------------------------------
@@ -170,7 +170,6 @@ const HANDLES: Array<{ name: Handle; cursor: string; style: React.CSSProperties 
 const MIN_W = 300;
 const MIN_H = 200;
 const SNAP_DISTANCE = 100;
-let topZ = 10000;
 
 function readJson<T>(key: string): T | null {
   try {
@@ -196,7 +195,7 @@ function clampRect(r: Rect, headerHeight: number, collapsed: boolean): Rect {
   return { width, height, left: Math.min(Math.max(0, r.left), Math.max(0, vw - width)), top: Math.min(Math.max(0, r.top), Math.max(0, vh - shown)) };
 }
 
-export function FloatingDialog({ storageId, title, onClose, onGuide, children }: { storageId: string; title: string; onClose: () => void; onGuide?: () => void; children: ReactNode }) {
+export function FloatingDialog({ storageId, title, onClose, onGuide, children, className = '', defaultWidth, activation }: { storageId: string; title: string; onClose: () => void; onGuide?: () => void; children: ReactNode; className?: string; defaultWidth?: number; activation?: number }) {
   const mobile = useMemo(isMobile, []);
   const posKey = `TH-Dialog-${storageId}:pos`;
   const sizeKey = `TH-Dialog-${storageId}:size`;
@@ -205,7 +204,7 @@ export function FloatingDialog({ storageId, title, onClose, onGuide, children }:
     const pos = readJson<{ left?: number; top?: number }>(posKey) ?? {};
     return clampRect(
       {
-        width: size.width ?? window.innerWidth * 0.6,
+        width: size.width ?? defaultWidth ?? window.innerWidth * 0.6,
         height: size.height ?? window.innerHeight * 0.7,
         left: pos.left ?? window.innerWidth * 0.1,
         top: pos.top ?? Math.max(50, window.innerHeight * 0.15),
@@ -216,13 +215,19 @@ export function FloatingDialog({ storageId, title, onClose, onGuide, children }:
   });
   const [collapsed, setCollapsed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [z, setZ] = useState(() => ++topZ);
+  const [z, setZ] = useState(nextWindowLayer);
   const headerRef = useRef<HTMLDivElement>(null);
   const rectRef = useRef(rect);
   rectRef.current = rect;
   const preSnap = useRef<Rect | null>(null);
   const headerHeight = () => headerRef.current?.offsetHeight ?? 32;
   const textColor = useMemo(quoteTextColor, []);
+
+  useEffect(() => {
+    if (activation === undefined) return;
+    setZ(nextWindowLayer());
+    setCollapsed(false);
+  }, [activation]);
 
   const save = (r: Rect) => {
     if (mobile) return;
@@ -317,17 +322,21 @@ export function FloatingDialog({ storageId, title, onClose, onGuide, children }:
         position: 'fixed',
         left: 0,
         top: 0,
-        transform: `translate3d(${rect.left}px, ${rect.top}px, 0)`,
+        transform: `translate3d(clamp(0px, ${rect.left}px, calc(100vw - min(${rect.width}px, 95vw) - 4px)), ${rect.top}px, 0)`,
         width: rect.width,
+        maxWidth: '95vw',
         height: collapsed ? headerHeight() : rect.height,
         zIndex: z,
         userSelect: busy ? 'none' : 'auto',
       };
 
   return createPortal(
-    <div className="th-dialog" style={style} onPointerDownCapture={() => z !== topZ && setZ(++topZ)}>
-      <div className={`th-dialog-frame${mobile ? ' mobile' : ''}`} role="dialog">
-        <div className="th-dialog-header" ref={headerRef} style={{ color: textColor }}>
+    <div className={`th-dialog ${className}`} style={style} onPointerDownCapture={e => {
+      // React portal events bubble through the parent tool; modal clicks must keep the modal above it.
+      if (e.currentTarget.contains(e.target as Node) && z !== currentWindowLayer()) setZ(nextWindowLayer());
+    }}>
+      <div className={`th-dialog-frame${mobile ? ' mobile' : ''}`} role="dialog" aria-label={title}>
+        <div className="th-dialog-header" ref={headerRef} style={{ color: `var(--th-dialog-header-color, ${textColor})` }}>
           <div className="th-dialog-title" style={{ touchAction: 'none' }} onPointerDown={startDrag}>
             {title}
           </div>

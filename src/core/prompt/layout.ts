@@ -1,11 +1,11 @@
-/** Compile the preset around complete history. Only world-book @depth is migrated. */
+/** Compile the preset around history, with shared in-chat lifecycle snapshots. */
 import type { LLMMessage, LLMRole } from '../llm/types';
 import { countMessagesTokens } from '../tokens';
 import type { PlanInjection, PlanMessage, PromptPlan, RenderedBlock, SectionKind } from './plan';
-import type { InjectedLore, Role } from '../st/types';
+import type { HistoryEntry, InjectedLore, Role } from '../st/types';
 import { WIPosition } from '../st/types';
 import type { ScannedEntry } from '../worldinfo/scan';
-import { ANCHORS } from './anchors';
+import { lifecycleOf } from './lifecycle';
 
 /** Old values remain readable; both now use the same ST-compatible non-WI layout. */
 export type LayoutMode = 'tail' | 'classic' | 'conversation';
@@ -17,11 +17,10 @@ export interface LoreDecision {
 export interface LayoutResult {
   messages: LLMMessage[]; blocks: RenderedBlock[]; includedHistory: number; totalHistory: number;
   tokens: number; newLore: InjectedLore[]; historyLoreIds: string[]; lore: LoreDecision[];
-  /** turn-evaluated anchors rendered by this request, to save on the latest input */
-  newAnchored: Array<{ anchor: string; sig: string; sourcePrefix: string }>;
+  /** In-chat snapshots to save on the latest input before sending. */
+  newHistoryEntries: HistoryEntry[];
 }
 interface Msg extends LLMMessage { identifier: string; label: string; kind: SectionKind; injected?: boolean; lore?: InjectedLore[] }
-const roleFromNumber = (n: number | null): Role => n === 1 ? 'user' : n === 2 ? 'assistant' : 'system';
 export const loreId = (e: { world: string; uid: number }) => `${e.world}#${e.uid}`;
 export const loreTitle = (e: ScannedEntry) => e.comment || e.key?.[0] || `#${e.uid}`;
 export const isBlue = (e: ScannedEntry) => !!e.constant;
@@ -74,7 +73,7 @@ export function injectIntoHistory<T>(
 
 function loreMessages(items: InjectedLore[]): Msg[] {
   return items.map(l => ({ role: l.role ?? 'system', content: l.content, frozen: true,
-    identifier: `lore-${l.id}`, sourceId: `lore-${l.id}`, label: l.title, kind: 'lore', injected: true, lore: [l] }));
+    identifier: `lore-${l.id}`, sourceId: l.sourceId ?? `lore-${l.id}`, label: l.title, kind: 'lore', injected: true, lore: [l] }));
 }
 function historyMessages(h: PlanMessage, names: number): Msg[] {
   const out: Msg[] = [...loreMessages(h.injectedLore ?? [])];
@@ -84,6 +83,7 @@ function historyMessages(h: PlanMessage, names: number): Msg[] {
   if (h.content || h.isUser) out.push({ role: h.role, content: names === 2 && h.role !== 'system' ? `${h.name}: ${h.content}` : h.content,
     ...(names === 1 && h.name ? { name: h.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) } : {}),
     reasoning: h.reasoning, identifier: `chatHistory-${h.index}`, sourceId: h.sourceId,
+    ...(h.images?.length ? { images: h.images } : {}),
     label: h.isUser ? 'User message' : 'Character message', kind: 'history' });
   out.push(...loreMessages(h.attachedLore ?? []));
   return out;
@@ -91,32 +91,37 @@ function historyMessages(h: PlanMessage, names: number): Msg[] {
 
 export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): LayoutResult {
   const cost = (messages: LLMMessage[]) => countMessagesTokens(messages, plan.tokenizerModel) - 3;
-  const history = plan.history.map(h => ({ ...h, attachedLore: [...(h.attachedLore ?? [])] }));
+  const latestInput = plan.history.findLast(h => h.isUser);
+  const retained = (l: InjectedLore, owner: number) => l.via === 'tool' || l.lifecycle !== 'turn' || owner === latestInput?.index;
+  const history = plan.history.map(h => ({ ...h,
+    attachedLore: (h.attachedLore ?? []).filter(l => retained(l, h.index)),
+    injectedLore: (h.injectedLore ?? []).filter(l => retained(l, h.index)),
+  }));
   const hasHistory = plan.sections.some(s => s.marker && s.kind === 'history');
-  const previous = new Map(history.flatMap(h => [...(h.injectedLore ?? []), ...(h.attachedLore ?? [])]).map(l => [l.id, l]));
+  const previous = new Map(history.flatMap(h => [...(h.injectedLore ?? []), ...(h.attachedLore ?? [])]
+    .filter(l => h.index === latestInput?.index || l.via === 'tool' || !l.lifecycle)).map(l => [l.id, l]));
   const newLore: InjectedLore[] = [];
   const pending: InjectedLore[] = [];
   const latest = history.findLast(h => h.isUser);
   for (const e of plan.lore.conditional) {
     const id = loreId(e);
     if (previous.has(id)) continue;
-    const l: InjectedLore = { id, title: loreTitle(e), content: e.promptContent ?? e.content, role: 'system', via: 'scan' };
+    const l: InjectedLore = { id, title: loreTitle(e), content: e.promptContent ?? e.content, role: 'system', via: 'scan',
+      lifecycle: lifecycleOf(e), sourceId: `lore-${id}:${latest?.sourceId ?? latest?.index ?? 'pending'}` };
     previous.set(id, l);
     if (latest) { latest.attachedLore!.push(l); newLore.push(l); }
     else pending.push(l);
   }
   const msg = (role: LLMRole, content: string, identifier: string, kind: SectionKind, label = identifier): Msg => ({ role, content, identifier, kind, label, injected: true });
-  const wi = (entries: ScannedEntry[]) => entries.map(e => msg(roleFromNumber(e.role), e.promptContent ?? e.content, `blue-${loreId(e)}`, 'lore', loreTitle(e)));
-  const before = wi(plan.lore.historyBefore);
-  const after = [...wi(plan.lore.historyAfter), ...loreMessages(pending).map(m => ({ ...m, frozen: false }))];
+  const after = loreMessages(pending).map(m => ({ ...m, frozen: false }));
   const controls: Msg[] = [];
   if (plan.impersonatePrompt) controls.push(msg('system', plan.impersonatePrompt, 'impersonate', 'control'));
   if (plan.quietPrompt) controls.push(msg('system', plan.quietPrompt, 'quiet', 'control'));
   if (plan.groupNudge) controls.push(msg('system', plan.groupNudge, 'groupNudge', 'control'));
   if (plan.type !== 'continue' && plan.assistantPrefill) controls.push(msg('assistant', plan.assistantPrefill, 'prefill', 'control'));
-  let base = history.map(h => historyMessages(h, plan.namesBehavior));
-  if (plan.type === 'continue' && base.length) {
-    const last = base[base.length - 1];
+  const perMessage = history.map(h => historyMessages(h, plan.namesBehavior));
+  if (plan.type === 'continue' && perMessage.length) {
+    const last = perMessage[perMessage.length - 1];
     const at = last.findLastIndex(m => m.role === 'assistant' && !m.tool_calls);
     if (at >= 0) {
       const [target] = last.splice(at, 1);
@@ -124,8 +129,34 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
       else controls.push(target, msg('system', plan.continueNudge ?? '', 'continue', 'control'));
     }
   }
-  base = injectIntoHistory<Msg[]>(base.reverse(), plan.injections,
-    i => [msg(i.role, i.content, i.key, i.kind, i.label)]);
+  // Saved boundaries refer to actual chat messages, never rounds or other injected entries.
+  // Tool call/result bundles remain indivisible.
+  const required = new Set<Msg>();
+  const orderedEntries = [...plan.historyEntries].sort((a, b) => a.owner - b.owner || a.entry.order - b.entry.order
+    || ['assistant', 'user', 'system'].indexOf(a.entry.messages[0]?.role ?? 'system') - ['assistant', 'user', 'system'].indexOf(b.entry.messages[0]?.role ?? 'system'));
+  const boundaries = new Map<number, Msg[]>();
+  for (const { entry, fresh, owner } of orderedEntries) {
+    let at = history.findIndex(h => entry.target.id ? h.sourceId === entry.target.id : h.index === entry.target.index);
+    if (at < 0) at = history.findIndex(h => h.index >= entry.target.index);
+    if (at < 0) at = history.length - 1;
+    if (at < 0) continue;
+    const boundary = at * 2 + (entry.target.side === 'after' ? 1 : 0);
+    const rendered = entry.messages.map((m, i): Msg => ({ ...structuredClone(m), frozen: !fresh,
+      identifier: m.sourceId ?? `history-entry:${owner}:${entry.key}:${i}`, label: entry.label, kind: entry.kind, injected: true }));
+    if (owner === latest?.index) for (const m of rendered) required.add(m);
+    boundaries.set(boundary, [...(boundaries.get(boundary) ?? []), ...rendered]);
+  }
+  // One bundle per depth unit: a whole model response (its steps and tool records) is one unit.
+  let base: Msg[][] = [];
+  perMessage.forEach((unit, i) => {
+    const out = [...(boundaries.get(i * 2) ?? []), ...unit, ...(boundaries.get(i * 2 + 1) ?? [])];
+    if (i && history[i].unit === history[i - 1].unit) base[base.length - 1].push(...out);
+    else base.push(out);
+  });
+  // Depth is counted from the end of the completed history; the response being generated follows.
+  const inFlight = history.length && history[history.length - 1].depth < 0 ? 1 : 0;
+  base = [...injectIntoHistory<Msg[]>(base.slice(0, base.length - inFlight).reverse(), plan.injections,
+    i => [msg(i.role, i.content, i.key, i.kind, i.label)]), ...base.slice(base.length - inFlight)];
   if (opts.sendIfEmpty && base.at(-1)?.at(-1)?.role === 'assistant') base.push([msg('user', opts.sendIfEmpty, 'emptyUser', 'control')]);
   const sections = plan.sections.map(s => {
     const out: Msg[] = [];
@@ -134,28 +165,10 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     if (s.identifier === 'main') out.push(...plan.aroundMain.filter(a => a.position === 'after').map(a => msg(a.role, a.content, a.key ?? 'note', 'note', a.label)));
     return out;
   });
-  // Sections anchored to the latest input follow it rather than the end of each API request, so
-  // later tool steps come after them. Only that input's saved renderings are active; a branch can
-  // make an older input's active again.
-  const pinned = hasHistory && !!latest;
-  const prefixOf = (id: string) => `anchor:${id}:${latest?.sourceId ?? latest?.index}:`;
-  const attached = new Set(plan.sections.flatMap((s, i) => pinned && ANCHORS[s.anchor]?.slot === 'latestInput' ? [i] : []));
-  if (pinned) {
-    const unit = base.find(unit => unit.some(m => m.identifier === `chatHistory-${latest.index}`))!;
-    for (const a of Object.values(ANCHORS)) {
-      if (a.slot !== 'latestInput') continue;
-      const prefix = prefixOf(a.id);
-      const saved = plan.anchored[a.id]?.saved;
-      unit.push(...(saved
-        ? saved.map((m, i): Msg => ({ ...structuredClone(m), frozen: true,
-            identifier: `${prefix}${i}`, label: 'Input attachment (saved)', kind: 'instruction', injected: true }))
-        : plan.sections.flatMap((s, i) => attached.has(i) && s.anchor === a.id ? sections[i] : []).map((m, i) => ({ ...m, sourceId: `${prefix}${i}` }))));
-    }
-  }
   const guide = opts.toolGuide ? [msg('system', opts.toolGuide, 'toolGuide', 'tools')] : [];
   const separator = plan.newChatPrompt ? [msg('system', plan.newChatPrompt, 'newChat', 'control')] : [];
   const limit = Math.max(0, plan.budget.maxContext - plan.budget.maxTokens);
-  let used = 3 + cost(sections.filter((_, i) => !attached.has(i)).flat()) + cost(controls) + cost(guide) + (hasHistory ? cost([...before, ...after, ...separator]) : 0);
+  let used = 3 + cost(sections.flat()) + cost(controls) + cost(guide) + (hasHistory ? cost([...after, ...separator]) : 0);
   if (used > limit) throw new Error('Preset and required context exceed the context budget');
   const selected = new Set<number>();
   const take = (i: number) => {
@@ -169,7 +182,7 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     const latestHistory = base.findLastIndex(unit => unit.some(m => m.kind === 'history' || m.kind === 'tools'));
     const latestUser = base.findLastIndex(unit => unit.some(m => m.kind === 'history' && m.role === 'user'));
     for (const i of new Set([latestHistory, latestUser])) if (i >= 0 && !take(i)) throw new Error('The latest message/tool group exceeds the context budget');
-    for (let i = 0; i < base.length; i++) if (base[i].every(m => m.injected && !m.lore) && !take(i)) throw new Error('Required prompt injections exceed the context budget');
+    for (let i = 0; i < base.length; i++) if ((base[i].some(m => required.has(m)) || base[i].every(m => m.injected && !m.lore)) && !take(i)) throw new Error('Required prompt injections exceed the context budget');
     const active = new Set(plan.lore.conditional.map(loreId));
     // Recall original owner bundles, without inserting new events or changing their order.
     base.forEach((unit, i) => { if (unit.some(m => m.lore?.some(l => active.has(l.id)))) take(i); });
@@ -183,8 +196,7 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
   }
   let flat: Msg[] = [];
   plan.sections.forEach((s, i) => {
-    if (attached.has(i)) return;
-    if (s.marker && s.kind === 'history') flat.push(...guide, ...before, ...separator, ...included, ...after);
+    if (s.marker && s.kind === 'history') flat.push(...guide, ...separator, ...included, ...after);
     else if (s.marker && s.kind === 'examples') flat.push(...examples);
     else flat.push(...sections[i]);
   });
@@ -205,7 +217,9 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     if (historyEnd >= 0) flat[historyEnd].cache = true;
     if (latest) {
       const unit = new Set(base.find(u => u.some(m => m.identifier === `chatHistory-${latest.index}`)));
-      const isAttached = (m: Msg) => unit.has(m) && !!m.sourceId?.startsWith('anchor:');
+      // in-chat entries and scanned lore after the input; turn-scoped lore is gone next turn, so the
+      // input itself needs a breakpoint for the next turn to read the history from cache
+      const isAttached = (m: Msg) => unit.has(m) && (!!m.sourceId?.startsWith('history-entry:') || m.kind === 'lore');
       const input = flat.findLastIndex(m => unit.has(m) && !isAttached(m));
       const attachments = flat.findLastIndex(isAttached);
       for (const i of [input, attachments]) if (i >= 0) flat[i].cache = true;
@@ -224,9 +238,9 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
   }
   const present = new Set(flat.flatMap(m => m.lore?.map(l => l.id) ?? []));
   const messages = flat.map(({ identifier, label, kind, injected, lore, ...m }) => m);
-  for (const m of messages) if (newLore.some(l => m.sourceId === `lore-${l.id}`)) m.frozen = false;
+  for (const m of messages) if (newLore.some(l => m.sourceId === l.sourceId)) m.frozen = false;
   return { messages, tokens: countMessagesTokens(messages, plan.tokenizerModel),
-    newAnchored: pinned ? Object.entries(plan.anchored).flatMap(([id, a]) => a.saved ? [] : [{ anchor: id, sig: a.sig, sourcePrefix: prefixOf(id) }]) : [],
+    newHistoryEntries: hasHistory ? plan.historyEntries.filter(e => e.fresh).map(e => e.entry) : [],
     blocks: flat.map((m, i) => ({ label: m.label, kind: m.kind, role: m.role, tokens: cost([m]), message: i, source: m.identifier })),
     includedHistory: new Set(included.filter(m => m.identifier.startsWith('chatHistory')).map(m => m.identifier)).size,
     totalHistory: history.length, newLore: newLore.filter(l => present.has(l.id)), historyLoreIds: [...present],

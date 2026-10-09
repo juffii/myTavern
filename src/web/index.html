@@ -20,6 +20,7 @@
     <link href="/css/extensions-panel.css" rel="stylesheet" />
     <link href="/css/mobile-styles.css" rel="stylesheet" />
     <link href="/css/macros.css" rel="stylesheet" />
+    <link href="/css/file-form.css" rel="stylesheet" />
     <link href="/css/popup.css" rel="stylesheet" />
     <link href="/css/promptmanager.css" rel="stylesheet" />
     <link href="/css/tags.css" rel="stylesheet" />
@@ -69,9 +70,15 @@
       </div>
       <div id="advanced-formatting-button" class="drawer">
         <div class="drawer-toggle">
-          <div class="drawer-icon fa-solid fa-font fa-fw closedIcon" title="AI Response Formatting" data-i18n="[title]AI Response Formatting"></div>
+          <div class="drawer-icon fa-solid fa-font fa-fw closedIcon" title="高级格式化设置" aria-label="高级格式化设置"></div>
         </div>
         <div id="AdvancedFormatting" class="drawer-content closedDrawer"><div id="mt-formatting"></div></div>
+      </div>
+      <div id="agent-settings-button" class="drawer">
+        <div class="drawer-toggle">
+          <div class="drawer-icon fa-solid fa-robot fa-fw closedIcon" title="智能体" aria-label="智能体"></div>
+        </div>
+        <div id="AgentSettings" class="drawer-content closedDrawer"><div id="mt-agent"></div></div>
       </div>
       <div id="WI-SP-button" class="drawer">
         <div class="drawer-toggle drawer-header">
@@ -142,6 +149,7 @@
       <div id="sheldheader" class="fa-solid fa-grip drag-grabber"></div>
       <div id="chat" tabindex="-1"></div>
       <div id="form_sheld">
+        <div id="mt-chat-status"></div>
         <div id="dialogue_del_mes">
           <div id="dialogue_del_mes_ok" class="menu_button" data-i18n="Delete">Delete</div>
           <div id="dialogue_del_mes_cancel" class="menu_button" data-i18n="Cancel">Cancel</div>
@@ -172,6 +180,7 @@
         <a id="option_new_bookmark"><i class="fa-lg fa-solid fa-flag"></i><span data-i18n="Save checkpoint">Save checkpoint</span></a>
         <hr />
         <a id="option_start_new_chat"><i class="fa-lg fa-solid fa-comments"></i><span data-i18n="Start new chat">Start new chat</span></a>
+        <a id="option_temp_chat"><i class="fa-lg fa-solid fa-comment-dots"></i><span>临时聊天</span></a>
         <a id="option_close_chat"><i class="fa-lg fa-solid fa-times"></i><span data-i18n="Close chat">Close chat</span></a>
         <a id="option_select_chat"><i class="fa-lg fa-solid fa-address-book"></i><span data-i18n="Manage chat files">Manage chat files</span></a>
         <hr />

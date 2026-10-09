@@ -7,18 +7,13 @@ import { applyTheme, applyBackground, bgUrl } from './theme';
 import { RegexPlacement } from '@core/st/types';
 import { eventSource, event_types } from './bus';
 import { extractDominantColor, generateThemePalette, deriveBackgroundName } from './theme-generator';
+import { getLoaderHandleById, hideActionLoader, showActionLoader } from './action-loader';
 
 const truth = (v: string) => /^(true|on|yes|1)$/i.test(v);
 const falsity = (v: string) => /^(false|off|no|0)$/i.test(v);
 const match = <T extends { name: string }>(items: T[], value: string): T | undefined => items.find(x => x.name.trim().toLowerCase() === value.trim().toLowerCase()) ?? new Fuse(items, { keys: ['name'] }).search(value)[0]?.item;
 const requiredSession = () => { if (!st.session) throw new Error('未打开聊天'); return st.session; };
-const loaders = new Map<string, { id: string; element: HTMLElement; blocking: boolean; stop: () => Promise<void>; onHide?: () => Promise<unknown> }>();
-async function hideLoader(id: string): Promise<boolean> {
-  const handle = loaders.get(id); if (!handle) return false;
-  handle.element.remove(); loaders.delete(id);
-  document.getElementById('action-loader-overlay')?.classList.toggle('active', [...loaders.values()].some(h => h.blocking));
-  await handle.onHide?.(); return true;
-}
+const hideLoader = async (id: string) => { const handle = getLoaderHandleById(id); if (!handle) return false; await handle.hide(); return true; };
 
 export function installPresentationSlashCommands(register: Register): void {
   register('reasoning-get', (ctx, cmd) => { const s = requiredSession(), number = parseInt(ctx.text(cmd), 10); return String(s.messages[Number.isNaN(number) ? s.messages.length - 1 : number]?.extra?.reasoning ?? ''); });
@@ -99,20 +94,19 @@ export function installPresentationSlashCommands(register: Register): void {
     await st.saveSettings({ powerUser: pu }, { reload: true }); return pu[key];
   });
   const show = (ctx: Parameters<Parameters<Register>[1]>[0], cmd: Parameters<Parameters<Register>[1]>[1]) => {
-    const id = crypto.randomUUID(), blocking = !falsity(ctx.arg(cmd, 'blocking', 'true')), toast = ctx.arg(cmd, 'toast', 'stoppable');
     const stopClosure = cmd.named.onStop, hideClosure = cmd.named.onHide;
     if (stopClosure && !(stopClosure instanceof Closure)) throw new Error('onStop must be a closure');
     if (hideClosure && !(hideClosure instanceof Closure)) throw new Error('onHide must be a closure');
-    let overlay = document.getElementById('action-loader-overlay'); if (!overlay) { overlay = document.createElement('div'); overlay.id = 'action-loader-overlay'; overlay.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>'; document.body.append(overlay); }
-    const el = document.createElement('div'); el.className = 'action-loader-toast'; el.dataset.slug = ctx.arg(cmd, 'slug', 'slash-loader'); el.dataset.loaderId = id;
-    if (toast !== 'none') { const text = document.createElement('span'); text.textContent = [ctx.arg(cmd, 'title'), ctx.arg(cmd, 'message', 'Generating...')].filter(Boolean).join(' · '); el.append(text); }
-    const stop = async () => { try { if (stopClosure instanceof Closure) await ctx.run(stopClosure.getCopy()); else st.session?.stop(); } finally { await hideLoader(id); } };
-    if (toast === 'stoppable') { const button = document.createElement('button'); button.className = 'action-loader-stop fa-solid fa-stop-circle menu_button'; button.title = ctx.arg(cmd, 'stopTooltip', 'Stop'); button.onclick = () => void stop(); el.append(button); }
-    if (toast === 'none') el.hidden = true; document.body.append(el); loaders.set(id, { id, element: el, blocking, stop, onHide: hideClosure instanceof Closure ? () => ctx.run(hideClosure.getCopy()) : undefined }); overlay.classList.toggle('active', [...loaders.values()].some(h => h.blocking)); return id;
+    return showActionLoader({
+      blocking: !falsity(ctx.arg(cmd, 'blocking', 'true')), toastMode: ctx.arg(cmd, 'toast', 'stoppable'), slug: ctx.arg(cmd, 'slug', 'slash-loader'),
+      title: ctx.arg(cmd, 'title'), message: ctx.arg(cmd, 'message', 'Generating...'), stopTooltip: ctx.arg(cmd, 'stopTooltip', 'Stop'),
+      onStop: stopClosure instanceof Closure ? () => ctx.run(stopClosure.getCopy()) : null,
+      onHide: hideClosure instanceof Closure ? () => ctx.run(hideClosure.getCopy()) : null,
+    }).id;
   };
   register('loader-show', (ctx, cmd) => show(ctx, cmd));
-  register('loader-hide', async (ctx, cmd) => { const id = ctx.arg(cmd, 'handle'); if (id) return String(await hideLoader(id)); const ids = [...loaders.keys()]; for (const id of ids) await hideLoader(id); return String(ids.length > 0); });
-  register('loader-stop', async (ctx, cmd) => { const handle = loaders.get(ctx.arg(cmd, 'handle')); if (!handle) return 'false'; await handle.stop(); return 'true'; });
+  register('loader-hide', async (ctx, cmd) => { const id = ctx.arg(cmd, 'handle'); return String(id ? await hideLoader(id) : await hideActionLoader()); });
+  register('loader-stop', async (ctx, cmd) => { const handle = getLoaderHandleById(ctx.arg(cmd, 'handle')); if (!handle) return 'false'; await handle.stop(); return 'true'; });
   register('loader-wrap', async (ctx, cmd) => {
     const closure = cmd.unnamed[0]; if (!(closure instanceof Closure)) throw new Error('loader-wrap requires a closure'); const id = show(ctx, cmd);
     try { return await ctx.run(closure.getCopy()); } finally { await hideLoader(id); }

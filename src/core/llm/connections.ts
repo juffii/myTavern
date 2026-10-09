@@ -27,6 +27,40 @@ export const COMPLETION_SOURCES: CompletionSource[] = [
 
 export const normalizeEndpoint = (url: string) => url.trim().replace(/\/+$/, '');
 
+/**
+ * A connection sent along with a request, like Tavern Helper's `custom_api` (MVU's extra model): the
+ * endpoint, model and key come from the caller's own settings instead of a connection profile.
+ */
+export interface InlineConnection {
+  name?: string;
+  /** COMPLETION_SOURCES id */
+  source: string;
+  /** '' = the source's endpoint */
+  baseUrl: string;
+  model: string;
+  key: string;
+  postProcessing?: string;
+  extraHeaders?: Record<string, string>;
+  extraBody?: Record<string, unknown>;
+}
+
+/** Profile id of inline connections (usage ledger, stream observers). */
+export const INLINE_PROFILE = 'inline';
+
+const plainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** An inline connection as a profile the LLM adapters take (its key is passed separately). */
+export function inlineProfile(c: InlineConnection): ConnectionProfile {
+  const source = COMPLETION_SOURCES.find(s => s.id === c.source) ?? COMPLETION_SOURCES[1];
+  return {
+    id: INLINE_PROFILE, name: String(c.name ?? '').trim() || source.label, provider: source.provider, source: source.id,
+    baseUrl: normalizeEndpoint(String(c.baseUrl ?? '') || source.url), model: String(c.model ?? '').trim(),
+    postProcessing: typeof c.postProcessing === 'string' ? c.postProcessing : 'none',
+    extraHeaders: plainObject(c.extraHeaders) ? Object.fromEntries(Object.entries(c.extraHeaders).filter(([, v]) => typeof v === 'string')) as Record<string, string> : {},
+    extraBody: plainObject(c.extraBody) ? c.extraBody : {},
+  };
+}
+
 export function sourceOf(profile: Pick<ConnectionProfile, 'source' | 'provider' | 'baseUrl'>): CompletionSource {
   return COMPLETION_SOURCES.find(s => s.id === profile.source)
     ?? COMPLETION_SOURCES.find(s => s.id === (profile.provider === 'mock' ? 'mock' : profile.provider === 'anthropic' ? 'claude' : ''))
@@ -38,6 +72,7 @@ export function connectionSettings(profile: ConnectionProfile, presetName?: stri
   return structuredClone({
     provider: profile.provider, source: sourceOf(profile).id, baseUrl: profile.baseUrl, model: profile.model,
     toolMode: profile.toolMode ?? 'native', postProcessing: profile.postProcessing ?? 'none',
+    cacheMode: profile.cacheMode ?? 'auto',
     extraHeaders: profile.extraHeaders ?? {}, extraBody: profile.extraBody ?? {}, excludeBody: profile.excludeBody ?? [],
     bypassStatusCheck: profile.bypassStatusCheck ?? false, showExternalModels: profile.showExternalModels ?? false,
     keyId: profile.keyId,

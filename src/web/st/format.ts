@@ -11,8 +11,10 @@ import DOMPurify from 'dompurify';
 import * as css from '@adobe/css-tools';
 import hljs from 'highlight.js/lib/common';
 import { RegexPlacement } from '@core/st/types';
+import { chatDepths } from '@core/st/history';
 import { st, chat, powerUser, extensionSettings } from './state';
 import { copyText, escapeHtml, escapeRegex } from './util';
+import { MessageFormatter, setMessageFormatting } from './message-formatter';
 
 let converter: showdown.Converter | null = null;
 
@@ -246,10 +248,12 @@ export function messageFormatting(mes: string, chName: string, isSystem: boolean
     if (isReasoning) placement = RegexPlacement.REASONING;
     else if (isUser) placement = RegexPlacement.USER_INPUT;
     else if (msgs[messageId]?.extra?.type === 'narrator') placement = RegexPlacement.SLASH_COMMAND;
-    const usable = msgs.map((x, index) => ({ x, index })).filter(o => !o.x.is_system);
-    const indexOf = usable.findIndex(o => o.index === Number(messageId));
-    const depth = messageId >= 0 && indexOf !== -1 ? usable.length - indexOf - 1 : undefined;
+    // ST leaves hidden messages without a depth
+    const depth = messageId >= 0 && msgs[messageId] && !msgs[messageId].is_system ? chatDepths(msgs).depthOf(Number(messageId)) : undefined;
+    const stageInfo = { ch_name: chName, isSystem, isUser, messageId, isReasoning };
+    mes = MessageFormatter.runStage(MessageFormatter.stage.BEFORE_REGEX, mes, stageInfo);
     mes = session.regexed(mes, placement, { characterOverride: chName, isMarkdown: true, depth });
+    mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_REGEX, mes, stageInfo);
   }
 
   if (pu.auto_fix_generated_markdown) mes = fixMarkdown(mes, true);
@@ -284,6 +288,7 @@ export function messageFormatting(mes: string, chName: string, isSystem: boolean
     mes = mes.replace(/\u0000/g, '\n');
     mes = mes.trim();
     mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, m => m.replace(/&amp;/g, '&'));
+    mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_MARKDOWN, mes, { ch_name: chName, isSystem, isUser, messageId, isReasoning });
   }
 
   if (!pu.allow_name2_display && chName && !isUser && !isSystem) {
@@ -304,6 +309,8 @@ export function messageFormatting(mes: string, chName: string, isSystem: boolean
   mes = decodeStyleTags(mes, { prefix: '.mes_text ' });
   return mes;
 }
+
+setMessageFormatting(messageFormatting);
 
 /** Text a message shows (ST getMessageTextHTML). */
 export function getMessageTextHTML(message: any, messageId: number): string {

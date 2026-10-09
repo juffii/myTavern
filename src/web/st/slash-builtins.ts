@@ -15,6 +15,7 @@ import { installExtensionSlashCommands } from './extensions';
 import { installConnectionSlashCommands } from './connection-manager';
 import { runRegexScript } from '@core/regex';
 import { escapeRegexMacro } from '@core/macros/engine';
+import { chatDepths } from '@core/st/history';
 import { extensionEnabled } from './extensions';
 import { worldNames, loadWorldInfo, saveWorldInfo, createNewWorldInfo, newWorldEntry, freeUid, getCharacterFull, saveCharacter } from './data';
 
@@ -143,7 +144,7 @@ export function installBuiltinSlashCommands(register: Register): void {
   });
   register('persona-duplicate', async (ctx, cmd) => {
     const target = persona(ctx.arg(cmd, 'persona')); if (!target) return '';
-    const response = await fetch(api.userAvatarUrl(target.avatar)); const avatar = response.ok ? await response.blob() : undefined;
+    const response = await fetch(api.userAvatarUrl(target.avatar, true)); const avatar = response.ok ? await response.blob() : undefined;
     const { createPersona } = await import('./th/character'); const id = await createPersona(ctx.arg(cmd, 'name') || `${target.name} (copy)`, { ...target, avatar });
     if (truth(ctx.arg(cmd, 'select'))) { const { selectPersona } = await import('../store'); await selectPersona(id); } return id;
   });
@@ -215,14 +216,15 @@ export function installBuiltinSlashCommands(register: Register): void {
   register('createentry', async (ctx, cmd) => {
     const file = ctx.arg(cmd, 'file'), book = await loadWorldInfo(file); if (!book) return '';
     const uid = freeUid(book.entries), key = ctx.arg(cmd, 'key');
-    book.entries[uid] = newWorldEntry(uid, { key: key ? [key] : [], content: ctx.text(cmd) }); await saveWorldInfo(file, book); return String(uid);
+    // ST: the key also becomes the entry's comment
+    book.entries[uid] = newWorldEntry(uid, { key: key ? [key] : [], ...(key ? { comment: key, addMemo: true } : {}), content: ctx.text(cmd) }); await saveWorldInfo(file, book); return String(uid);
   });
   for (const kind of ['get', 'set']) register(`wi-${kind}-timed-effect`, async (ctx, cmd) => {
     const s = session(), file = ctx.arg(cmd, 'file'), uid = kind === 'get' ? ctx.text(cmd) : ctx.arg(cmd, 'uid'), effect = ctx.arg(cmd, 'effect');
     if (!['sticky', 'cooldown'].includes(effect)) return '';
     const book = await loadWorldInfo(file), entry = book?.entries[uid]; if (!entry) return '';
     const timed = s.header.chat_metadata.timedWorldInfo ??= { sticky: {}, cooldown: {} };
-    const bucket = timed[effect as 'sticky' | 'cooldown'], key = `${file}.${uid}`, size = s.messages.filter(m => !m.is_system).length;
+    const bucket = timed[effect as 'sticky' | 'cooldown'], key = `${file}.${uid}`, size = chatDepths(s.messages, { completed: true }).completed;
     if (kind === 'get') { const active = bucket[key] && Number(bucket[key].end) > size; return ctx.arg(cmd, 'format') === 'number' ? String(active ? Number(bucket[key].end) - size : 0) : String(!!active); }
     if (!entry[effect]) return '';
     const text = ctx.text(cmd), next = ['', 't', 'toggle'].includes(text.toLowerCase()) ? !bucket[key] : truth(text);

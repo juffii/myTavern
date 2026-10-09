@@ -78,9 +78,13 @@ export interface WIScanInput {
   /** Reuse the keyword activation for this user; blue/outlet/explicit activations still run. */
   reuseConditional?: string[];
   frozenConditional?: Record<string, string>;
+  /** This input's blue in-chat snapshots. Green snapshots use frozenConditional. */
+  frozenInChat?: Record<string, string>;
   books: LoreBookRef[];
   /** chat messages to scan, newest first (ST passes the chat reversed) */
   chat: string[];
+  /** completed depth units, the clock of timed effects (sticky/cooldown/delay); defaults to `chat.length` */
+  chatLength?: number;
   globalScanData: WIGlobalScanData;
   settings: WIScanSettings;
   /** chat_metadata.timedWorldInfo; mutated unless isDryRun */
@@ -103,8 +107,8 @@ export interface WIScanInput {
 
 export interface WIScanResult {
   conditional: ScannedEntry[];
-  historyBefore: ScannedEntry[];
-  historyAfter: ScannedEntry[];
+  /** Activated in-chat entries, retaining individual depth, role and lifecycle. */
+  inChat: ScannedEntry[];
   worldInfoBefore: string;
   worldInfoAfter: string;
   before: ScannedEntry[];
@@ -374,11 +378,11 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
   if (settings.budgetCap > 0 && budget > settings.budgetCap) budget = settings.budgetCap;
 
   const sortedEntries = sortEntries(input.books, settings.characterStrategy);
-  const timed = new TimedEffects(input.chat.length, sortedEntries, timedStore, !!input.isDryRun);
+  const timed = new TimedEffects(input.chatLength ?? input.chat.length, sortedEntries, timedStore, !!input.isDryRun);
   timed.check();
 
   const empty: WIScanResult = {
-    conditional: [], historyBefore: [], historyAfter: [],
+    conditional: [], inChat: [],
     worldInfoBefore: '',
     worldInfoAfter: '',
     before: [],
@@ -540,7 +544,9 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
         failedProbability.add(entry);
         continue;
       }
-      entry.content = (!entry.constant ? input.frozenConditional?.[`${entry.world}#${entry.uid}`] : undefined) ?? substitute(entry.content);
+      const frozen = !entry.constant ? input.frozenConditional?.[`${entry.world}#${entry.uid}`]
+        : entry.position === WIPosition.atDepth ? input.frozenInChat?.[`${entry.world}#${entry.uid}`] : undefined;
+      entry.content = frozen ?? substitute(entry.content);
       newContent += `${entry.content}\n`;
       if (!entry.ignoreBudget && textTokens + countTokens(newContent) >= budget) {
         overflowed = true;
@@ -587,18 +593,18 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
   const beforeContents: string[] = [];
   const afterContents: string[] = [];
   for (const entry of ordered) {
-    const regexDepth = entry.position === WIPosition.atDepth ? entry.depth ?? DEFAULT_DEPTH : null;
-    const frozen = !entry.constant ? input.frozenConditional?.[`${entry.world}#${entry.uid}`] : undefined;
+    const regexDepth = entry.constant && entry.position === WIPosition.atDepth ? entry.depth ?? DEFAULT_DEPTH : null;
+    const frozen = !entry.constant ? input.frozenConditional?.[`${entry.world}#${entry.uid}`]
+      : entry.position === WIPosition.atDepth ? input.frozenInChat?.[`${entry.world}#${entry.uid}`] : undefined;
     const content = frozen ?? (input.formatContent ? input.formatContent(entry.content, regexDepth) : entry.content);
-    if (!content) continue;
     entry.promptContent = content;
-    if (!entry.constant && entry.position !== WIPosition.outlet) {
-      result.conditional.unshift(entry);
+    if (entry.constant && entry.position === WIPosition.atDepth) {
+      result.inChat.unshift(entry);
       continue;
     }
-    if (entry.constant && entry.position === WIPosition.atDepth) {
-      const position = (entry.mytavern as { historyPosition?: string } | undefined)?.historyPosition;
-      (position === 'after' ? result.historyAfter : result.historyBefore).unshift(entry);
+    if (!content) continue;
+    if (!entry.constant && entry.position !== WIPosition.outlet) {
+      result.conditional.unshift(entry);
       continue;
     }
     switch (entry.position) {
@@ -622,16 +628,6 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
       case WIPosition.ANBottom:
         result.anBottom.unshift(content);
         break;
-      case WIPosition.atDepth: {
-        const depth = entry.depth ?? DEFAULT_DEPTH;
-        const role = entry.role ?? 0;
-        const existing = result.depthEntries.find(e => e.depth === depth && e.role === role);
-        if (existing) {
-          existing.entries.unshift(content);
-          existing.sources.unshift(entry);
-        } else result.depthEntries.push({ depth, role, entries: [content], sources: [entry] });
-        break;
-      }
       case WIPosition.outlet: {
         const name = String(entry.outletName ?? '');
         if (!name) break;

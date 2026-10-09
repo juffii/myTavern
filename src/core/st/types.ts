@@ -254,6 +254,8 @@ export interface Preset {
   names_behavior?: number;
   send_if_empty?: string;
   reasoning_effort?: string;
+  /** myTavern: 'long' asks for a longer prompt cache where the connection offers one */
+  cache_retention?: string;
   stream_openai?: boolean;
   extensions?: { regex_scripts?: RegexScript[]; tavern_helper?: unknown; [key: string]: unknown };
   [key: string]: unknown;
@@ -275,6 +277,11 @@ export interface ChatMessageExtra {
   isSmallSys?: boolean;
   /** myTavern: agent trace for this message (tool calls, prompt digest). Ignored by ST. */
   agent?: AgentTrace;
+  /** ST 1.19 attachments: pictures, videos and audio, shown as a list or a gallery */
+  media?: Array<{ url: string; type?: string; title?: string; source?: string }>;
+  media_display?: string;
+  media_index?: number;
+  files?: Array<{ url: string; name?: string; size?: number; text?: string }>;
   [key: string]: unknown;
 }
 
@@ -379,11 +386,23 @@ export interface MessageContext {
   lore?: InjectedLore[];
   loreScanned?: boolean;
   activeLore?: string[];
-  /** Renderings of turn-evaluated preset anchors owned by this input, keyed by anchor id. Only the
-   * latest input's are active; older ones remain for branching back to it. `sig` identifies the
-   * entries they were rendered from, and a mismatch renders them again. [] means rendered empty. */
+  /** Legacy snapshots retained for file compatibility. New snapshots use historyEntries. */
   anchored?: Record<string, { sig: string; messages: import('../llm/types').LLMMessage[] }>;
+  /** In-chat snapshots created in this input's turn. Persistent snapshots also replay in later turns. */
+  historyEntries?: HistoryEntry[];
   audit?: AgentToolCall[];
+}
+
+export interface HistoryEntry {
+  /** Stable source key, e.g. preset:<identifier> or lore:<book>#<uid>. */
+  key: string;
+  label: string;
+  kind: 'instruction' | 'lore';
+  lifecycle: import('../prompt/lifecycle').Lifecycle;
+  order: number;
+  /** The insertion boundary when this turn began; depth is not reapplied on later requests. */
+  target: { id?: string; index: number; side: 'before' | 'after' };
+  messages: import('../llm/types').LLMMessage[];
 }
 
 /** A lore entry persisted into history: rendered verbatim before the message that carries it. */
@@ -396,6 +415,10 @@ export interface InjectedLore {
   role?: Role;
   /** scan = keyword/constant activation, tool = read by the model via lore_read */
   via?: 'scan' | 'tool';
+  /** Scanned attachments expire by turn or persist; tools and legacy snapshots retain their original behavior. */
+  lifecycle?: import('../prompt/lifecycle').Lifecycle;
+  /** Identifies this turn's occurrence when the same entry persists across multiple inputs. */
+  sourceId?: string;
 }
 
 export interface AgentTrace {
@@ -448,3 +471,15 @@ export interface ChatGroup {
   [key: string]: any;
 }
 
+/** ST's usage stats; message counts exclude swipes, which are counted separately. */
+export interface UsageStats {
+  total_gen_time: number;
+  user_msg_count: number;
+  non_user_msg_count: number;
+  user_word_count: number;
+  non_user_word_count: number;
+  total_swipe_count: number;
+  /** ms; 0 when there are no chats */
+  date_first_chat: number;
+  date_last_chat: number;
+}

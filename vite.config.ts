@@ -24,7 +24,9 @@ export default defineConfig({
       '^/api/': target,
       '^/(css|webfonts|img|lib|locales|sounds)/': target,
       '^/style\\.css$': target,
-      '^/scripts/extensions/': target,
+      // SillyTavern's scripts: extension files and the ST modules extensions import
+      '^/scripts/': target,
+      '^/(script|lib)\.js$': target,
       '^/(characters|backgrounds|User%20Avatars|User Avatars)/': target,
       '^/user/(images|files)/': target,
       '^/(thumbnail|csrf-token|version)': target,

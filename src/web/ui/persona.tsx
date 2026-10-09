@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { Persona } from '@core/st/types';
-import { countTokens } from '@core/tokens';
+import { TokenCount } from './token-count';
 import { st, powerUser, chatMetadata } from '../st/state';
 import { worldNames } from '../st/data';
 import { eventSource, event_types } from '../st/bus';
@@ -13,7 +13,7 @@ import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { download, escapeHtml, getFileText, pickFile } from '../st/util';
 import { createPersona, deletePersona } from '../st/th/character';
 import { api } from '../api';
-import { t } from '../i18n';
+import { currentLanguage, t } from '../i18n';
 import { notify, saveSettings, selectPersona, useApp } from '../store';
 import { useLocalStorage, useVersion } from './kit';
 
@@ -25,8 +25,16 @@ function updatePersona(avatar: string, patch: Partial<Persona>) {
 function Description({ persona }: { persona: Persona }) {
   const [v, setV] = useState(persona.description ?? '');
   useEffect(() => setV(persona.description ?? ''), [persona.avatar, persona.description]);
+  const expand = async () => {
+    const value = await callGenericPopup(t('Expand the editor'), POPUP_TYPE.INPUT, v, { rows: 20, wide: true });
+    if (typeof value === 'string' && value !== (persona.description ?? '')) { setV(value); updatePersona(persona.avatar, { description: value }); }
+  };
   return (
     <>
+      <h4 className="flex-container alignItemsBaseline">
+        <span>{t('Persona Description')}</span>
+        <i className="editor_maximize fa-solid fa-maximize right_menu_button" data-for="persona_description" title={t('Expand the editor')} onClick={() => void expand()}></i>
+      </h4>
       <textarea
         id="persona_description"
         className="text_pole textarea_compact"
@@ -39,10 +47,67 @@ function Description({ persona }: { persona: Persona }) {
       <div className="flex-container justifySpaceBetween">
         <h4>{t('Position')}</h4>
         <div className="extension_token_counter widthFitContent">
-          <span>{t('Tokens persona description', 'Tokens')}</span>: <span id="persona_description_token_count">{countTokens(v)}</span>
+          <span>{t('Tokens persona description', 'Tokens')}</span>: <span id="persona_description_token_count"><TokenCount text={v} /></span>
         </div>
       </div>
     </>
+  );
+}
+
+/** ST's user stats popup (Usage Stats). */
+async function showStats() {
+  const stats = await api.stats();
+  const language = currentLanguage() || undefined;
+  const unit = (n: number, u: string) => new Intl.NumberFormat(language, { style: 'unit', unit: u, unitDisplay: 'long' }).format(n);
+  // ST humanizeGenTime: days, hours, minutes, then seconds
+  let left = Math.floor(stats.total_gen_time / 1000);
+  const parts = [[86400, 'day'], [3600, 'hour'], [60, 'minute']].flatMap(([size, u]) => {
+    const n = Math.floor(left / (size as number)); left %= size as number;
+    return n ? [unit(n, u as string)] : [];
+  });
+  const chatTime = [...parts, unit(left, 'second')].join(' ');
+  // ST: how long ago the first chat was, roughly
+  let since = t('Never');
+  if (stats.date_first_chat) {
+    const days = (Date.now() - stats.date_first_chat) / 86400000;
+    const [n, u] = days >= 365 ? [days / 365, 'year'] : days >= 30 ? [days / 30, 'month'] : days >= 1 ? [days, 'day'] : [days * 24, 'hour'];
+    since = new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(-Math.round(n), u as Intl.RelativeTimeFormatUnit);
+  }
+  const block = (name: string, value: string | number) => `<div class="rm_stat_block"><div class="rm_stat_name">${escapeHtml(name)}:</div><div class="rm_stat_value">${escapeHtml(String(value))}</div></div>`;
+  const html = `<h3>${escapeHtml(t('${0} Stats').replace('${0}', t('User')))}</h3>`
+    + block(t('Chatting Since'), since) + block(t('Chat Time'), chatTime)
+    + block(t('User Messages'), stats.user_msg_count) + block(t('Character Messages'), stats.non_user_msg_count)
+    + block(t('User Words'), stats.user_word_count) + block(t('Character Words'), stats.non_user_word_count)
+    + block(t('Swipes'), stats.total_swipe_count);
+  await callGenericPopup(html, POPUP_TYPE.TEXT);
+}
+
+const PAGE_SIZES = [5, 10, 25, 50, 100, 250, 500, 1000];
+
+/** ST's paginationjs bar (range, « < > », page size) as the persona list shows it. */
+function Pagination({ total, page, pageSize, setPage, setPageSize }: { total: number; page: number; pageSize: number; setPage: (page: number) => void; setPageSize: (size: number) => void }) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const first = page <= 0, last = page >= pages - 1;
+  const link = (className: string, title: string, text: string, target: number, disabled: boolean) => (
+    <li className={`${className} ${disabled ? 'disabled' : ''}`} title={t(title)} onClick={() => !disabled && setPage(target)}><a>{text}</a></li>
+  );
+  return (
+    <div className="paginationjs">
+      <div className="paginationjs-nav J-paginationjs-nav">{total ? `${page * pageSize + 1}-${Math.min(total, (page + 1) * pageSize)} .. ${total}` : '0-0 .. 0'}</div>
+      <div className="paginationjs-pages">
+        <ul>
+          {link('paginationjs-first', 'First page', '«', 0, first)}
+          {link('paginationjs-prev', 'Previous page', '<', page - 1, first)}
+          {link('paginationjs-next', 'Next page', '>', page + 1, last)}
+          {link('paginationjs-last', 'Last page', '»', pages - 1, last)}
+        </ul>
+      </div>
+      <div className="paginationjs-size-changer">
+        <select value={pageSize} onChange={e => { setPageSize(Number(e.target.value)); setPage(0); }}>
+          {PAGE_SIZES.map(n => <option key={n} value={n}>{n} {t('/ page')}</option>)}
+        </select>
+      </div>
+    </div>
   );
 }
 
@@ -117,6 +182,8 @@ export function PersonaPanel() {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useLocalStorage('mytavern:personaSort', 'asc');
   const [grid, setGrid] = useLocalStorage('mytavern:personaGrid', false);
+  const [pageSize, setPageSize] = useLocalStorage('mytavern:personaPageSize', 5);
+  const [page, setPage] = useState(0);
   const s = st.settings;
   const list = useMemo(() => {
     const all = [...(s?.personas ?? [])];
@@ -124,16 +191,20 @@ export function PersonaPanel() {
     const filtered = q ? all.filter(p => p.name.toLowerCase().includes(q) || (p.description ?? '').toLowerCase().includes(q)) : all;
     return filtered.sort((a, b) => (sort === 'desc' ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name)));
   }, [s?.personas, query, sort]);
+  // ST navigateToAvatar: show the page of the current persona
+  const currentIndex = list.findIndex(p => p.avatar === s?.personaAvatar);
+  useEffect(() => { if (currentIndex >= 0) setPage(Math.floor(currentIndex / pageSize)); }, [s?.personaAvatar, pageSize]);
   if (!s) return null;
   const current = s.personas.find(p => p.avatar === s.personaAvatar) ?? null;
   const pu = powerUser();
 
-  const create = async (withImage: boolean) => {
-    const file = withImage ? (await pickFile('image/*'))[0] : undefined;
-    if (withImage && !file) return;
+  const pages = Math.max(1, Math.ceil(list.length / pageSize));
+  const currentPage = Math.min(page, pages - 1);
+  const shown = list.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+  const create = async () => {
     const name = await callGenericPopup(t('Enter a name for this persona:'), POPUP_TYPE.INPUT, '');
     if (!name || typeof name !== 'string') return;
-    const avatar = await createPersona(name, file ? { avatar: file } : {});
+    const avatar = await createPersona(name, {});
     await selectPersona(avatar);
   };
   const rename = async () => {
@@ -158,7 +229,7 @@ export function PersonaPanel() {
   };
   const duplicate = async () => {
     if (!current) return;
-    const blob = await fetch(api.userAvatarUrl(current.avatar)).then(r => r.blob());
+    const blob = await fetch(api.userAvatarUrl(current.avatar, true)).then(r => r.blob());
     const avatar = await createPersona(`${current.name} (1)`, { ...current, avatar: blob });
     await selectPersona(avatar);
   };
@@ -192,7 +263,8 @@ export function PersonaPanel() {
   const lockedChar = !!current && !!charAvatar && (current.connections ?? []).some(c => c.type === 'character' && c.id === charAvatar);
   const toggleCharLock = () => {
     if (!current || !charAvatar) return;
-    const others = s.personas.map(p => (p.avatar === current.avatar ? p : { ...p, connections: (p.connections ?? []).filter(c => !(c.type === 'character' && c.id === charAvatar)) }));
+    // one persona per character unless several are allowed (then a popup picks one when a chat opens)
+    const others = pu.persona_allow_multi_connections ? s.personas : s.personas.map(p => (p.avatar === current.avatar ? p : { ...p, connections: (p.connections ?? []).filter(c => !(c.type === 'character' && c.id === charAvatar)) }));
     const conns = (current.connections ?? []).filter(c => !(c.type === 'character' && c.id === charAvatar));
     void saveSettings({ personas: others.map(p => (p.avatar === current.avatar ? { ...p, connections: lockedChar ? conns : [...conns, { type: 'character' as const, id: charAvatar }] } : p)) });
   };
@@ -217,6 +289,10 @@ export function PersonaPanel() {
           </h3>
         </div>
         <div className="flex-container">
+          <div className="menu_button menu_button_icon user_stats_button" title={t('Click for stats!')} onClick={() => void showStats().catch(err => notify('error', (err as Error).message))}>
+            <i className="fa-solid fa-ranking-star"></i>
+            <span>{t('Usage Stats')}</span>
+          </div>
           <div id="personas_backup" className="menu_button menu_button_icon" title={t('Backup your personas to a file')} onClick={backup}>
             <i className="fa-solid fa-file-export"></i>
             <span>{t('Backup')}</span>
@@ -230,23 +306,22 @@ export function PersonaPanel() {
       <div id="persona-management-block" className="flex-container wide100p flexGap10">
         <div className="persona_management_left_column flex1 overflowHidden wide100p">
           <div className="flex-container marginBot10 alignitemscenter">
-            <div id="create_dummy_persona" className="menu_button menu_button_icon" title={t('Create a dummy persona')} onClick={() => void create(false)}>
+            <div id="create_dummy_persona" className="menu_button menu_button_icon" title={t('Create a dummy persona')} onClick={() => void create()}>
               <i className="fa-solid fa-person-circle-question fa-fw"></i>
               <div>{t('Create')}</div>
             </div>
-            <input id="persona_search_bar" className="text_pole width100p flex1 margin0" type="search" placeholder={t('Search...')} value={query} onChange={e => setQuery(e.target.value)} />
+            <input id="persona_search_bar" className="text_pole width100p flex1 margin0" type="search" placeholder={t('Search...')} value={query} onChange={e => { setQuery(e.target.value); setPage(0); }} />
             <select id="persona_sort_order" className="margin0" value={sort} onChange={e => setSort(e.target.value)}>
               <option value="asc">A-Z</option>
               <option value="desc">Z-A</option>
             </select>
-            <div id="persona_pagination_container" className="flex1"></div>
+            <div id="persona_pagination_container" className="flex1">
+              <Pagination total={list.length} page={currentPage} pageSize={pageSize} setPage={setPage} setPageSize={setPageSize} />
+            </div>
             <i id="persona_grid_toggle" className="fa-solid fa-table-cells-large menu_button" title={t('Toggle grid view')} onClick={() => setGrid(!grid)}></i>
           </div>
           <div id="user_avatar_block" className={grid ? 'gridView' : ''}>
-            <div className="avatar_upload" onClick={() => void create(true)}>
-              +
-            </div>
-            {list.map(p => (
+            {shown.map(p => (
               <PersonaItem key={p.avatar} p={p} selected={p.avatar === s.personaAvatar} stamp={stamp} />
             ))}
           </div>
@@ -283,9 +358,6 @@ export function PersonaPanel() {
                   </select>
                 </label>
               </div>
-              <h4 className="flex-container alignItemsBaseline">
-                <span>{t('Persona Description')}</span>
-              </h4>
               <Description persona={current} />
               <div className="persona_management_description_position_container">
                 <select id="persona_description_position" value={current.position ?? 0} onChange={e => updatePersona(current.avatar, { position: Number(e.target.value) })}>
@@ -318,21 +390,21 @@ export function PersonaPanel() {
                   <i className="icon fa-solid fa-crown fa-fw"></i>
                   <div>{t('Default')}</div>
                 </div>
-                <div id="lock_persona_to_char" className={`menu_button menu_button_icon ${lockedChar ? 'toggleEnabled' : ''} ${charAvatar ? '' : 'disabled'}`} title={t('Click to lock your selected persona to the current character. Click again to remove the lock.')} onClick={toggleCharLock}>
+                <div id="lock_persona_to_char" className={`menu_button menu_button_icon ${lockedChar ? 'toggleEnabled' : ''}`} title={t('Click to lock your selected persona to the current character. Click again to remove the lock.')} onClick={toggleCharLock}>
                   <i className={`icon fa-solid ${lockedChar ? 'fa-lock' : 'fa-unlock'} fa-fw`}></i>
                   <div>{t('Character')}</div>
                 </div>
-                <div id="lock_user_name" className={`menu_button menu_button_icon ${lockedChat ? 'toggleEnabled' : ''} ${session ? '' : 'disabled'}`} title={t('Click to lock your selected persona to the current chat. Click again to remove the lock.')} onClick={toggleChatLock}>
+                <div id="lock_user_name" className={`menu_button menu_button_icon ${lockedChat ? 'toggleEnabled' : ''}`} title={t('Click to lock your selected persona to the current chat. Click again to remove the lock.')} onClick={toggleChatLock}>
                   <i className={`icon fa-solid ${lockedChat ? 'fa-lock' : 'fa-unlock'} fa-fw`}></i>
                   <div>{t('Chat')}</div>
                 </div>
               </div>
               <div id="persona_connections_list" className="text_muted m-b-1 avatars_inline avatars_multiline scroll-reset-container expander">
-                {connected.map(c => (
+                {connected.length ? connected.map(c => (
                   <div key={c.avatar} className="avatar" title={c.name}>
                     <img src={api.avatarUrl(c.avatar)} alt={c.name} />
                   </div>
-                ))}
+                )) : t('[No character connections. Click one of the buttons above to connect this persona.]')}
               </div>
             </div>
           ) : null}
@@ -349,6 +421,18 @@ export function PersonaPanel() {
                   }}
                 />
                 <span>{t('Show notifications on switching personas')}</span>
+              </label>
+            </div>
+            <div className="range-block">
+              <label className="checkbox_label" title={t('When multiple personas are connected to a character, a popup will appear to select which one to use')}>
+                <input type="checkbox" checked={!!pu.persona_allow_multi_connections} onChange={e => { pu.persona_allow_multi_connections = e.target.checked; void saveSettings({ powerUser: pu }); }} />
+                <span>{t('Allow multiple persona connections per character')}</span>
+              </label>
+            </div>
+            <div className="range-block">
+              <label className="checkbox_label" title={t('Whenever a persona is selected, it will be locked to the current chat and automatically selected when the chat is opened.')}>
+                <input type="checkbox" checked={!!pu.persona_auto_lock} onChange={e => { pu.persona_auto_lock = e.target.checked; void saveSettings({ powerUser: pu }); }} />
+                <span>{t('Auto-lock a chosen persona to the chat')}</span>
               </label>
             </div>
           </div>

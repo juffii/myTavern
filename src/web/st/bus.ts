@@ -111,9 +111,15 @@ export const event_types = {
 /** Events that fire again for listeners that subscribe after they happened (ST's autoFireAfterEmit). */
 const AUTO_FIRE = new Set<string>([event_types.APP_READY, event_types.APP_INITIALIZED]);
 const fired = new Map<string, unknown[]>();
+let beforeEmit: ((event: string) => void) | null = null;
+/** Runs before every event is delivered (the ST module bindings extensions import re-read live values). */
+export function onBeforeEmit(fn: (event: string) => void): void {
+  beforeEmit = fn;
+}
 const origEmit = eventSource.emit.bind(eventSource);
 eventSource.emit = async (event: string, ...args: unknown[]) => {
   if (AUTO_FIRE.has(event)) fired.set(event, args);
+  beforeEmit?.(event);
   return origEmit(event, ...args);
 };
 const origOn = eventSource.on.bind(eventSource);

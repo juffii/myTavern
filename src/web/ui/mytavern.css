@@ -4,6 +4,16 @@
   display: none !important;
 }
 
+/* ST's `html { transform: translateZ(0); perspective: 1000 }` (a Chrome blur-flicker fix) makes <html> the
+   containing block of every position: fixed element; on mobile body is fixed and <html> is 0px tall, so menus
+   land off screen and fixed overlays or `height: 90%` dialogs collapse to nothing */
+html {
+  -webkit-transform: none !important;
+  transform: none !important;
+  -webkit-perspective: none !important;
+  perspective: none !important;
+}
+
 /* ---- chat ------------------------------------------------------------------------------- */
 
 body.mt-delete-mode #dialogue_del_mes {
@@ -65,19 +75,39 @@ body.mt-delete-mode #chat .mes.selected {
   opacity: 0.75;
 }
 
+/* script buttons look like ST's quick reply bar (Tavern Helper puts them there) */
 #TH-script-buttons {
   display: flex;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 5px;
   width: 100%;
-  padding: 2px 4px;
+  margin: 0;
+  padding: 0;
+  opacity: 0.7;
+  transition: opacity var(--animation-duration-2x);
+}
+#TH-script-buttons:hover,
+#TH-script-buttons:focus-within {
+  opacity: 1;
 }
 #TH-script-buttons:empty {
   display: none;
 }
 #TH-script-buttons .qr--button {
-  margin: 0;
-  padding: 3px 8px;
+  color: var(--SmartThemeBodyColor);
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 10px;
+  padding: 3px 5px;
+  margin: 3px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  position: relative;
+}
+#TH-script-buttons .qr--button:hover {
+  background-color: #4d4d4d;
 }
 
 #mt-welcome-host {
@@ -166,6 +196,9 @@ body.mt-delete-mode #chat .mes.selected {
 }
 .mt-warn {
   color: #e2a64a;
+}
+.mt-err {
+  color: var(--fullred, #d9534f);
 }
 .mt-hint {
   font-size: calc(var(--mainFontSize) * 0.85);
@@ -589,9 +622,11 @@ input.mt-num {
 #connection_profile_details_content dt { font-weight: bold; }
 #connection_profile_details_content dd { margin-left: 12px; }
 .mt-api-parameters { display: flex; flex-direction: column; gap: 6px; text-align: left; }
-.secretKeyManagerItem { gap: 4px; flex-wrap: wrap; }
 
 /* world info (ST layout) */
+#world_popup_entries_list {
+  container-type: inline-size;
+}
 #world_popup_entries_list .WIEntryTitleAndStatus {
   flex-wrap: nowrap;
 }
@@ -609,7 +644,15 @@ input.mt-num {
   text-overflow: ellipsis;
 }
 #world_popup_entries_list .mt-wi-col-role {
-  width: calc(2.5em + 20px);
+  width: calc(4.5em + 20px);
+  flex-shrink: 0;
+}
+#world_popup_entries_list .mt-wi-col-depth {
+  width: 3.5em;
+  flex-shrink: 0;
+}
+#world_popup_entries_list .mt-wi-col-lifetime {
+  width: 5em;
   flex-shrink: 0;
 }
 #world_popup_entries_list .mt-wi-col-num {
@@ -630,6 +673,46 @@ input.mt-num {
 #WIEntryHeaderTitlesPC [class^='mt-wi-col-'] {
   font-size: var(--mainFontSize);
   line-height: 1.2;
+}
+/* Keep desktop headers on one row even when the drawer is narrower than the window. */
+@container (min-width: 680px) {
+  #WIEntryHeaderTitlesPC {
+    display: block;
+  }
+  #world_popup_entries_list .WIEntryHeaderTitleMobile {
+    display: none !important;
+  }
+  #world_popup_entries_list .world_entry_thin_controls > .flex-container {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  #world_popup_entries_list .WIEntryTitleAndStatus {
+    min-width: 0;
+    width: auto;
+    gap: 3px;
+  }
+  #world_popup_entries_list .mt-wi-col-title {
+    min-width: 0;
+  }
+  #world_popup_entries_list .mt-wi-col-title textarea {
+    width: 100%;
+    min-width: 0;
+  }
+  #world_popup_entries_list .WIEnteryHeaderControls {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 3px;
+  }
+  #world_popup_entries_list .inline-drawer-header > .menu_button {
+    padding-inline: 3px;
+  }
+  #world_popup_entries_list .mt-wi-col-status { width: 3em; }
+  #world_popup_entries_list .mt-wi-col-position { width: 8em; }
+  #world_popup_entries_list .mt-wi-col-depth { width: 2.5em; }
+  #world_popup_entries_list .mt-wi-col-role { width: 5.5em; }
+  #world_popup_entries_list .mt-wi-col-lifetime { width: 4em; }
+  #world_popup_entries_list .mt-wi-col-num { width: 3.5em; }
+  #WIEntryHeaderTitlesPC small { white-space: nowrap; }
 }
 #WorldInfo select.mt-multi {
   min-height: 4.5em;
@@ -675,6 +758,9 @@ input.mt-num {
 #mt-extension-manager .extensions_toolbar input { min-width: 120px; width: auto; }
 #mt-extension-manager .extensions_toolbar select { width: auto; max-width: 100%; }
 #mt-extension-manager .extension_actions { flex-shrink: 0; }
+#mt-extension-manager .mt-ext-install { gap: 6px; padding: 8px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 8px; }
+#mt-extension-manager .mt-ext-install .info-block { margin: 0; }
+#mt-extension-manager .mt-ext-install .menu_button { width: auto; white-space: nowrap; }
 #clickSlidersTips {
   text-align: center;
   padding: 0 30px;
@@ -760,6 +846,13 @@ input.mt-num {
   #qr--settings #qr--set-qrList .qr--set-item .qr--content > .qr--set-itemMessage { flex: 1 1 100%; }
 }
 #action-loader-overlay { display: none; position: fixed; inset: 0; z-index: 9998; background: var(--black50a, #0008); align-items: center; justify-content: center; font-size: 3em; }
+.mt-temp-chat-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; font-size: 0.85em; border-bottom: 1px solid var(--SmartThemeBorderColor); }
+.mt-temp-chat-status > span { flex: 1; min-width: 180px; }
+.mt-temp-chat-status .menu_button { margin: 0; width: auto; white-space: nowrap; }
 #action-loader-overlay.active { display: flex; }
 .action-loader-toast { position: fixed; right: 20px; bottom: 20px; z-index: 9999; display: flex; gap: 10px; align-items: center; padding: 12px; border-radius: 8px; background: var(--SmartThemeBlurTintColor); border: 1px solid var(--SmartThemeBorderColor); }
 .action-loader-toast[hidden] { display: none; }
+
+/* Vector Storage: messages in the chat's vector index ("View stats"), as ST's vectors/style.css */
+.mes.vectorized .name_text::after { content: '🟢'; margin-left: 5px; }
+.mt-vectors .flex-container > .flex-container.flexFlowColumn { flex: 1; min-width: 7em; }

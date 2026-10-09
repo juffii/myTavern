@@ -1,5 +1,6 @@
 import type { CardBook, Character, CharacterData, WorldBook, WorldEntry } from './types';
 import { WILogic, WIPosition } from './types';
+import { migrateWorldLifecycle } from '../prompt/lifecycle';
 
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : v == null ? fallback : String(v));
 const arr = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
@@ -71,6 +72,7 @@ export const DEFAULT_WEIGHT = 100;
 
 /** Fill an entry with ST's defaults so the scanner can rely on every field existing. */
 export function normalizeWorldEntry(e: Partial<WorldEntry>, uid: number): WorldEntry {
+  e = migrateWorldLifecycle(e);
   return {
     ...e,
     uid: typeof e.uid === 'number' ? e.uid : uid,

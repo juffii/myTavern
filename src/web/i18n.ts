@@ -36,6 +36,19 @@ export function translate(text: string): string {
   return dict[text] ?? text;
 }
 
+/** ST i18n.js `t`: a template tag (or plain string) looked up with `${n}` placeholders, then filled in. */
+export function translateTemplate(strings: TemplateStringsArray | string, ...values: unknown[]): string {
+  if (typeof strings === 'string') return translate(strings);
+  const key = strings.reduce((out, s, i) => out + s + (i < values.length ? `\${${i}}` : ''), '');
+  return translate(key).replace(/\$\{(\d+)\}/g, (_, i) => String(values[Number(i)]));
+}
+
+/** ST addLocaleData: extension strings for a locale; only the page's language is kept. */
+export function addLocaleData(locale: string, data: Record<string, string>): void {
+  if (String(locale).toLowerCase() !== lang.toLowerCase() || !data || typeof data !== 'object') return;
+  for (const [key, value] of Object.entries(data)) if (!(key in dict) && typeof value === 'string') dict[key] = value;
+}
+
 /** ST applyLocale: `data-i18n="key"` sets the text, `[attr]key` an attribute; parts are `;`-separated. */
 export function applyLocale(root: ParentNode = document): void {
   for (const el of root.querySelectorAll<HTMLElement>('[data-i18n]')) {

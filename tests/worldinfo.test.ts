@@ -13,10 +13,9 @@ function scan(entries: any[], patch: Partial<WIScanInput> = {}) {
 }
 
 describe('world-book activation compatibility', () => {
-  it('keeps old blue depth before history and stores the new after position separately', () => {
+  it('retains in-chat entries with message depth and migrates the old after position', () => {
     const r = scan([{ constant: true, position: 4, depth: 0, content: 'Before' }, { constant: true, position: 4, depth: 99, content: 'After', mytavern: { historyPosition: 'after' } }]);
-    expect(r.historyBefore.map(e => e.content)).toEqual(['Before']);
-    expect(r.historyAfter.map(e => e.content)).toEqual(['After']);
+    expect(r.inChat.map(e => [e.content, e.depth])).toEqual([['After', 0], ['Before', 0]]);
     expect(r.depthEntries).toEqual([]);
   });
 
@@ -25,6 +24,12 @@ describe('world-book activation compatibility', () => {
     expect(r.conditional.map(e => e.content)).toEqual(['Green']);
     expect(r.outlets.Town).toEqual(['Outlet']);
     expect(r.examples).toEqual([]);
+  });
+
+  it('attaches green entries regardless of their saved message depth and identity', () => {
+    const r = scan([{ key: ['dragon'], position: 4, depth: 99, role: 2, content: 'Green' }]);
+    expect(r.conditional.map(e => e.content)).toEqual(['Green']);
+    expect(r.inChat).toEqual([]);
   });
 
   it('reuses the owning user activation without rechecking probability or evaluating its snapshot', () => {

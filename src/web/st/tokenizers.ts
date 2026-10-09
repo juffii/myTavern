@@ -1,4 +1,4 @@
-import { configureTokenizers, encodeText, decodeText, getTokenizerModel, isTiktokenModel, tokenizerModelForType, tokenizers } from '@core/tokens';
+import { configureTokenizers, encodeText, decodeText, getTokenizerModel, hasLocalTokenizer, isTiktokenModel, registerTokenizer, tokenizerModelForType, tokenizers } from '@core/tokens';
 import { promptState as st } from './state';
 
 // Model + exact text keys prevent stale counts after editing text or switching profiles.
@@ -25,11 +25,36 @@ function validate(result: any): number[] {
   if (!Array.isArray(result.ids) || !result.ids.every((id: unknown) => typeof id === 'number' && Number.isInteger(id))) throw new Error('Invalid tokenizer response');
   return result.ids;
 }
+const browserLoads = new Map<string, Promise<void>>();
+/**
+ * Load a model's tokenizer into the page so counts no longer go to the server. Until it is ready
+ * (or for SentencePiece models, which stay on the server) counting falls back to server requests.
+ */
+export function preloadTokenizer(model = activeTokenizerModel()): Promise<void> {
+  model = getTokenizerModel(model);
+  if (isTiktokenModel(model) || hasLocalTokenizer(model)) return Promise.resolve();
+  let task = browserLoads.get(model);
+  if (!task) {
+    task = (async () => {
+      const [{ Tokenizer }, response] = await Promise.all([import('@agnai/web-tokenizers'), fetch(`/api/tokenizers/${encodeURIComponent(model)}/json`)]);
+      if (response.status === 404) return;
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const instance = await Tokenizer.fromJSON(await response.arrayBuffer());
+      registerTokenizer(model, text => Array.from(instance.encode(text)), ids => instance.decode(Int32Array.from(ids)));
+    })().catch(error => {
+      browserLoads.delete(model);
+      console.warn(`[tokenizer] ${model} could not load in the browser; counting on the server`, error);
+    });
+    browserLoads.set(model, task);
+  }
+  return task;
+}
 export function installTokenizers(): void {
   configureTokenizers(activeTokenizerModel, (text, model) => {
     const key = keyOf(model, text);
     const cached = cache.get(key);
     if (cached) return cached;
+    void preloadTokenizer(model);
     // ST's synchronous compatibility API also uses a synchronous server request.
     const request = new XMLHttpRequest();
     request.open('POST', endpoint(model), false);
@@ -41,7 +66,11 @@ export function installTokenizers(): void {
 }
 export async function encodeTextAsync(text: string, model = activeTokenizerModel()): Promise<number[]> {
   model = getTokenizerModel(model);
-  if (!text || isTiktokenModel(model)) return encodeText(text, model);
+  if (!text || isTiktokenModel(model) || hasLocalTokenizer(model)) return encodeText(text, model);
+  // Profile switches and asynchronous display counts must also load the browser tokenizer.
+  // SentencePiece models (404) and failed loads retain the asynchronous server fallback.
+  await preloadTokenizer(model);
+  if (hasLocalTokenizer(model)) return encodeText(text, model);
   const key = keyOf(model, text);
   const cached = cache.get(key);
   if (cached) return [...cached];
@@ -62,7 +91,7 @@ export function getTextTokens(type: number, text: string): Promise<number[]> {
 }
 export async function decodeTextAsync(ids: number[], model = activeTokenizerModel()): Promise<string> {
   model = getTokenizerModel(model);
-  if (!ids.length || isTiktokenModel(model)) return decodeText(ids, model);
+  if (!ids.length || isTiktokenModel(model) || hasLocalTokenizer(model)) return decodeText(ids, model);
   const response = await fetch(`/api/tokenizers/${encodeURIComponent(model)}/decode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
   if (!response.ok) throw new Error(`Tokenizer ${model} failed: ${await response.text()}`);
   const result = await response.json();

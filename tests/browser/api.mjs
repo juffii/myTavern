@@ -27,10 +27,15 @@ const upstream = http.createServer(async (req, res) => {
 });
 await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${upstream.address().port}`;
-fs.writeFileSync(path.join(stDir, 'settings.json'), JSON.stringify({ main_api: 'openai', oai_settings: { chat_completion_source: 'custom', custom_url: `${base}/good`, custom_model: 'model-b' } }));
+// myTavern imports no connections from SillyTavern: start from an unsaved custom connection of its own
+fs.mkdirSync(path.join(root, 'app'), { recursive: true });
+fs.writeFileSync(path.join(root, 'app', 'settings.json'), JSON.stringify({ version: 2, connectionUiVersion: 2, activeProfile: 'fixture', profiles: [
+  { id: 'fixture', name: 'Fixture', provider: 'openai', source: 'custom', baseUrl: `${base}/good`, model: 'model-b', toolMode: 'native', postProcessing: 'none' },
+  { id: 'mock', name: 'Mock (offline test)', provider: 'mock', source: 'mock', baseUrl: '', model: 'mock', toolMode: 'native', postProcessing: 'none' },
+] }));
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(root, 'app'), MYTAVERN_PORT: '0' },
+  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(root, 'app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' },
 });
 let browser, page;
 try {
@@ -148,7 +153,7 @@ try {
   await page.locator('.manage-api-keys').click();
   await page.locator('dialog[open] .secretKeyManager').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.secretKeyManagerItem').count(), 1);
-  await page.locator('.secretKeyManagerItem button').filter({ hasText: /^Delete$/ }).click();
+  await page.locator('.secretKeyManagerItem button[title="Delete"]').click();
   await page.locator('dialog[open] .popup-button-cancel').last().click();
   await page.waitForFunction(() => document.querySelectorAll('dialog[open]').length === 1);
   assert.equal(await page.locator('.secretKeyManagerItem').count(), 1, 'Cancelling key deletion keeps the key');
@@ -186,9 +191,9 @@ try {
   assert(!(await settings()).profiles.some(p => p.id === copyId));
   await page.locator('#connection_profiles').selectOption(originalId); await idle(); await connected();
   await page.locator('.manage-api-keys').click(); await page.locator('dialog[open] .secretKeyManager').waitFor({ state: 'visible' });
-  await page.locator('.secretKeyManager > button').click();
-  await page.locator('dialog[open] .popup-input').last().fill('fixture-second-key'); await closePopup();
-  await page.locator('dialog[open] .popup-input').last().fill('Second Key'); await closePopup();
+  await page.locator('.secretKeyManagerActions button').click();
+  await page.locator('dialog[open] .popup-input').last().fill('fixture-second-key');
+  await page.locator('dialog[open] #newSecretLabel').fill('Second Key'); await closePopup();
   await page.waitForFunction(() => document.querySelector('.secretKeyManagerList')?.textContent.includes('Second Key'));
   await closePopup();
   await page.locator('#reload_connection_profile').click(); await idle(); await connected();
@@ -211,7 +216,59 @@ try {
   assert.deepEqual(errors, []);
   assert(!(JSON.stringify(await settings())).includes('fixture-key-one'), 'Public settings never expose secret values');
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().onlineStatus), 'Valid');
-  console.log(JSON.stringify({ checks: 'profiles, keys, source isolation, proxy, models, extra parameters, test failure, cancellation, auto-connect, mobile', requests: requests.length, screenshots: root, errors }));
+  // A cold non-OpenAI tokenizer on a slow cloud link must not block the whole phone page.
+  await data.savePreset('Default', { prompts: [{ identifier: 'phone-prompt', role: 'system', content: 'Phone prompt' }],
+    prompt_order: [{ character_id: 100001, order: [{ identifier: 'phone-prompt', enabled: true }] }], openai_max_context: 16000, openai_max_tokens: 1000 });
+  const phoneSettings = await settings();
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+    autoConnect: false, activeProfile: originalId, profiles: [...phoneSettings.profiles, {
+      id: 'phone-gemini', name: 'Phone Gemini', provider: 'openai', source: 'custom', baseUrl: `${base}/good`, model: 'gemini-2.5-pro',
+    }, {
+      id: 'phone-claude', name: 'Phone Claude', provider: 'openai', source: 'custom', baseUrl: `${base}/good`, model: 'claude-sonnet-4-5',
+    }],
+    personas: phoneSettings.personas.map(p => ({ ...p, description: 'Phone persona' })),
+  }) });
+  await page.addInitScript(() => {
+    window.__syncTokenizerRequests = [];
+    const open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, async = true, ...rest) {
+      if (async === false && String(url).includes('/api/tokenizers/')) window.__syncTokenizerRequests.push(String(url));
+      return open.call(this, method, url, async, ...rest);
+    };
+  });
+  let releaseTokens;
+  const tokenGate = new Promise(resolve => { releaseTokens = resolve; });
+  let tokenRequests = 0;
+  await page.route('**/api/tokenizers/gemma/encode', async route => {
+    ++tokenRequests;
+    await tokenGate;
+    await route.fulfill({ json: { ids: Array(route.request().postDataJSON().text.length).fill(1) } });
+  });
+  await page.reload();
+  await page.waitForFunction(() => window.SillyTavern?.getContext().characters.length > 0);
+  await page.locator('#API-status-top').click();
+  try {
+    await page.locator('#connection_profiles').selectOption('phone-gemini', { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector('#custom_model_id')?.value === 'gemini-2.5-pro', null, { timeout: 5000 });
+    // Token requests are still held open, yet an unrelated drawer can already be opened.
+    await page.waitForFunction(() => document.querySelector('#connection_profiles')?.value === 'phone-gemini');
+    await page.locator('#ai-config-button .drawer-toggle').click({ timeout: 5000 });
+    assert(tokenRequests > 0, 'The regression must exercise a cold remote tokenizer');
+    assert.deepEqual(await page.evaluate(() => window.__syncTokenizerRequests), [], 'UI token counts never issue synchronous network requests');
+  } finally { releaseTokens(); }
+  await page.waitForFunction(() => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === '17');
+  let claudeServerCounts = 0;
+  await page.route('**/api/tokenizers/claude/encode', async route => { ++claudeServerCounts; await route.continue(); });
+  const browserTokenizerLoad = page.waitForResponse(r => r.url().endsWith('/api/tokenizers/claude/json') && r.ok());
+  await page.locator('#API-status-top').click();
+  await page.locator('#connection_profiles').selectOption('phone-claude');
+  await browserTokenizerLoad;
+  const claudeTokens = await fetch(`${url}/api/tokenizers/claude/encode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '\n\nHuman: Phone prompt' }) }).then(r => r.json());
+  await page.waitForFunction(expected => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === String(expected), Math.max(0, claudeTokens.ids.length - 1));
+  assert.equal(claudeServerCounts, 0, 'Switching to Claude loads its browser tokenizer before counting, without server encode requests');
+  assert.deepEqual(await page.evaluate(() => window.__syncTokenizerRequests), []);
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({ checks: 'profiles, keys, source isolation, proxy, models, extra parameters, test failure, cancellation, auto-connect, mobile, cold tokenizer responsiveness', requests: requests.length, screenshots: root, errors }));
 } catch (err) {
   console.error('API browser failure:', err);
   if (page) {

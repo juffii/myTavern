@@ -58,6 +58,9 @@ export function registerTokenizer(model: string, encode: (text: string) => numbe
   localEncoders.set(model, encode);
   if (decode) localDecoders.set(model, decode);
 }
+export function hasLocalTokenizer(model: string): boolean {
+  return localEncoders.has(getTokenizerModel(model));
+}
 export function isTiktokenModel(model: string): boolean {
   return model.startsWith('gpt-') || model === 'gpt2';
 }
@@ -90,23 +93,23 @@ export interface TokenMessage {
   role?: string; content?: string | null; name?: string; tool_calls?: unknown;
   tool_call_id?: string; blocks?: unknown; reasoning?: string;
 }
-export function countMessageTokens(m: TokenMessage, model?: string): number {
+export function countMessageTokens(m: TokenMessage, model?: string, count = countTokens): number {
   const selected = getTokenizerModel(model ?? currentModel());
   const content = (m.blocks ? JSON.stringify(m.blocks) : m.content ?? '')
     + (m.tool_calls ? JSON.stringify(m.tool_calls) : '') + (m.reasoning ?? '');
   if (isTiktokenModel(selected)) {
     const legacy = selected === 'gpt-3.5-turbo-0301';
-    return (legacy ? 4 + 9 : 3) + countTokens(m.role ?? '', selected)
-      + countTokens(m.blocks ? JSON.stringify(m.blocks) : m.content ?? '', selected)
-      + countTokens(m.tool_calls ? JSON.stringify(m.tool_calls) : '', selected) + countTokens(m.reasoning, selected)
-      + (m.name ? countTokens(m.name, selected) + (legacy ? -1 : 1) : 0)
-      + countTokens(m.tool_call_id, selected);
+    return (legacy ? 4 + 9 : 3) + count(m.role ?? '', selected)
+      + count(m.blocks ? JSON.stringify(m.blocks) : m.content ?? '', selected)
+      + count(m.tool_calls ? JSON.stringify(m.tool_calls) : '', selected) + count(m.reasoning, selected)
+      + (m.name ? count(m.name, selected) + (legacy ? -1 : 1) : 0)
+      + count(m.tool_call_id, selected);
   }
   if (['llama', 'mistral', 'yi', 'gemma', 'jamba', 'nerdstash', 'nerdstash_v2'].includes(selected)) {
-    return Math.max(0, countTokens([m.role, content, m.name, m.tool_call_id].filter(x => x !== undefined).join('\n\n'), selected) - 3);
+    return Math.max(0, count([m.role, content, m.name, m.tool_call_id].filter(x => x !== undefined).join('\n\n'), selected) - 3);
   }
   // ST counts each message through its legacy Claude conversion: the first role becomes user.
-  return Math.max(0, countTokens(`\n\nHuman: ${m.name ? `${m.name}: ` : ''}${content}`, selected) - (selected === 'claude' ? 1 : 3));
+  return Math.max(0, count(`\n\nHuman: ${m.name ? `${m.name}: ` : ''}${content}`, selected) - (selected === 'claude' ? 1 : 3));
 }
 export function countMessagesTokens(messages: TokenMessage[], model?: string): number {
   return 3 + messages.reduce((total, m) => total + countMessageTokens(m, model), 0);

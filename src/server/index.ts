@@ -4,49 +4,105 @@ import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { serve } from '@hono/node-server';
 import { streamSSE } from 'hono/streaming';
+import { basicAuth } from 'hono/basic-auth';
+import sharp from 'sharp';
+import { createHash } from 'node:crypto';
+import { HTTPException } from 'hono/http-exception';
 import { loadConfig } from './config';
 import { TokenizerService } from './tokenizers';
 import { getTokenizerModel } from '../core/tokens';
-import { PathError, STData, contentTypeFor, safeJoin, sanitizeFileName } from './stdata';
+import { PathError, contentTypeFor, safeJoin, sanitizeFileName } from './stdata';
+import { Library } from './library';
 import { SettingsStore, normalizeProfiles, type AppSettings } from './settings';
 import { readCardFromPng } from './png';
 import { normalizeCard } from '../core/st/card';
 import { streamOpenAI, listOpenAIModels } from './llm/openai';
 import { streamAnthropic, listAnthropicModels } from './llm/anthropic';
-import { COMPLETION_SOURCES, normalizeEndpoint, sourceOf } from '../core/llm/connections';
+import { COMPLETION_SOURCES, inlineProfile, normalizeEndpoint, sourceOf, type InlineConnection } from '../core/llm/connections';
 import { streamMock } from './llm/mock';
 import type { ConnectionProfile, LLMRequest, LLMStreamEvent } from '../core/llm/types';
 import type { Character, ChatHeader, ChatMessage } from '../core/st/types';
 import { youtubeTranscript } from './transcript';
+import { UsageLedger } from './usage';
+import { PricingStore } from './pricing';
+import { CacheRuleMonitor } from './cache-rule-monitor';
+import { lookupCatalog, searchCatalog, type UsedModel } from '../core/context/pricing';
+import { identifyConnection, priceProviders } from '../core/llm/connection-id';
+import { setUserCacheRules } from '../core/context/cache-rules';
+import { normalizeUserCacheRules } from '../core/context/cache-user-rules';
+import { UsageCollector } from '../core/context/usage';
+import { GenerationLog } from './log';
+import { registerVectorRoutes } from './vectors';
+import { ExtensionError, deleteExtension, discoverExtensions, extensionVersion, findLibBundle, installExtension, stModuleShim, updateExtension } from './extensions';
+import { SpriteStore, spriteRoutes } from './sprites';
 
 const config = loadConfig();
 const backupRoot = path.join(config.dataDir, 'backups');
-const st = new STData(config.stDataDir, backupRoot);
+// myTavern's own data; SillyTavern's characters, world books and presets show through read-only
+const library = new Library(path.join(config.dataDir, 'library'), backupRoot, config.stDataDir);
 const settings = new SettingsStore(config.dataDir);
-await settings.load(st);
+await settings.load(library.source);
+setUserCacheRules(settings.data.cacheRules);
 const chatBackupDir = path.join(backupRoot, 'chats');
+const extensionsDir = path.join(config.dataDir, 'extensions');
+const usageLedger = new UsageLedger(path.join(config.dataDir, 'usage'));
+const pricing = new PricingStore(config.dataDir);
+const cacheRuleMonitor = new CacheRuleMonitor(config.dataDir);
+cacheRuleMonitor.startAuto();
+/** Models used in the last 30 days (the ones a "common models" sync prices), with the price providers of their connections. */
+const usedModels = async (): Promise<UsedModel[]> => (await usageLedger.list(Date.now() - 30 * 86400000))
+  .flatMap(r => [r.responseModel, r.model].filter((m): m is string => !!m && m !== 'mock').map(model => ({ model, providers: priceProviders(r.service, r.host) })));
+pricing.startAuto(usedModels);
+fs.mkdirSync(extensionsDir, { recursive: true });
 
+const genLogDir = path.join(config.dataDir, 'logs', 'generations');
+const genLog = config.logGenerations === 'off' ? null : new GenerationLog(config.logGenerations, genLogDir);
 const app = new Hono();
 const tokenizerService = new TokenizerService(config);
 
 app.onError((err, c) => {
+  if (err instanceof HTTPException) return err.getResponse();
   if (err instanceof PathError) return c.json({ error: err.message }, 400);
+  if (err instanceof ExtensionError) return c.json({ error: err.message }, err.status);
   if ((err as NodeJS.ErrnoException).code === 'ENOENT') return c.json({ error: 'not found' }, 404);
   console.error('[server]', err);
   return c.json({ error: (err as Error).message }, 500);
 });
 
-// only accept requests from the local UI (blocks cross-site requests from other origins)
+const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
+if (!config.auth && !LOOPBACK_HOSTS.includes(config.host)) {
+  console.error(`config.json sets "host": "${config.host}", which lets other devices reach myTavern, but no password is set.
+Add "auth": { "username": "...", "password": "..." } to config.json, or set "host" back to "127.0.0.1".`);
+  process.exit(1);
+}
+// one password for the UI and the API; the browser remembers it for the whole site, frames included
+if (config.auth) app.use('*', basicAuth({ username: config.auth.username, password: config.auth.password, realm: 'myTavern' }));
+
+// only accept requests from the UI itself (blocks cross-site requests from other origins)
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+const sameOrigin = (origin: string, c: Context) => {
+  try {
+    const host = new URL(origin).host;
+    return host === c.req.header('host') || host === c.req.header('x-forwarded-host');
+  } catch { return false; }
+};
 app.use('/api/*', async (c, next) => {
   const origin = c.req.header('origin');
-  if (origin && origin !== 'null' && !LOCAL_ORIGIN.test(origin) && config.host === '127.0.0.1') {
+  if (origin && origin !== 'null' && !LOCAL_ORIGIN.test(origin) && !sameOrigin(origin, c)) {
     return c.json({ error: 'forbidden origin' }, 403);
   }
   await next();
 });
 
 // ---- static files -----------------------------------------------------------
+app.route('/api/sprites', spriteRoutes(new SpriteStore(library.dir('characters'), config.stDataDir ? library.source.dir('characters') : undefined)));
+app.get('/api/cache-rules/status', c => c.json(cacheRuleMonitor.status()));
+app.post('/api/cache-rules/check', async c => c.json(await cacheRuleMonitor.check()));
+app.patch('/api/cache-rules/status', async c => {
+  const body = await c.req.json();
+  if (typeof body.auto !== 'boolean') return c.json({ error: 'auto must be boolean' }, 400);
+  return c.json(cacheRuleMonitor.setAuto(body.auto));
+});
 
 const TEXT_TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
@@ -105,23 +161,62 @@ function mount(prefix: string, dirs: () => string[], cache?: string) {
 const stPublic = () => (config.stRootDir ? path.join(config.stRootDir, 'public') : '');
 // SillyTavern's own front-end assets: stylesheets, fonts, icons, libraries
 for (const p of ['/css', '/webfonts', '/img', '/lib', '/locales', '/sounds']) mount(p, () => [stPublic() && path.join(stPublic(), p.slice(1))], 'max-age=3600');
-// extensions: user-installed (data/<user>/extensions) first, then global ones
-mount('/scripts/extensions/third-party', () => [st.dir('extensions'), stPublic() && path.join(stPublic(), 'scripts', 'extensions', 'third-party')], 'max-age=3600');
-// ST's built-in extensions (quick-reply / regex stylesheets and templates)
-mount('/scripts/extensions', () => [stPublic() && path.join(stPublic(), 'scripts', 'extensions')], 'max-age=3600');
+// third-party extensions: myTavern's own, independent of SillyTavern's extension folders
+mount('/scripts/extensions/third-party', () => [extensionsDir], 'no-cache');
+const shimResponse = (c: Context, code: string | null) => (code === null ? c.notFound() : c.body(code, 200, { 'Content-Type': TEXT_TYPES['.js'], 'Cache-Control': 'no-cache' }));
+// ST's scripts: the modules extensions import are answered by myTavern (./extensions.ts); other files
+// (templates, the stylesheets of ST's own extensions) are served as they are
+app.get('/scripts/*', async c => {
+  const rel = decodeURIComponent(new URL(c.req.url).pathname.slice('/scripts/'.length));
+  const file = stPublic() ? resolveUnder(path.join(stPublic(), 'scripts'), rel) : null;
+  if (!file) return c.notFound();
+  if (/\.m?js$/i.test(rel)) return shimResponse(c, await stModuleShim(file, `scripts/${rel}`));
+  return (await sendFile(c, file, 'max-age=3600')) ?? c.notFound();
+});
+app.get('/script.js', async c => shimResponse(c, stPublic() ? await stModuleShim(path.join(stPublic(), 'script.js'), 'script.js') : null));
+app.get('/lib.js', async c => {
+  const bundle = await findLibBundle([config.stDataDir && path.join(path.dirname(config.stDataDir), '_webpack'), ...(config.stRootDir ? ['data', 'dist'].map(dir => path.join(config.stRootDir, dir, '_webpack')) : [])]);
+  if (bundle) return (await sendFile(c, bundle, 'no-cache')) ?? c.notFound();
+  return shimResponse(c, stPublic() ? await stModuleShim(path.join(stPublic(), 'lib.js'), 'lib.js') : null);
+});
 app.get('/style.css', async c => (await sendFile(c, stPublic() && path.join(stPublic(), 'style.css'), 'max-age=3600')) ?? c.text('', 404));
 // user content at ST's URLs
-mount('/characters', () => [st.dir('characters')]);
-mount('/User Avatars', () => [st.dir('User Avatars')]);
-mount('/backgrounds', () => [st.dir('backgrounds')], 'max-age=3600');
-mount('/user/images', () => [st.dir(path.join('user', 'images'))]);
-mount('/user/files', () => [st.dir(path.join('user', 'files'))]);
+mount('/characters', () => [library.dir('characters'), library.source.dir('characters')]);
+mount('/User Avatars', () => [library.dir('User Avatars')]);
+mount('/backgrounds', () => [library.dir('backgrounds')], 'max-age=3600');
+mount('/user/images', () => [library.dir(path.join('user', 'images'))]);
+mount('/user/files', () => [library.dir(path.join('user', 'files'))]);
 
+// card art is often several MB; lists and chat show it small, so send a resized copy (cached on disk)
+const THUMB_BOX = { avatar: [400, 600], persona: [400, 600], bg: [480, 270] } as const;
+const thumbDir = path.join(config.dataDir, '_cache', 'thumbnails');
+async function sendThumbnail(c: Context, full: string | null, box: readonly [number, number]): Promise<Response | null> {
+  if (!full) return null;
+  let stat;
+  try { stat = await fsp.stat(full); } catch { return null; }
+  if (!stat.isFile()) return null;
+  const cached = path.join(thumbDir, `${createHash('sha1').update(`${full}|${stat.size}|${stat.mtimeMs}|${box}`).digest('hex')}.webp`);
+  try {
+    return c.body(await fsp.readFile(cached), 200, { 'Content-Type': 'image/webp', 'Cache-Control': 'max-age=300' });
+  } catch { /* not made yet */ }
+  try {
+    // read it ourselves: sharp keeps the files it opens, and Windows then cannot delete or replace them
+    const buf = await sharp(await fsp.readFile(full)).rotate().resize(box[0], box[1], { fit: 'inside', withoutEnlargement: true }).webp({ quality: 85 }).toBuffer();
+    await fsp.mkdir(thumbDir, { recursive: true });
+    await fsp.writeFile(cached, buf);
+    return c.body(buf, 200, { 'Content-Type': 'image/webp', 'Cache-Control': 'max-age=300' });
+  } catch {
+    return sendFile(c, full); // an image sharp cannot read goes out as is
+  }
+}
 app.get('/thumbnail', async c => {
   const type = c.req.query('type') ?? 'avatar';
   const file = c.req.query('file') ?? '';
-  const dir = type === 'persona' ? 'User Avatars' : type === 'bg' ? 'backgrounds' : 'characters';
-  const res = await sendFile(c, safeJoin(st.dir(dir), file));
+  const full = type === 'persona' ? safeJoin(library.dir('User Avatars'), file) : type === 'bg' ? safeJoin(library.dir('backgrounds'), file) : library.avatarPath(file);
+  // full=1: the original image, for copying it (duplicate persona, character to persona)
+  const send = (p: string | null) => (c.req.query('full') ? sendFile(c, p) : sendThumbnail(c, p, THUMB_BOX[type as keyof typeof THUMB_BOX] ?? THUMB_BOX.avatar));
+  // a persona without an image (e.g. one made before its image was uploaded) gets ST's default
+  const res = (await send(full)) ?? (type === 'persona' && stPublic() ? await send(path.join(stPublic(), 'img', 'user-default.png')) : null);
   return res ?? c.text('not found', 404);
 });
 
@@ -141,6 +236,13 @@ app.post('/api/tokenizers/:tokenizer/encode', async c => {
   if (typeof body.text !== 'string') return c.json({ error: 'text must be a string' }, 400);
   const ids = await tokenizerService.encode(body.text, model);
   return c.json({ ids, count: ids.length });
+});
+// lets the browser count tokens itself: over a remote link every server round trip freezes the page
+app.get('/api/tokenizers/:tokenizer/json', async c => {
+  const name = c.req.param('tokenizer');
+  if (getTokenizerModel(name) !== name) return c.json({ error: 'Unknown tokenizer' }, 400);
+  const file = await tokenizerService.jsonPath(name);
+  return (await sendFile(c, file, 'private, max-age=86400')) ?? c.json({ error: 'not available in the browser' }, 404);
 });
 app.post('/api/tokenizers/:tokenizer/decode', async c => {
   const body = await c.req.json();
@@ -167,11 +269,7 @@ app.get('/version', async c => {
 async function keyForUrl(baseUrl: string): Promise<string | null> {
   const norm = (u: string) => u.replace(/\/+$/, '').toLowerCase();
   for (const p of settings.data.profiles) {
-    if (p.baseUrl && norm(p.baseUrl) === norm(baseUrl)) return settings.resolveKey(p, st);
-  }
-  if (st.available) {
-    const s = await st.settingsSummary();
-    if (s.connection.customUrl && norm(s.connection.customUrl) === norm(baseUrl)) return st.secret('api_key_custom');
+    if (p.baseUrl && norm(p.baseUrl) === norm(baseUrl)) return settings.resolveKey(p);
   }
   return null;
 }
@@ -223,7 +321,7 @@ app.post('/api/backends/chat-completions/generate', async c => {
     const endpoint = source === 'claude' ? await resolveSTEndpoint(body) : { url: '', key: null };
     const profile: ConnectionProfile = { ...(selected ?? {}), id: selected?.id ?? '', name: 'Custom request', provider: source === 'mock' ? 'mock' : 'anthropic', source, baseUrl: endpoint.url, model: body.model ?? selected?.model ?? '' };
     const request: LLMRequest = { ...body, model: profile.model, messages: (body.messages ?? []).map((m: any) => ({ ...m, content: typeof m.content === 'string' ? m.content : '', ...(Array.isArray(m.content) ? { blocks: m.content } : {}), tool_calls: m.tool_calls?.map((t: any) => ({ id: t.id, name: t.function?.name ?? t.name, arguments: t.function?.arguments ?? t.arguments })) })), tools: body.tools?.map((t: any) => t.function ?? t) };
-    const events = () => streamFor(profile, endpoint.key, request, controller.signal);
+    const events = () => recorded(streamFor(profile, endpoint.key, request, controller.signal), profile, request, { source: 'st-api' }, controller.signal);
     if (body.stream) return streamSSE(c, async stream => {
       stream.onAbort(() => controller.abort());
       for await (const ev of events()) {
@@ -250,6 +348,7 @@ app.post('/api/backends/chat-completions/generate', async c => {
   if (body.json_schema) out.response_format = { type: 'json_schema', json_schema: body.json_schema };
   const controller = new AbortController();
   c.req.raw.signal.addEventListener('abort', () => controller.abort());
+  const log = genLog?.start({ source: 'st-api', provider: 'passthrough', model: String(out.model ?? ''), messages: Array.isArray(out.messages) ? out.messages : [], tools: out.tools as unknown[] | undefined });
   const res = await fetch(`${url}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
@@ -258,32 +357,153 @@ app.post('/api/backends/chat-completions/generate', async c => {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
+    log?.event({ type: 'error', message: `${res.status} ${text.slice(0, 500)}` });
+    log?.end(false);
     return c.json({ error: { message: `${res.status} ${text.slice(0, 500)}` } }, res.status as any);
   }
+  // the body streams straight through, so only the request is logged
+  log?.end(false, true);
   return new Response(res.body, { status: 200, headers: { 'Content-Type': res.headers.get('content-type') ?? 'application/json' } });
 });
 
 app.post('/api/worldinfo/get', async c => {
   const { name } = await c.req.json<{ name: string }>();
-  const w = await st.getWorld(name);
+  const w = await library.getWorld(name);
   return c.json(w ?? {});
 });
 app.post('/api/worldinfo/edit', async c => {
   const { name, data } = await c.req.json<{ name: string; data: any }>();
-  await st.saveWorld(name, data);
+  await library.saveWorld(name, data);
   return c.json({ ok: true });
 });
-app.post('/api/worldinfo/list', async c => c.json((await st.listWorlds()).map(n => ({ file_id: n, name: n }))));
-app.post('/api/characters/all', async c => c.json(await st.listCharacters()));
+app.post('/api/worldinfo/list', async c => c.json((await library.listWorlds()).map(n => ({ file_id: n, name: n }))));
+app.post('/api/characters/all', async c => c.json(await library.listCharacters()));
 app.post('/api/characters/get', async c => {
   const { avatar_url } = await c.req.json<{ avatar_url: string }>();
-  return c.json(await st.readRawCard(avatar_url));
+  return c.json(await library.readRawCard(avatar_url));
+});
+// a chat as ST's JSONL lines: [header, ...messages]; {} when there is none
+app.post('/api/chats/get', async c => {
+  const { avatar_url, file_name } = await c.req.json<{ avatar_url?: string; file_name?: string }>();
+  if (!avatar_url || !file_name) return c.json({});
+  try {
+    const { header, messages } = await library.readChat(String(avatar_url), String(file_name).replace(/\.jsonl$/, ''));
+    return c.json([header, ...messages]);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return c.json({});
+    throw err;
+  }
+});
+app.post('/api/chats/save', async c => {
+  const { avatar_url, file_name, chat } = await c.req.json<{ avatar_url?: string; file_name?: string; chat?: unknown }>();
+  if (!avatar_url || !file_name) return c.json({ error: 'avatar_url and file_name required' }, 400);
+  if (!Array.isArray(chat) || !chat.length) return c.json({ error: "The request's body.chat is not an array." }, 400);
+  const [header, ...messages] = chat as [ChatHeader, ...ChatMessage[]];
+  await library.writeChat(String(avatar_url), String(file_name).replace(/\.jsonl$/, ''), header, messages, chatBackupDir);
+  return c.json({ ok: true });
+});
+// files and images extensions store, served back under /user/files and /user/images
+const assetName = (name: string) => !!name && !name.startsWith('.') && !/[\\/:*?"<>|\x00-\x1f]/.test(name);
+app.post('/api/files/upload', async c => {
+  const { name, data } = await c.req.json<{ name?: string; data?: string }>();
+  if (!name) return c.text('No upload name specified', 400);
+  if (!data) return c.text('No upload data specified', 400);
+  if (!assetName(name)) return c.text('Invalid file name', 400);
+  const dir = library.dir(path.join('user', 'files'));
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, name), Buffer.from(data, 'base64'));
+  return c.json({ path: `user/files/${name}` });
+});
+const MEDIA_EXTENSIONS = ['bmp', 'png', 'jpg', 'webp', 'jpeg', 'jfif', 'gif', 'mp4', 'avi', 'mov', 'wmv', 'flv', 'webm', '3gp', 'mkv', 'mpg', 'mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a', 'aiff'];
+app.post('/api/images/upload', async c => {
+  const { image, format, ch_name, filename } = await c.req.json<{ image?: string; format?: string; ch_name?: string; filename?: string }>();
+  if (!image) return c.json({ error: 'No image data provided' }, 400);
+  if (!MEDIA_EXTENSIONS.includes(String(format))) return c.json({ error: 'Invalid image format' }, 400);
+  const file = sanitizeFileName(`${filename ? String(filename).replace(/\.[^.]+$/, '') : Date.now()}.${format}`);
+  const folder = ch_name ? sanitizeFileName(String(ch_name)) : '';
+  const dir = path.join(library.dir(path.join('user', 'images')), folder);
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, file), Buffer.from(image, 'base64'));
+  return c.json({ path: ['user', 'images', folder, file].filter(Boolean).join('/') });
+});
+// remove a stored image or file: `path` as the upload returned it, and only under that folder
+for (const [route, folder] of [['/api/images/delete', 'images'], ['/api/files/delete', 'files']] as const) {
+  app.post(route, async c => {
+    const { path: rel } = await c.req.json<{ path?: string }>();
+    const prefix = `user/${folder}/`;
+    const clean = decodeURIComponent(String(rel ?? '')).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean.startsWith(prefix)) return c.text('Invalid path', 400);
+    const full = resolveUnder(library.dir(path.join('user', folder)), clean.slice(prefix.length));
+    if (!full || !clean.slice(prefix.length)) return c.text('Invalid path', 400);
+    try {
+      await fsp.unlink(full);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return c.text('File not found', 404);
+      throw err;
+    }
+    return c.body(null, 200);
+  });
+}
+// ST's settings.json and the lists that come with it, rebuilt from myTavern's settings
+app.post('/api/settings/get', async c => {
+  const s = settings.data;
+  const wi = s.worldInfo;
+  const presetNames = await library.listPresets();
+  const presets = await Promise.all(presetNames.map(async name => JSON.stringify((await library.getPreset(name)) ?? {})));
+  const stSettings = {
+    username: s.personas.find(p => p.avatar === s.personaAvatar)?.name ?? 'User',
+    user_avatar: s.personaAvatar,
+    main_api: 'openai',
+    power_user: s.powerUser,
+    extension_settings: s.extensionSettings,
+    tags: s.tags ?? [],
+    tag_map: s.tagMap ?? {},
+    world_info_settings: {
+      world_info: { globalSelect: s.globalLorebooks, charLore: s.charLore },
+      world_info_depth: wi.depth, world_info_min_activations: wi.minActivations, world_info_min_activations_depth_max: wi.minActivationsDepthMax,
+      world_info_budget: wi.budgetPercent, world_info_include_names: wi.includeNames, world_info_recursive: wi.recursive, world_info_overflow_alert: !!wi.overflowAlert,
+      world_info_case_sensitive: wi.caseSensitive, world_info_match_whole_words: wi.matchWholeWords, world_info_character_strategy: wi.characterStrategy,
+      world_info_budget_cap: wi.budgetCap, world_info_use_group_scoring: wi.useGroupScoring, world_info_max_recursion_steps: wi.maxRecursionSteps,
+    },
+  };
+  return c.json({
+    settings: JSON.stringify(stSettings),
+    world_names: await library.listWorlds(),
+    openai_settings: presets, openai_setting_names: presetNames,
+    koboldai_settings: [], koboldai_setting_names: [], novelai_settings: [], novelai_setting_names: [], textgenerationwebui_presets: [], textgenerationwebui_preset_names: [],
+    themes: [], movingUIPresets: [], quickReplyPresets: [], instruct: [], context: [], sysprompt: [], reasoning: [],
+    enable_extensions: true, enable_extensions_auto_update: false, enable_accounts: false,
+  });
+});
+// ST importFromExternalUrl: download a character card or a lorebook from a direct link
+app.post('/api/content/importURL', async c => {
+  const { url } = await c.req.json<{ url?: string }>();
+  let target: URL;
+  try { target = new URL(String(url ?? '')); } catch { return c.text('Invalid URL', 400); }
+  if (!['http:', 'https:'].includes(target.protocol)) return c.text('Only HTTP and HTTPS URLs are allowed', 400);
+  const res = await fetch(target, { signal: AbortSignal.timeout(60000) });
+  if (!res.ok) return c.text(`Download failed: HTTP ${res.status}`, 502);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > 50 * 1024 * 1024) return c.text('File too large', 413);
+  const isPng = buf.subarray(1, 4).toString('latin1') === 'PNG';
+  let kind = isPng ? 'character' : '';
+  if (!kind) {
+    try {
+      const json = JSON.parse(buf.toString('utf8'));
+      kind = json?.entries && !json?.spec ? 'lorebook' : 'character';
+    } catch {
+      return c.text('The link is not a character card (PNG/JSON) or a lorebook (JSON)', 415);
+    }
+  }
+  const base = sanitizeFileName(decodeURIComponent(target.pathname.split('/').pop() || 'import').replace(/\.[^.]+$/, '')) || 'import';
+  const fileName = `${base}.${isPng ? 'png' : 'json'}`;
+  return c.body(buf, 200, { 'Content-Type': isPng ? 'image/png' : 'application/json', 'X-Custom-Content-Type': kind, 'Content-Disposition': `attachment; filename="${encodeURIComponent(fileName)}"` });
 });
 app.post('/api/chats/export', async c => {
   const body = await c.req.json<any>();
   const avatar = String(body.avatar_url ?? '');
   const file = String(body.file ?? '').replace(/\.jsonl$/, '');
-  const raw = await st.readChatRaw(avatar, file);
+  const raw = await library.readChatRaw(avatar, file);
   if (body.format === 'txt') {
     const lines = raw.split('\n').filter(Boolean).slice(1).map(l => JSON.parse(l)).filter((m: any) => !m.is_system);
     return c.json({ message: 'ok', result: lines.map((m: any) => `${m.name}: ${m.mes}`).join('\n\n') });
@@ -295,23 +515,23 @@ app.post('/api/chats/export', async c => {
 
 app.get('/api/bootstrap', async c => {
   return c.json({
-    st: { available: st.available, dir: config.stDataDir, root: config.stRootDir },
-    settings: await settings.publicView(st),
-    characters: st.available ? await st.listCharacters() : [],
-    groups: st.available ? await st.listGroups() : [],
-    presets: st.available ? await st.listPresets() : [],
-    worlds: st.available ? await st.listWorlds() : [],
-    userAvatars: st.available ? await st.listUserAvatars() : [],
-    stUserName: st.available ? (await st.settingsSummary()).userName : 'User',
+    st: { available: library.source.available, dir: config.stDataDir, root: config.stRootDir },
+    settings: await settings.publicView(),
+    characters: await library.listCharacters(),
+    groups: await library.listGroups(),
+    presets: await library.listPresets(),
+    worlds: await library.listWorlds(),
+    userAvatars: await library.listUserAvatars(),
+    stUserName: 'User',
   });
 });
 
 // ---- characters ----------------------------------------------------------------
 
-app.get('/api/characters', async c => c.json(await st.listCharacters()));
+app.get('/api/characters', async c => c.json(await library.listCharacters()));
 app.post('/api/characters/:avatar/rename', async c => {
   const avatar = c.req.param('avatar'), { name, chats = false } = await c.req.json();
-  const next = await st.renameCharacter(avatar, String(name), !!chats);
+  const next = await library.renameCharacter(avatar, String(name), !!chats);
   if (next !== avatar) {
     const data = settings.data;
     const moveKey = (map: Record<string, any> | undefined) => { if (map?.[avatar] !== undefined) { map[next] = map[avatar]; delete map[avatar]; } };
@@ -321,38 +541,38 @@ app.post('/api/characters/:avatar/rename', async c => {
     data.charLore = data.charLore.map(link => link.name === avatar.replace(/\.[^.]+$/, '') ? { ...link, name: next.replace(/\.[^.]+$/, '') } : link);
     settings.update({ characterVars: data.characterVars, extensionSettings: data.extensionSettings, tagMap: data.tagMap, trustedScripts: data.trustedScripts, allowedRegex: data.allowedRegex, personas: data.personas, charLore: data.charLore });
   }
-  return c.json({ avatar: next, settings: await settings.publicView(st) });
+  return c.json({ avatar: next, settings: await settings.publicView() });
 });
 
-app.get('/api/groups', async c => c.json(await st.listGroups()));
+app.get('/api/groups', async c => c.json(await library.listGroups()));
 app.post('/api/groups', async c => {
   const body = await c.req.json(); const id = crypto.randomUUID(), chatId = crypto.randomUUID();
   const group = { ...body, id, name: String(body.name || 'New Group'), members: body.members ?? [], disabled_members: [], activation_strategy: Number(body.activation_strategy ?? 0), generation_mode: Number(body.generation_mode ?? 0), chat_id: chatId, chats: [chatId] };
-  await st.saveGroup(group); return c.json(group);
+  await library.saveGroup(group); return c.json(group);
 });
-app.put('/api/groups/:id', async c => { const group = { ...(await c.req.json()), id: c.req.param('id') }; await st.saveGroup(group); return c.json(group); });
-app.delete('/api/groups/:id', async c => { await st.deleteGroup(c.req.param('id'), c.req.query('chats') !== '0'); return c.json({ ok: true }); });
-app.get('/api/groups/:id/chats', async c => c.json(await st.listGroupChats(c.req.param('id'))));
-app.get('/api/groups/:id/chats/:file', async c => c.json(await st.readGroupChat(c.req.param('id'), c.req.param('file'))));
+app.put('/api/groups/:id', async c => { const group = { ...(await c.req.json()), id: c.req.param('id') }; await library.saveGroup(group); return c.json(group); });
+app.delete('/api/groups/:id', async c => { await library.deleteGroup(c.req.param('id'), c.req.query('chats') !== '0'); return c.json({ ok: true }); });
+app.get('/api/groups/:id/chats', async c => c.json(await library.listGroupChats(c.req.param('id'))));
+app.get('/api/groups/:id/chats/:file', async c => c.json(await library.readGroupChat(c.req.param('id'), c.req.param('file'))));
 app.get('/api/groups/:id/chats/:file/export', async c => {
-  const chat = await st.readGroupChat(c.req.param('id'), c.req.param('file'));
+  const chat = await library.readGroupChat(c.req.param('id'), c.req.param('file'));
   const txt = c.req.query('format') === 'txt';
   const body = txt ? chat.messages.filter(m => !m.is_system).map(m => `${m.name}: ${m.mes}`).join('\n\n') : [chat.header, ...chat.messages].map(x => JSON.stringify(x)).join('\n');
   return c.body(body, 200, { 'Content-Type': txt ? 'text/plain' : 'application/jsonl', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(c.req.param('file'))}.${txt ? 'txt' : 'jsonl'}` });
 });
-app.put('/api/groups/:id/chats/:file', async c => { const body = await c.req.json(); if (!body.header || !Array.isArray(body.messages)) return c.json({ error: 'header and messages required' }, 400); await st.writeGroupChat(c.req.param('id'), c.req.param('file'), body.header, body.messages); return c.json({ ok: true }); });
-app.post('/api/groups/:id/chats/:file/rename', async c => { const { name } = await c.req.json(); return c.json({ file: await st.renameGroupChat(c.req.param('id'), c.req.param('file'), name) }); });
-app.delete('/api/groups/:id/chats/:file', async c => { await st.deleteGroupChat(c.req.param('id'), c.req.param('file')); return c.json({ ok: true }); });
+app.put('/api/groups/:id/chats/:file', async c => { const body = await c.req.json(); if (!body.header || !Array.isArray(body.messages)) return c.json({ error: 'header and messages required' }, 400); await library.writeGroupChat(c.req.param('id'), c.req.param('file'), body.header, body.messages); return c.json({ ok: true }); });
+app.post('/api/groups/:id/chats/:file/rename', async c => { const { name } = await c.req.json(); return c.json({ file: await library.renameGroupChat(c.req.param('id'), c.req.param('file'), name) }); });
+app.delete('/api/groups/:id/chats/:file', async c => { await library.deleteGroupChat(c.req.param('id'), c.req.param('file')); return c.json({ ok: true }); });
 
-app.get('/api/characters/:avatar', async c => c.json(await st.getCharacter(c.req.param('avatar'))));
+app.get('/api/characters/:avatar', async c => c.json(await library.getCharacter(c.req.param('avatar'))));
 
-app.get('/api/characters/:avatar/raw', async c => c.json(await st.readRawCard(c.req.param('avatar'))));
+app.get('/api/characters/:avatar/raw', async c => c.json(await library.readRawCard(c.req.param('avatar'))));
 
 app.put('/api/characters/:avatar', async c => {
   const character = await c.req.json<Character>();
   if (!character?.data?.name) return c.json({ error: 'character name is required' }, 400);
-  await st.saveCharacter(c.req.param('avatar'), character);
-  return c.json(await st.getCharacter(c.req.param('avatar')));
+  await library.saveCharacter(c.req.param('avatar'), character);
+  return c.json(await library.getCharacter(c.req.param('avatar')));
 });
 
 app.post('/api/characters', async c => {
@@ -368,7 +588,7 @@ app.post('/api/characters', async c => {
     character = await c.req.json<Character>();
   }
   if (!character?.data?.name) return c.json({ error: 'character name is required' }, 400);
-  const avatar = await st.createCharacter(character, image);
+  const avatar = await library.createCharacter(character, image);
   return c.json({ avatar });
 });
 
@@ -388,28 +608,28 @@ app.post('/api/characters/import', async c => {
     raw = JSON.parse(buf.toString('utf8'));
   }
   const character = normalizeCard(raw, name);
-  const avatar = await st.createCharacter(character, image);
+  const avatar = await library.createCharacter(character, image);
   // embedded world book: ST offers to import it; the client decides
   return c.json({ avatar, name: character.name, hasBook: !!character.data.character_book?.entries?.length });
 });
 
-app.post('/api/characters/:avatar/duplicate', async c => c.json({ avatar: await st.duplicateCharacter(c.req.param('avatar')) }));
+app.post('/api/characters/:avatar/duplicate', async c => c.json({ avatar: await library.duplicateCharacter(c.req.param('avatar')) }));
 
 app.put('/api/characters/:avatar/image', async c => {
   const form = await c.req.parseBody();
   const file = form.file;
   if (!file || typeof file === 'string') return c.json({ error: 'no file' }, 400);
-  await st.replaceCharacterImage(c.req.param('avatar'), Buffer.from(await file.arrayBuffer()));
+  await library.replaceCharacterImage(c.req.param('avatar'), Buffer.from(await file.arrayBuffer()));
   return c.json({ ok: true });
 });
 
 app.delete('/api/characters/:avatar', async c => {
-  await st.deleteCharacter(c.req.param('avatar'), c.req.query('chats') === '1');
+  await library.deleteCharacter(c.req.param('avatar'), c.req.query('chats') === '1');
   return c.json({ ok: true });
 });
 
 app.get('/api/characters/:avatar/image', async c => {
-  const res = await sendFile(c, st.avatarPath(c.req.param('avatar')), 'no-cache');
+  const res = await sendFile(c, library.avatarPath(c.req.param('avatar')), 'no-cache');
   return res ?? c.text('not found', 404);
 });
 
@@ -418,18 +638,18 @@ app.get('/api/characters/:avatar/export', async c => {
   const format = c.req.query('format') ?? 'png';
   const name = encodeURIComponent(avatar.replace(/\.png$/i, ''));
   if (format === 'json') {
-    const raw = await st.readRawCard(avatar);
+    const raw = await library.readRawCard(avatar);
     return c.body(JSON.stringify(raw, null, 4), 200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename*=UTF-8''${name}.json` });
   }
-  const buf = await fsp.readFile(st.avatarPath(avatar));
+  const buf = await fsp.readFile(library.avatarPath(avatar));
   return c.body(buf, 200, { 'Content-Type': 'image/png', 'Content-Disposition': `attachment; filename*=UTF-8''${name}.png` });
 });
 
 // ---- user avatars / personas / backgrounds ----------------------------------------------
 
-app.get('/api/user-avatars', async c => c.json(await st.listUserAvatars()));
+app.get('/api/user-avatars', async c => c.json(await library.listUserAvatars()));
 app.get('/api/user-avatars/:file', async c => {
-  const res = await sendFile(c, st.userAvatarPath(c.req.param('file')), 'no-cache');
+  const res = await sendFile(c, library.userAvatarPath(c.req.param('file')), 'no-cache');
   return res ?? c.text('not found', 404);
 });
 app.post('/api/user-avatars', async c => {
@@ -437,92 +657,79 @@ app.post('/api/user-avatars', async c => {
   const file = form.file;
   if (!file || typeof file === 'string') return c.json({ error: 'no file' }, 400);
   const wanted = String(form.name || `${Date.now()}-${file.name ?? 'avatar.png'}`);
-  return c.json({ file: await st.saveUserAvatar(wanted, Buffer.from(await file.arrayBuffer())) });
+  return c.json({ file: await library.saveUserAvatar(wanted, Buffer.from(await file.arrayBuffer())) });
 });
 app.delete('/api/user-avatars/:file', async c => {
-  await st.deleteUserAvatar(c.req.param('file'));
+  await library.deleteUserAvatar(c.req.param('file'));
   return c.json({ ok: true });
 });
 
-/** Installed ST extensions with their manifests (built-in, global third-party, user). */
-app.get('/api/extensions', async c => {
-  const roots: Array<[string, 'system' | 'global' | 'local']> = [];
-  if (stPublic()) {
-    roots.push([path.join(stPublic(), 'scripts', 'extensions'), 'system']);
-    roots.push([path.join(stPublic(), 'scripts', 'extensions', 'third-party'), 'global']);
-  }
-  if (st.available) roots.push([st.dir('extensions'), 'local']);
-  const out: Array<{ folder: string; type: string; manifest: Record<string, unknown> }> = [];
-  for (const [root, type] of roots) {
-    let names: string[] = [];
-    try {
-      names = await fsp.readdir(root);
-    } catch {
-      continue;
-    }
-    for (const folder of names) {
-      try {
-        const manifest = JSON.parse(await fsp.readFile(path.join(root, folder, 'manifest.json'), 'utf8'));
-        out.push({ folder, type, manifest: { display_name: manifest.display_name, version: manifest.version, author: manifest.author, homePage: manifest.homePage } });
-      } catch {
-        /* not an extension folder */
-      }
-    }
-  }
-  return c.json(out);
+/** Installed extensions with their manifests, and installing / updating / deleting them from Git. */
+app.get('/api/extensions', async c => c.json(await discoverExtensions(extensionsDir)));
+app.post('/api/extensions/install', async c => {
+  const { url, branch } = await c.req.json<{ url?: string; branch?: string }>();
+  return c.json(await installExtension(extensionsDir, String(url ?? ''), String(branch ?? '').trim()));
+});
+app.get('/api/extensions/:folder/version', async c => c.json(await extensionVersion(extensionsDir, c.req.param('folder'), c.req.query('fetch') === '1')));
+app.post('/api/extensions/:folder/update', async c => c.json(await updateExtension(extensionsDir, c.req.param('folder'))));
+app.delete('/api/extensions/:folder', async c => {
+  await deleteExtension(extensionsDir, c.req.param('folder'));
+  return c.json({ ok: true });
 });
 
-app.get('/api/backgrounds', async c => c.json(await st.listBackgrounds()));
-app.get('/api/themes', async c => c.json(await st.listJsonDir('themes')));
+app.get('/api/backgrounds', async c => c.json(await library.listBackgrounds()));
+app.get('/api/themes', async c => c.json(await library.listJsonDir('themes')));
 app.put('/api/themes/:name', async c => {
-  const dir = st.dir('themes');
+  const dir = library.dir('themes');
   await fsp.mkdir(dir, { recursive: true });
   const name = sanitizeFileName(c.req.param('name'));
   await fsp.writeFile(safeJoin(dir, `${name}.json`), JSON.stringify({ ...(await c.req.json()), name }, null, 4));
   return c.json({ name });
 });
 app.delete('/api/themes/:name', async c => {
-  await fsp.rm(safeJoin(st.dir('themes'), `${sanitizeFileName(c.req.param('name'))}.json`), { force: true });
+  await fsp.rm(safeJoin(library.dir('themes'), `${sanitizeFileName(c.req.param('name'))}.json`), { force: true });
   return c.json({ ok: true });
 });
-app.get('/api/quick-replies', async c => c.json(await st.listJsonDir('QuickReplies')));
-app.post('/api/quick-replies', async c => c.json(await st.saveQuickReplySet(await c.req.json(), true)));
+app.get('/api/quick-replies', async c => c.json(await library.listJsonDir('QuickReplies')));
+app.post('/api/quick-replies', async c => c.json(await library.saveQuickReplySet(await c.req.json(), true)));
 app.put('/api/quick-replies/:name', async c => {
   const body = await c.req.json();
-  return c.json(await st.saveQuickReplySet({ ...body, name: c.req.param('name') }));
+  return c.json(await library.saveQuickReplySet({ ...body, name: c.req.param('name') }));
 });
 app.post('/api/quick-replies/:name/rename', async c => {
   const body = await c.req.json();
   if (typeof body?.name !== 'string') return c.json({ error: 'name required' }, 400);
-  return c.json(await st.renameQuickReplySet(c.req.param('name'), body.name));
+  return c.json(await library.renameQuickReplySet(c.req.param('name'), body.name));
 });
 app.delete('/api/quick-replies/:name', async c => {
-  await st.deleteQuickReplySet(c.req.param('name'));
+  await library.deleteQuickReplySet(c.req.param('name'));
   return c.json({ ok: true });
 });
 
 // ---- chats -------------------------------------------------------------------------------
 
-app.get('/api/characters/:avatar/chats', async c => c.json(await st.listChats(c.req.param('avatar'))));
+app.get('/api/characters/:avatar/chats', async c => c.json(await library.listChats(c.req.param('avatar'))));
 
-app.get('/api/recent-chats', async c => c.json(st.available ? await st.recentChats(Math.min(1000, Math.max(1, Number(c.req.query('limit')) || 15))) : []));
+// ST usage stats over myTavern's chats (Persona Management → Usage Stats)
+app.get('/api/stats', async c => c.json(await library.usageStats()));
+app.get('/api/recent-chats', async c => c.json(await library.recentChats(Math.min(1000, Math.max(1, Number(c.req.query('limit')) || 15)))));
 
-app.get('/api/chats/:avatar/:file', async c => c.json(await st.readChat(c.req.param('avatar'), c.req.param('file'))));
+app.get('/api/chats/:avatar/:file', async c => c.json(await library.readChat(c.req.param('avatar'), c.req.param('file'))));
 
 app.put('/api/chats/:avatar/:file', async c => {
   const body = await c.req.json<{ header: ChatHeader; messages: ChatMessage[] }>();
   if (!body?.header || !Array.isArray(body.messages)) return c.json({ error: 'header and messages required' }, 400);
-  await st.writeChat(c.req.param('avatar'), c.req.param('file'), body.header, body.messages, chatBackupDir);
+  await library.writeChat(c.req.param('avatar'), c.req.param('file'), body.header, body.messages, chatBackupDir);
   return c.json({ ok: true });
 });
 
 app.post('/api/chats/:avatar/:file/rename', async c => {
   const { name } = await c.req.json<{ name: string }>();
-  return c.json({ file: await st.renameChat(c.req.param('avatar'), c.req.param('file'), name) });
+  return c.json({ file: await library.renameChat(c.req.param('avatar'), c.req.param('file'), name) });
 });
 
 app.get('/api/chats/:avatar/:file/export', async c => {
-  const raw = await st.readChatRaw(c.req.param('avatar'), c.req.param('file'));
+  const raw = await library.readChatRaw(c.req.param('avatar'), c.req.param('file'));
   const name = encodeURIComponent(c.req.param('file'));
   if (c.req.query('format') === 'txt') {
     const msgs = raw.split('\n').filter(Boolean).slice(1).map(l => JSON.parse(l)).filter((m: any) => !m.is_system);
@@ -533,78 +740,78 @@ app.get('/api/chats/:avatar/:file/export', async c => {
 });
 
 app.delete('/api/chats/:avatar/:file', async c => {
-  await st.deleteChat(c.req.param('avatar'), c.req.param('file'));
+  await library.deleteChat(c.req.param('avatar'), c.req.param('file'));
   return c.json({ ok: true });
 });
 
 // ---- lore & presets -------------------------------------------------------------------
 
-app.get('/api/worlds', async c => c.json(await st.listWorlds()));
+app.get('/api/worlds', async c => c.json(await library.listWorlds()));
 app.get('/api/worlds/:name', async c => {
-  const w = await st.getWorld(c.req.param('name'));
+  const w = await library.getWorld(c.req.param('name'));
   return w ? c.json(w) : c.json({ error: 'not found' }, 404);
 });
 app.put('/api/worlds/:name', async c => {
-  await st.saveWorld(c.req.param('name'), await c.req.json());
+  await library.saveWorld(c.req.param('name'), await c.req.json());
   return c.json({ ok: true });
 });
 app.post('/api/worlds/:name/rename', async c => {
   const { name } = await c.req.json<{ name: string }>();
-  return c.json({ name: await st.renameWorld(c.req.param('name'), name) });
+  return c.json({ name: await library.renameWorld(c.req.param('name'), name) });
 });
 app.delete('/api/worlds/:name', async c => {
-  await st.deleteWorld(c.req.param('name'));
+  await library.deleteWorld(c.req.param('name'));
   return c.json({ ok: true });
 });
 
-app.get('/api/presets', async c => c.json(await st.listPresets()));
+app.get('/api/presets', async c => c.json(await library.listPresets()));
 app.get('/api/templates/:kind', async c => {
   const kind = c.req.param('kind'); if (!['instruct', 'context', 'reasoning', 'sysprompt', 'movingUI'].includes(kind)) return c.json({ error: 'unknown template kind' }, 400);
-  return c.json(await st.listJsonDir(kind));
+  // SillyTavern's templates show through; a myTavern copy of the same name wins
+  const own = await library.listJsonDir(kind), theirs = library.source.available ? await library.source.listJsonDir(kind) : [];
+  return c.json([...own, ...theirs.filter(t => !own.some(o => o.name === t.name))]);
 });
 app.get('/api/presets/:name', async c => {
-  const p = await st.getPreset(c.req.param('name'));
+  const p = await library.getPreset(c.req.param('name'));
   return p ? c.json(p) : c.json({ error: 'not found' }, 404);
 });
-app.put('/api/presets/:name', async c => c.json({ name: await st.savePreset(c.req.param('name'), await c.req.json()) }));
+app.put('/api/presets/:name', async c => c.json({ name: await library.savePreset(c.req.param('name'), await c.req.json()) }));
 app.post('/api/presets/:name/rename', async c => {
   const { name } = await c.req.json<{ name: string }>();
-  return c.json({ name: await st.renamePreset(c.req.param('name'), name) });
+  return c.json({ name: await library.renamePreset(c.req.param('name'), name) });
 });
 app.delete('/api/presets/:name', async c => {
-  await st.deletePreset(c.req.param('name'));
+  await library.deletePreset(c.req.param('name'));
   return c.json({ ok: true });
 });
 
 // ---- settings ---------------------------------------------------------------------------
 
-app.get('/api/settings', async c => c.json(await settings.publicView(st)));
+app.get('/api/settings', async c => c.json(await settings.publicView()));
 
 app.patch('/api/settings', async c => {
   const patch = await c.req.json<Partial<AppSettings>>();
   delete (patch as any).version;
   delete patch.proxyPresets;
+  delete patch.vectorKeyRefs;
   if (patch.profiles) {
     // keep server-side key references; the browser never sees or sets them
     patch.profiles = settings.mergeProfiles(patch.profiles);
   }
+  if (patch.cacheRules !== undefined) patch.cacheRules = normalizeUserCacheRules(patch.cacheRules);
   settings.update(patch);
+  if (patch.cacheRules !== undefined) setUserCacheRules(settings.data.cacheRules);
   if (!settings.data.profiles.some(p => p.id === settings.data.activeProfile)) settings.update({ activeProfile: settings.data.profiles[0].id });
-  return c.json(await settings.publicView(st));
+  return c.json(await settings.publicView());
 });
 
-app.post('/api/settings/reimport', async c => {
-  if (!st.available) return c.json({ error: 'SillyTavern data directory not found' }, 400);
-  await settings.reimport(st);
-  return c.json(await settings.publicView(st));
-});
 
 app.post('/api/profiles/:id/key', async c => {
   const { key, name, source } = await c.req.json<{ key: string; name?: string; source?: string }>();
   if (!findProfile(c.req.param('id'))) return c.json({ error: 'unknown connection profile' }, 404);
   if (source && sourceOf(findProfile(c.req.param('id'))!).id !== source) return c.json({ error: 'Connection source changed' }, 409);
   settings.setKey(c.req.param('id'), String(key ?? '').trim(), name);
-  return c.json(await settings.publicView(st));
+  return c.json(await settings.publicView());
 });
 
 app.post('/api/secrets/stscript', async c => {
@@ -613,15 +820,20 @@ app.post('/api/secrets/stscript', async c => {
   if (action === 'read' && !config.allowKeysExposure) return c.json({ value: '' });
   const active = findProfile(settings.data.activeProfile);
   const resolvedKey = key || (active ? `api_key_${sourceOf(active).id}` : '');
-  const result = await settings.manageScriptSecret(resolvedKey, action, String(value).trim(), String(id).trim(), String(label).trim(), !!empty, st);
-  return c.json({ value: result, settings: action === 'read' ? undefined : await settings.publicView(st) });
+  const result = await settings.manageScriptSecret(resolvedKey, action, String(value).trim(), String(id).trim(), String(label).trim(), !!empty);
+  return c.json({ value: result, settings: action === 'read' ? undefined : await settings.publicView() });
 });
 
 app.get('/api/profiles/:id/keys', async c => {
   const p = findProfile(c.req.param('id'));
   if (!p) return c.json({ error: 'unknown connection profile' }, 404);
   if (c.req.query('source') && sourceOf(p).id !== c.req.query('source')) return c.json({ error: 'Connection source changed' }, 409);
-  return c.json(await settings.listKeys(c.req.param('id'), st));
+  return c.json(await settings.listKeys(c.req.param('id'), config.allowKeysExposure));
+});
+app.get('/api/profiles/:id/keys/:keyId/value', async c => {
+  if (!config.allowKeysExposure) return c.json({ error: 'Key exposure is disabled (allowKeysExposure in config.json)' }, 403);
+  const value = await settings.keyValue(c.req.param('id'), c.req.param('keyId'));
+  return value === null ? c.json({ error: 'unknown API key' }, 404) : c.json({ value });
 });
 app.post('/api/profiles/:id/keys/:keyId', async c => {
   const { action, name, source } = await c.req.json<{ action: 'select' | 'delete' | 'rename'; name?: string; source?: string }>();
@@ -629,13 +841,13 @@ app.post('/api/profiles/:id/keys/:keyId', async c => {
   if (!p) return c.json({ error: 'unknown connection profile' }, 404);
   if (source && sourceOf(p).id !== source) return c.json({ error: 'Connection source changed' }, 409);
   if (!['select', 'delete', 'rename'].includes(action)) return c.json({ error: 'unknown key action' }, 400);
-  await settings.manageKey(c.req.param('id'), c.req.param('keyId'), action, name, st);
-  return c.json(await settings.publicView(st));
+  await settings.manageKey(c.req.param('id'), c.req.param('keyId'), action, name);
+  return c.json(await settings.publicView());
 });
 app.post('/api/profiles/:id/copy-keys', async c => {
   const { from } = await c.req.json<{ from: string }>();
   settings.copyKeys(from, c.req.param('id'));
-  return c.json(await settings.publicView(st));
+  return c.json(await settings.publicView());
 });
 app.post('/api/profiles/:id/proxy-password', async c => {
   const { password, source } = await c.req.json<{ password: string; source?: string }>();
@@ -643,7 +855,7 @@ app.post('/api/profiles/:id/proxy-password', async c => {
   if (!p) return c.json({ error: 'unknown connection profile' }, 404);
   if (source && sourceOf(p).id !== source) return c.json({ error: 'Connection source changed' }, 409);
   settings.setProxyPassword(c.req.param('id'), String(password ?? ''));
-  return c.json(await settings.publicView(st));
+  return c.json(await settings.publicView());
 });
 app.post('/api/proxy-presets', async c => {
   const { profileId, name, source } = await c.req.json<{ profileId: string; name: string; source?: string }>();
@@ -651,11 +863,11 @@ app.post('/api/proxy-presets', async c => {
   if (!p) return c.json({ error: 'unknown connection profile' }, 404);
   if (source && sourceOf(p).id !== source) return c.json({ error: 'Connection source changed' }, 409);
   settings.saveProxy(profileId, name);
-  return c.json(await settings.publicView(st));
+  return c.json(await settings.publicView());
 });
 app.delete('/api/proxy-presets/:id', async c => {
   settings.deleteProxy(c.req.param('id'));
-  return c.json(await settings.publicView(st));
+  return c.json(await settings.publicView());
 });
 
 // Use the installed ST's own model choices, including labels and order, rather than inventing IDs.
@@ -691,17 +903,145 @@ function streamFor(profile: ConnectionProfile, key: string | null, req: LLMReque
   }
 }
 
+/** Pass a provider stream through while recording its usage in the ledger. */
+async function* recorded(events: AsyncGenerator<LLMStreamEvent>, profile: ConnectionProfile, req: LLMRequest, meta: { source?: string; chat?: string; character?: string } | undefined, signal: AbortSignal): AsyncGenerator<LLMStreamEvent> {
+  const collector = new UsageCollector();
+  const log = genLog?.start({ source: meta?.source ?? 'chat', provider: profile.source ?? profile.provider, model: req.model || profile.model, profile: profile.name, messages: req.messages, tools: req.tools });
+  try {
+    for await (const ev of events) {
+      collector.event(ev);
+      log?.event(ev);
+      yield ev;
+    }
+  } catch (err) {
+    collector.event({ type: 'error', message: (err as Error).message });
+    log?.event({ type: 'error', message: (err as Error).message });
+    throw err;
+  } finally {
+    log?.end(signal.aborted);
+    const str = (v: unknown, n = 200) => (typeof v === 'string' && v ? v.slice(0, n) : undefined);
+    const connection = identifyConnection(profile, req.model || profile.model);
+    void usageLedger.append(collector.record({
+      source: str(meta?.source, 40) ?? 'chat', profileId: profile.id, profile: profile.name, provider: profile.source ?? profile.provider,
+      ...(connection.service !== 'unknown' ? { service: connection.service } : {}), ...(connection.host ? { host: connection.host } : {}),
+      model: req.model || profile.model, chat: str(meta?.chat), character: str(meta?.character),
+    }, signal.aborted));
+  }
+}
+
+app.get('/api/usage', async c => {
+  const num = (v?: string) => (v && Number.isFinite(Number(v)) ? Number(v) : undefined);
+  return c.json(await usageLedger.list(num(c.req.query('from')) ?? 0, num(c.req.query('to')) ?? Infinity));
+});
+app.delete('/api/usage', async c => {
+  const before = Number(c.req.query('before'));
+  return c.json({ removed: await usageLedger.clear(Number.isFinite(before) && before > 0 ? before : undefined) });
+});
+
+app.get('/api/pricing', c => c.json({ pricing: pricing.data, path: pricing.file }));
+app.put('/api/pricing', async c => c.json({ pricing: await pricing.save(await c.req.json()), path: pricing.file }));
+app.post('/api/pricing/reload', c => c.json({ pricing: pricing.reload(), path: pricing.file }));
+app.post('/api/pricing/sync', async c => {
+  try {
+    return c.json({ ...(await pricing.sync(await usedModels())), path: pricing.file });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 502);
+  }
+});
+app.post('/api/pricing/open', c => {
+  pricing.openFolder();
+  return c.json({ ok: true });
+});
+/** models.dev models matching every word of `q` (provider/id or name), the makers' own listings first. */
+app.get('/api/pricing/catalog', async c => {
+  const terms = (c.req.query('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const limit = Math.min(500, Number(c.req.query('limit')) || 100);
+  try {
+    const models = await pricing.catalogModels();
+    return c.json(models.filter(m => terms.every(t => `${m.provider}/${m.id} ${m.name}`.toLowerCase().includes(t))).slice(0, limit));
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 502);
+  }
+});
+
+/** Paginated catalog for the pricing picker; the array endpoint above remains compatible. */
+app.get('/api/pricing/catalog/search', async c => {
+  try {
+    return c.json(searchCatalog(await pricing.catalogModels(), c.req.query('q'), c.req.query('provider'),
+      Number(c.req.query('offset') ?? 0), Number(c.req.query('limit') ?? 50)));
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 502);
+  }
+});
+
+/**
+ * Pictures in a request (ST inline images): links to files this server keeps become data URLs the
+ * provider can read, and a model models.dev lists without image input gets the text alone.
+ */
+const IMAGE_FOLDERS: Array<[string, () => string]> = [
+  ['user/images/', () => library.dir(path.join('user', 'images'))],
+  ['user/files/', () => library.dir(path.join('user', 'files'))],
+  ['characters/', () => library.dir('characters')],
+  ['User Avatars/', () => library.dir('User Avatars')],
+  ['backgrounds/', () => library.dir('backgrounds')],
+  ['img/', () => stPublic() && path.join(stPublic(), 'img')],
+];
+async function localImage(url: string): Promise<string | null> {
+  let rel = url;
+  try {
+    const parsed = new URL(url, 'http://local/');
+    if (parsed.host !== 'local' && !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
+    rel = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+  } catch { return null; }
+  const folder = IMAGE_FOLDERS.find(([prefix]) => rel.startsWith(prefix));
+  const base = folder?.[1]();
+  const full = base ? resolveUnder(base, rel.slice(folder![0].length)) : null;
+  if (!full) return null;
+  try {
+    return `data:${contentTypeFor(full)};base64,${(await fsp.readFile(full)).toString('base64')}`;
+  } catch { return null; }
+}
+async function prepareImages(profile: ConnectionProfile, req: LLMRequest): Promise<LLMRequest> {
+  const isImage = (b: Record<string, any>) => b?.type === 'image_url';
+  if (!req.messages.some(m => m.blocks?.some(isImage))) return req;
+  const model = req.model || profile.model;
+  const { service, host } = identifyConnection(profile, model);
+  const catalog = await pricing.catalogModels().catch(() => []);
+  const entry = priceProviders(service, host).map(p => lookupCatalog(model, catalog, p)).find(Boolean) ?? lookupCatalog(model, catalog);
+  const vision = !entry?.inputModalities || entry.inputModalities.includes('image');
+  if (!vision) console.log(`[llm] ${model} does not read images (models.dev); sending the text of messages with pictures`);
+  const messages = await Promise.all(req.messages.map(async m => {
+    if (!m.blocks?.some(isImage)) return m;
+    const blocks: Array<Record<string, any>> = [];
+    for (const b of m.blocks) {
+      if (!isImage(b)) { blocks.push(b); continue; }
+      if (!vision) continue;
+      const url = String(b.image_url?.url ?? '');
+      if (/^data:/i.test(url)) { blocks.push(b); continue; }
+      const inline = await localImage(url);
+      if (inline) blocks.push({ ...b, image_url: { ...b.image_url, url: inline } });
+      else if (/^https?:\/\//i.test(url) && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(url)) blocks.push(b);
+      else console.warn(`[llm] picture not found, left out: ${url}`);
+    }
+    return blocks.some(isImage) ? { ...m, blocks } : { ...m, blocks: undefined };
+  }));
+  return { ...req, messages };
+}
+
 app.post('/api/llm/stream', async c => {
-  const body = await c.req.json<{ profileId?: string; request: LLMRequest; useSaved?: boolean }>();
-  const profile = body.useSaved ? settings.savedProfile(body.profileId || settings.data.activeProfile) : findProfile(body.profileId);
+  const body = await c.req.json<{ profileId?: string; connection?: InlineConnection; request: LLMRequest; useSaved?: boolean; meta?: { source?: string; chat?: string; character?: string } }>();
+  // an inline connection brings its own endpoint and key (Tavern Helper's custom_api, the context manager's own connection)
+  const inline = body.connection && typeof body.connection === 'object' ? body.connection : null;
+  const profile = inline ? inlineProfile(inline) : body.useSaved ? settings.savedProfile(body.profileId || settings.data.activeProfile) : findProfile(body.profileId);
   if (!profile) return c.json({ error: 'unknown connection profile' }, 400);
-  const key = await settings.resolveKey(profile, st);
+  const key = inline ? String(inline.key ?? '').trim() || null : await settings.resolveKey(profile);
   const controller = new AbortController();
   c.req.raw.signal.addEventListener('abort', () => controller.abort());
   return streamSSE(c, async stream => {
     stream.onAbort(() => controller.abort());
     try {
-      for await (const ev of streamFor(profile, key, body.request, controller.signal)) {
+      const request = await prepareImages(profile, body.request);
+      for await (const ev of recorded(streamFor(profile, key, request, controller.signal), profile, body.request, body.meta, controller.signal)) {
         await stream.writeSSE({ data: JSON.stringify(ev) });
       }
     } catch (err) {
@@ -710,12 +1050,26 @@ app.post('/api/llm/stream', async c => {
   });
 });
 
+/** Models of an inline connection. */
+app.post('/api/llm/models', async c => {
+  const { connection } = await c.req.json<{ connection?: InlineConnection }>();
+  if (!connection || typeof connection !== 'object') return c.json({ error: 'connection missing' }, 400);
+  const profile = inlineProfile(connection);
+  if (profile.provider === 'mock') return c.json(['mock']);
+  try {
+    const key = String(connection.key ?? '').trim() || null;
+    return c.json(profile.provider === 'anthropic' ? await listAnthropicModels(profile, key, c.req.raw.signal) : await listOpenAIModels(profile, key, c.req.raw.signal));
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 502);
+  }
+});
+
 app.get('/api/llm/models', async c => {
   const profile = findProfile(c.req.query('profileId'));
   if (!profile) return c.json({ error: 'unknown connection profile' }, 400);
   if (profile.provider === 'mock') return c.json(['mock']);
   try {
-    const key = await settings.resolveKey(profile, st);
+    const key = await settings.resolveKey(profile);
     return c.json(profile.provider === 'anthropic'
       ? await listAnthropicModels(profile, key, c.req.raw.signal)
       : await listOpenAIModels(profile, key, c.req.raw.signal));
@@ -723,6 +1077,10 @@ app.get('/api/llm/models', async c => {
     return c.json({ error: (err as Error).message }, 502);
   }
 });
+
+// ---- Vector Storage (ST /api/vector) --------------------------------------------------------------
+
+registerVectorRoutes(app, settings, config);
 
 // ---- myTavern UI (production build) ------------------------------------------------------------
 
@@ -734,11 +1092,20 @@ if (fs.existsSync(webDir)) {
     const res = await sendFile(c, resolveUnder(webDir, rel), rel.startsWith('/mt-assets/') ? 'max-age=31536000, immutable' : 'no-cache');
     return res ?? next();
   });
-  app.get('*', c => c.html(fs.readFileSync(path.join(webDir, 'index.html'), 'utf8')));
+  // an unknown API path is an error, not the app page (a page parsed as JSON hides the real problem)
+  app.get('*', c => (c.req.path.startsWith('/api/') ? c.json({ error: `unknown API ${c.req.path}` }, 404) : c.html(fs.readFileSync(path.join(webDir, 'index.html'), 'utf8'))));
 }
 
-serve({ fetch: app.fetch, port: config.port, hostname: config.host }, info => {
-  console.log(`myTavern server on http://${config.host}:${info.port}`);
-  console.log(st.available ? `SillyTavern data: ${config.stDataDir}` : 'SillyTavern data directory not found — set stDataDir in config.json');
+const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, info => {
+  console.log(`myTavern server on http://${config.host}:${info.port}${config.auth ? ' (password required)' : ''}`);
+  console.log(`myTavern data: ${library.root}`);
+  console.log(library.source.available ? `SillyTavern characters, world books and presets (read-only): ${config.stDataDir}` : 'SillyTavern data directory not found — set stDataDir in config.json');
+  console.log(`Generation log: ${config.logGenerations}${config.logGenerations === 'off' ? '' : `, full prompts in ${genLogDir}`} (logGenerations in config.json: summary / full / off)`);
   console.log(config.stRootDir ? `SillyTavern install: ${config.stRootDir}` : 'SillyTavern install not found — set stRootDir in config.json (needed for the UI stylesheets)');
+});
+server.on('error', (err: NodeJS.ErrnoException) => {
+  console.error(err.code === 'EADDRINUSE'
+    ? `Port ${config.port} is already in use - is myTavern already running? Close it or change "port" in config.json.`
+    : `[server] ${err.message}`);
+  process.exit(1);
 });

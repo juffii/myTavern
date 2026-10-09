@@ -121,7 +121,7 @@ export function toPreset(preset: any): any {
       request_images: Boolean(preset.request_images),
       enable_function_calling: Boolean(preset.function_calling),
       enable_web_search: Boolean(preset.enable_web_search),
-      allow_sending_images: preset.image_inlining ? String(preset.inline_image_quality ?? 'auto') : 'disabled',
+      allow_sending_images: (preset.media_inlining ?? preset.image_inlining ?? true) !== false ? String(preset.inline_image_quality ?? 'auto') : 'disabled',
       allow_sending_videos: Boolean(preset.video_inlining),
       character_name_prefix: ({ [-1]: 'none', 0: 'default', 2: 'content', 1: 'completion' } as Record<number, string>)[Number(preset.names_behavior ?? 0)] ?? 'default',
       wrap_user_messages_in_quotes: Boolean(preset.wrap_in_quotes),
@@ -172,6 +172,8 @@ export function fromPreset(preset: any, base: any = {}): Preset {
     request_images: s.request_images,
     function_calling: s.enable_function_calling,
     enable_web_search: s.enable_web_search,
+    // ST 1.19 media_inlining, and the image_inlining older presets read
+    media_inlining: s.allow_sending_images !== 'disabled',
     image_inlining: s.allow_sending_images !== 'disabled',
     inline_image_quality: s.allow_sending_images === 'disabled' ? 'auto' : s.allow_sending_images,
     video_inlining: s.allow_sending_videos,

@@ -73,6 +73,13 @@ export class TokenizerService {
     }
   }
 
+  /** The tokenizer.json a browser can run itself (HF tokenizers; SentencePiece models stay here). */
+  async jsonPath(model: string): Promise<string | null> {
+    const selected = getTokenizerModel(model);
+    if (isTiktokenModel(selected) || sentencepiece.has(selected)) return null;
+    return this.modelPath(selected);
+  }
+
   async encode(text: string, model: string): Promise<number[]> {
     await this.load(model);
     return encodeText(text, model);

@@ -21,6 +21,8 @@ export interface LLMMessage {
   cache?: boolean;
   /** Structured content retained alongside the text view used by ST templates. */
   blocks?: Array<Record<string, any>>;
+  /** pictures of a chat message (ST inline images), turned into parts when the prompt is handed out (content.ts) */
+  images?: Array<{ url: string; detail?: string }>;
   reasoningSignature?: string;
   /** Frozen historical context must not be evaluated as a template again. */
   frozen?: boolean;
@@ -55,6 +57,8 @@ export interface LLMRequest {
   verbosity?: string;
   json_schema?: unknown;
   response_format?: unknown;
+  /** long = ask for a longer prompt cache where the provider offers one (Claude 1h, OpenAI 24h, Kimi K3 1h); costlier cache writes. From the preset's `cache_retention`. */
+  cache_retention?: 'default' | 'long';
 }
 
 export type LLMStreamEvent =
@@ -62,7 +66,12 @@ export type LLMStreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'reasoning'; delta: string }
   | { type: 'tool_call'; index: number; id?: string; name?: string; argsDelta?: string }
-  | { type: 'usage'; input?: number; output?: number; cached?: number }
+  /**
+   * `input` is the whole prompt, cached parts included; `cached` = cache read, `cacheWrite` = cache
+   * creation, `cacheWriteLong` = the part of it written at Anthropic's 1h lifetime, `reasoning` = reasoning part of `output`, `cost` = USD the provider reported, `model` =
+   * the model that answered
+   */
+  | { type: 'usage'; input?: number; output?: number; cached?: number; cacheWrite?: number; cacheWriteLong?: number; reasoning?: number; cost?: number; model?: string }
   | { type: 'done'; finishReason?: string }
   | { type: 'error'; message: string; status?: number };
 
@@ -83,6 +92,8 @@ export interface ConnectionProfile {
   hasProxyPassword?: boolean;
   /** native = provider tool calling, text = XML tool protocol in plain text, off = no tools */
   toolMode?: 'native' | 'text' | 'off';
+  /** auto selects the documented default; explicit only on supported transports/models. */
+  cacheMode?: 'auto' | 'implicit' | 'explicit';
   extraHeaders?: Record<string, string>;
   extraBody?: Record<string, unknown>;
   excludeBody?: string[];
@@ -97,4 +108,4 @@ export interface ConnectionProfile {
   sourceSettings?: Record<string, ConnectionSettings>;
 }
 
-export type ConnectionSettings = Pick<ConnectionProfile, 'provider' | 'source' | 'baseUrl' | 'model' | 'toolMode' | 'postProcessing' | 'extraHeaders' | 'extraBody' | 'excludeBody' | 'bypassStatusCheck' | 'showExternalModels' | 'keyId' | 'proxyPresetId'> & { presetName?: string };
+export type ConnectionSettings = Pick<ConnectionProfile, 'provider' | 'source' | 'baseUrl' | 'model' | 'toolMode' | 'cacheMode' | 'postProcessing' | 'extraHeaders' | 'extraBody' | 'excludeBody' | 'bypassStatusCheck' | 'showExternalModels' | 'keyId' | 'proxyPresetId'> & { presetName?: string };

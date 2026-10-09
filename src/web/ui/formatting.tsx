@@ -1,67 +1,198 @@
-/** "A" drawer (#AdvancedFormatting): myTavern's agent / prompt-layout options and author's-note defaults. */
-import { functionTools } from '../st/context';
+/** SillyTavern's native AdvancedFormatting markup, bound to myTavern settings.
+ * Keep layout/locale keys in formatting.html in sync with the upstream panel.
+ */
+import { useEffect, useRef, useState } from 'react';
 import { st } from '../st/state';
-import { saveSettings } from '../store';
-import { InlineDrawer, Range, Select, TextArea, useVersion } from './kit';
-import { useEffect, useState } from 'react';
+import { notify, saveSettings } from '../store';
+import { useVersion } from './kit';
 import { api } from '../api';
+import { applyLocale, t } from '../i18n';
 import { executeSlashCommands } from '../st/slash';
+import { callGenericPopup, POPUP_TYPE } from '../st/popup';
+import markup from './formatting.html?raw';
 
-function Templates() {
-  useVersion();
-  const [instruct, setInstruct] = useState<string[]>([]), [context, setContext] = useState<string[]>([]), [reasoning, setReasoning] = useState<string[]>([]), [sysprompt, setSysprompt] = useState<string[]>([]);
-  useEffect(() => { void api.templates('instruct').then(list => setInstruct(list.map(t => t.name))); void api.templates('context').then(list => setContext(list.map(t => t.name))); void api.templates('reasoning').then(list => setReasoning(list.map(t => t.name))); void api.templates('sysprompt').then(list => setSysprompt(list.map(t => t.name))); }, []);
+type Kind = 'context' | 'instruct' | 'sysprompt' | 'reasoning';
+type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+type Templates = Partial<Record<Kind, Array<{ name: string; data: Record<string, any> }>>>;
+const kinds: Kind[] = ['context', 'instruct', 'sysprompt', 'reasoning'];
+const selectIds: Record<Kind, string> = { context: 'context_presets', instruct: 'instruct_presets', sysprompt: 'sysprompt_select', reasoning: 'reasoning_select' };
+const rootKeys: Record<string, string> = {
+  'always-force-name2-checkbox': 'always_force_name2', 'collapse-newlines-checkbox': 'collapse_newlines',
+  trim_sentences_checkbox: 'trim_sentences', 'chat-show-reply-prefix-checkbox': 'show_user_prompt_bias',
+  start_reply_with: 'user_prompt_bias', context_derived: 'context_derived', instruct_derived: 'instruct_derived',
+};
+// These options have no implementation in myTavern yet. Show their upstream placement and
+// saved value, but prevent edits rather than suggesting that they affect generation.
+const unsupported = new Set([
+  'context_derived', 'instruct_derived', 'instruct_bind_to_context', 'bind_model_templates',
+  'collapse-newlines-checkbox', 'trim_spaces', 'trim_sentences_checkbox', 'token_padding',
+  'reasoning_auto_parse', 'reasoning_auto_expand', 'reasoning_show_hidden',
+  'reasoning_add_to_prompts', 'reasoning_max_additions', 'chat-show-reply-prefix-checkbox',
+]);
+const defaults: Record<string, unknown> = {
+  'context.story_string_position': 0, 'context.story_string_depth': 1, 'context.story_string_role': 0,
+  'context.use_stop_strings': true, 'context.names_as_stop_strings': true,
+  'instruct.wrap': true, 'instruct.macro': true, 'instruct.names_behavior': 'force', 'instruct.sequences_as_stop_strings': true,
+  'reasoning.max_additions': 1, tokenizer: 99, token_padding: 64, trim_spaces: true,
+  always_force_name2: true, custom_stopping_strings_macro: true, show_user_prompt_bias: true,
+};
+
+function settingPath(id: string): [Kind | null, string] {
+  if (rootKeys[id]) return [null, rootKeys[id]];
+  const kind = kinds.find(k => id.startsWith(`${k}_`));
+  return kind ? [kind, id.slice(kind.length + 1)] : [null, id];
+}
+
+function fitTextarea(el: HTMLTextAreaElement) {
+  if (!el.getClientRects().length) return;
+  el.style.height = '0px';
+  el.style.height = `${Math.min(320, Math.max(24, el.scrollHeight + 2))}px`;
+}
+
+async function commit(el: Control) {
   const pu = st.settings!.powerUser;
-  const select = (kind: 'instruct' | 'context' | 'reasoning-template' | 'sysprompt', name: string) => void executeSlashCommands(`/${kind} ${JSON.stringify(name)}`);
-  const reasoningField = (key: string, value: string) => void saveSettings({ powerUser: { ...pu, reasoning: { ...pu.reasoning, [key]: value } } });
-  return <InlineDrawer title="上下文与指令模板">
-    <label htmlFor="context_presets">上下文模板</label><select id="context_presets" className="text_pole" value={pu.context?.preset ?? ''} onChange={e => select('context', e.target.value)}><option value="">选择模板…</option>{context.map(name => <option key={name}>{name}</option>)}</select>
-    <label className="checkbox_label"><input id="instruct_enabled" type="checkbox" checked={!!pu.instruct?.enabled} onChange={e => void executeSlashCommands(e.target.checked ? '/instruct-on' : '/instruct-off')} />启用指令模式</label>
-    <select id="instruct_presets" className="text_pole" aria-label="指令模板" value={pu.instruct?.preset ?? ''} onChange={e => select('instruct', e.target.value)}><option value="">选择模板…</option>{instruct.map(name => <option key={name}>{name}</option>)}</select>
-    <label className="checkbox_label"><input id="sysprompt_enabled" type="checkbox" checked={!!pu.sysprompt?.enabled} onChange={e => void executeSlashCommands(e.target.checked ? '/sysprompt-on' : '/sysprompt-off')} />启用系统提示词</label>
-    <select id="sysprompt_select" className="text_pole" aria-label="系统提示词模板" value={pu.sysprompt?.name ?? ''} onChange={e => select('sysprompt', e.target.value)}><option value="">选择模板…</option>{sysprompt.map(name => <option key={name}>{name}</option>)}</select>
-    <label htmlFor="reasoning_template">推理格式模板</label><select id="reasoning_template" className="text_pole" value={pu.reasoning?.name ?? ''} onChange={e => select('reasoning-template', e.target.value)}><option value="">选择模板…</option>{reasoning.map(name => <option key={name}>{name}</option>)}</select>
-    {(['prefix', 'suffix', 'separator'] as const).map(key => <label key={key}><span>{{ prefix: '推理前缀', suffix: '推理后缀', separator: '推理与正文分隔符' }[key]}</span><TextArea value={pu.reasoning?.[key] ?? ''} rows={1} onCommit={value => reasoningField(key, value)} /></label>)}
-    <label>回复前缀<TextArea value={pu.user_prompt_bias ?? ''} rows={2} onCommit={value => void saveSettings({ powerUser: { ...pu, user_prompt_bias: value } }, { reload: true })} /></label>
-    <label>自定义停止字符串（JSON 数组）<TextArea value={pu.custom_stopping_strings ?? ''} rows={2} onCommit={value => void executeSlashCommands(`/stop-strings force=true ${value}`)} /></label>
-    <label className="checkbox_label"><input type="checkbox" checked={pu.custom_stopping_strings_macro !== false} onChange={e => void saveSettings({ powerUser: { ...pu, custom_stopping_strings_macro: e.target.checked } }, { reload: true })} />展开停止字符串中的宏</label>
-  </InlineDrawer>;
+  if (el.disabled || unsupported.has(el.id)) return;
+  let value: unknown = el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value;
+  if (el.id === 'custom_stopping_strings') {
+    try {
+      const list: unknown = JSON.parse(String(value).trim() || '[]');
+      if (!Array.isArray(list) || list.some(item => typeof item !== 'string')) throw new Error();
+      value = JSON.stringify(list);
+      el.setCustomValidity(''); el.removeAttribute('aria-invalid');
+    } catch {
+      el.setCustomValidity('请输入 JSON 字符串数组，例如 ["[END]"]。');
+      el.setAttribute('aria-invalid', 'true');
+      notify('error', '停止字符串格式错误，修改未保存。请输入字符串数组，例如 ["[END]"]。');
+      return;
+    }
+  }
+  const [kind, key] = settingPath(el.id);
+  if (el instanceof HTMLInputElement && el.type === 'number' || ['tokenizer', 'context_story_string_position', 'context_story_string_role'].includes(el.id)) {
+    value = Number(value);
+    if (!Number.isFinite(value)) return;
+  }
+  const patch = kind ? { [kind]: { ...pu[kind], [key]: value } } : { [key]: value };
+  await saveSettings({ powerUser: { ...pu, ...patch } }, { reload: true });
 }
 
 export function FormattingPanel() {
-  useVersion();
-  const s = st.settings;
-  if (!s) return null;
-  const save = (patch: Partial<typeof s>) => void saveSettings(patch, { reload: true });
-  const an = s.authorNote;
-  return (
-    <div className="flex-container flexFlowColumn">
-      <Templates />
-      <h3 className="margin0">提示词布局与智能体</h3>
-      <small>完整消息历史驱动对话；工具由脚本和扩展注册。</small>
-      <Range label="智能体最大步数" value={s.maxSteps} min={1} max={16} onChange={v => save({ maxSteps: v })} />
-      <InlineDrawer title="可用工具">
-        {functionTools.tools.map(t => <div key={t.name}>{t.displayName || t.name}</div>)}
-        {!functionTools.tools.length && <small>当前没有注册工具。</small>}
-        <small className="mt-hint">角色卡脚本通过 SillyTavern 的 ToolManager 注册的函数工具（例如 MVU 的工具调用更新模式）也会自动加入。</small>
-      </InlineDrawer>
-      <InlineDrawer title="作者注释默认值（新聊天）">
-        <TextArea value={an.prompt} rows={4} onCommit={v => save({ authorNote: { ...an, prompt: v } })} />
-        <Range label="插入频率（每 N 条消息）" value={an.interval} min={0} max={100} onChange={v => save({ authorNote: { ...an, interval: v } })} />
-        <Range label="深度" value={an.depth} min={0} max={100} onChange={v => save({ authorNote: { ...an, depth: v } })} />
-        <div className="range-block">
-          <div className="range-block-title">位置</div>
-          <Select
-            value={an.position}
-            options={[
-              { value: 0, label: '主提示词之后' },
-              { value: 1, label: '聊天中 @深度' },
-              { value: 2, label: '主提示词之前' },
-            ]}
-            onChange={v => save({ authorNote: { ...an, position: v } })}
-          />
-        </div>
-      </InlineDrawer>
-    </div>
-  );
+  const version = useVersion();
+  const root = useRef<HTMLDivElement>(null);
+  const [templates, setTemplates] = useState<Templates>({});
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    const el = root.current!;
+    applyLocale(el);
+    // File-management operations have no server API yet; preserve their familiar placement.
+    for (const button of el.querySelectorAll<HTMLElement>('[data-preset-manager-update], [data-preset-manager-rename], [data-preset-manager-new], [data-preset-manager-import], [data-preset-manager-export], [data-preset-manager-delete], #af_master_import, #af_master_export')) {
+      button.setAttribute('aria-disabled', 'true');
+      button.title += '（myTavern 暂未接入模板文件管理）';
+      button.style.cursor = 'not-allowed';
+      if (!button.closest('[data-cc-null]')) button.classList.add('opacity50p');
+    }
+    for (const id of unsupported) {
+      const control = el.querySelector<Control>(`#${id}`);
+      if (!control) continue;
+      control.disabled = true;
+      const label = control.closest<HTMLElement>('label') ?? control.parentElement!;
+      label.title = `${label.title ? `${label.title}\n` : ''}myTavern 暂未接入此选项。`;
+      if (!label.closest('[data-cc-null]')) label.classList.add('opacity50p');
+    }
+    // Label native ST controls that have a visual <small> label rather than <label for>.
+    for (const control of el.querySelectorAll<Control>('input[id], select[id], textarea[id]')) {
+      const label = el.querySelector<HTMLElement>(`label[for="${control.id}"]`);
+      const name = label?.textContent?.trim() || control.parentElement?.querySelector('small')?.textContent?.trim();
+      if (name) control.setAttribute('aria-label', name);
+    }
+    el.querySelector('#custom_stopping_strings')?.setAttribute('aria-label', t('Custom Stopping Strings'));
+    el.querySelector('#start_reply_with')?.setAttribute('aria-label', t('Start Reply With'));
+    const fitAll = () => el.querySelectorAll<HTMLTextAreaElement>('textarea').forEach(fitTextarea);
+    el.addEventListener('toggle', fitAll, true);
+    const drawer = el.closest('.drawer-content');
+    drawer?.addEventListener('mt-drawer-open', fitAll);
+    const resize = new ResizeObserver(fitAll); resize.observe(el);
+    return () => { el.removeEventListener('toggle', fitAll, true); drawer?.removeEventListener('mt-drawer-open', fitAll); resize.disconnect(); };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all(kinds.map(async kind => [kind, await api.templates(kind)] as const)).then(entries => {
+      if (active) { setTemplates(Object.fromEntries(entries)); setLoaded(true); }
+    }).catch(() => { if (active) notify('error', '格式化模板加载失败，请重新加载页面重试。'); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const el = root.current, pu = st.settings?.powerUser;
+    if (!el || !pu) return;
+    for (const kind of kinds) {
+      const select = el.querySelector<HTMLSelectElement>(`#${selectIds[kind]}`)!;
+      const current = String(pu[kind]?.[kind === 'context' || kind === 'instruct' ? 'preset' : 'name'] ?? '');
+      const names = (templates[kind] ?? []).map(x => x.name);
+      if (current && !names.includes(current)) names.unshift(current);
+      select.replaceChildren(...(names.length ? names.map(name => new Option(name, name)) : [new Option(loaded ? '暂无可用模板' : '正在加载模板…', '')]));
+      if (!current && names.length) select.prepend(new Option('选择模板…', ''));
+      select.value = current;
+      select.disabled = !loaded || !names.length;
+      select.setAttribute('aria-label', t({ context: 'Context Template', instruct: 'Instruct Template', sysprompt: 'System Prompt', reasoning: 'Reasoning Formatting' }[kind]));
+      for (const button of el.querySelectorAll<HTMLElement>(`[data-preset-manager-restore="${kind}"]`)) {
+        const available = !!templates[kind]?.some(x => x.name === current);
+        button.setAttribute('aria-disabled', String(!available));
+        button.title = `${t('Restore current template')}（重新载入已保存的模板）`;
+        button.tabIndex = available ? 0 : -1;
+      }
+    }
+    for (const control of el.querySelectorAll<Control>('input[id], select[id], textarea[id]')) {
+      if (control instanceof HTMLInputElement && control.type === 'file' || Object.values(selectIds).includes(control.id) || control === document.activeElement) continue;
+      const [kind, key] = settingPath(control.id);
+      const name = kind && pu[kind]?.[kind === 'context' || kind === 'instruct' ? 'preset' : 'name'];
+      const preset = kind ? templates[kind]?.find(x => x.name === name)?.data : undefined;
+      const value = (kind ? pu[kind]?.[key] ?? preset?.[key] : pu[key]) ?? defaults[kind ? `${kind}.${key}` : key];
+      if (control instanceof HTMLInputElement && control.type === 'checkbox') control.checked = !!value;
+      else control.value = String(value ?? '');
+      if (control instanceof HTMLTextAreaElement) fitTextarea(control);
+    }
+    const injected = el.querySelector<HTMLElement>('#context_story_string_inject_settings');
+    if (injected) injected.style.display = Number(pu.context?.story_string_position ?? 0) === 1 ? '' : 'none';
+  }, [version, templates, loaded]);
+
+  useEffect(() => {
+    const el = root.current!;
+    const change = (event: Event) => {
+      const control = event.target;
+      if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement) || !control.id || control.disabled) return;
+      const kind = kinds.find(k => selectIds[k] === control.id);
+      if (kind) {
+        if (control.value) void executeSlashCommands(`/${kind === 'reasoning' ? 'reasoning-template' : kind}${kind === 'sysprompt' ? ' forceGet=true' : ''} ${JSON.stringify(control.value)}`);
+      } else void commit(control);
+    };
+    const input = (event: Event) => {
+      if (event.target instanceof HTMLTextAreaElement) {
+        event.target.setCustomValidity(''); event.target.removeAttribute('aria-invalid'); fitTextarea(event.target);
+      }
+    };
+    const click = async (event: Event) => {
+      const target = (event.target as HTMLElement).closest<HTMLElement>('[aria-disabled], [data-preset-manager-restore], .editor_maximize');
+      if (!target || !el.contains(target)) return;
+      if (target.getAttribute('aria-disabled') === 'true') { event.preventDefault(); return; }
+      const kind = target.dataset.presetManagerRestore as Kind | undefined;
+      if (kind) {
+        const select = el.querySelector<HTMLSelectElement>(`#${selectIds[kind]}`)!;
+        if (select.value) change({ target: select } as unknown as Event);
+      } else if (target.classList.contains('editor_maximize')) {
+        const control = el.querySelector<HTMLTextAreaElement>(`#${target.dataset.for}`);
+        if (!control || control.disabled) return;
+        const value = await callGenericPopup(t('Expand the editor'), POPUP_TYPE.INPUT, control.value, { rows: 20, wide: true });
+        if (typeof value === 'string') { control.value = value; await commit(control); fitTextarea(control); }
+      }
+    };
+    const key = (event: KeyboardEvent) => {
+      if ((event.key === 'Enter' || event.key === ' ') && (event.target as HTMLElement).matches('[data-preset-manager-restore]')) { event.preventDefault(); void click(event); }
+    };
+    el.addEventListener('change', change); el.addEventListener('input', input); el.addEventListener('click', click); el.addEventListener('keydown', key);
+    return () => { el.removeEventListener('change', change); el.removeEventListener('input', input); el.removeEventListener('click', click); el.removeEventListener('keydown', key); };
+  }, []);
+
+  return <div ref={root} dangerouslySetInnerHTML={{ __html: markup }} />;
 }

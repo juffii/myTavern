@@ -6,7 +6,7 @@ import fs from 'node:fs';
 await import('./prepare.ts');
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, ST_DATA_DIR: path.resolve('data/browser-refactor/st'), MYTAVERN_DATA_DIR: path.resolve('data/browser-refactor/app'), MYTAVERN_PORT: '0' },
+  env: { ...process.env, ST_DATA_DIR: path.resolve('data/browser-refactor/st'), MYTAVERN_DATA_DIR: path.resolve('data/browser-refactor/app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' },
 });
 let browser;
 try {
@@ -64,7 +64,7 @@ try {
   const first = await page.evaluate(() => window.SillyTavern.getContext().chat);
   assert.equal(first.filter(m => m.extra?.tool_invocations).length, 1);
   assert.equal(first.find(m => m.is_user).extra.mytavern.lore[0].content, 'GREEN_SNAPSHOT');
-  assert.equal(first.find(m => m.is_user).extra.mytavern.anchored.input.messages[0].content, 'PRESET_TAIL dragon');
+  assert.equal(first.find(m => m.is_user).extra.mytavern.historyEntries.find(e => e.key === 'preset:tail').messages[0].content, 'PRESET_TAIL dragon');
   await page.locator('#send_textarea').fill('dragon again');
   await page.locator('#send_but').click();
   await page.waitForFunction(() => window.SillyTavern.getContext().chat.filter(m => m.mes.includes('模拟回复')).length === 2 && !document.body.classList.contains('mt-generating'));
@@ -73,14 +73,15 @@ try {
     await ctx.saveChat();
     return { chat: ctx.chat, preview: await ctx.generate('normal', {}, true) };
   });
-  assert.equal(second.chat.flatMap(m => m.extra?.mytavern?.lore ?? []).length, 1);
+  // each input keeps its own snapshot of the turn-scoped lore; only the latest reaches the prompt
+  assert.deepEqual(second.chat.filter(m => m.is_user).map(m => m.extra?.mytavern?.lore?.length ?? 0), [1, 1]);
   assert.equal(second.preview.messages.filter(m => m.role === 'tool').length, 2);
   assert.equal(second.preview.messages.filter(m => m.content === 'GREEN_SNAPSHOT').length, 1);
   const suffixIndex = second.preview.messages.findIndex(m => m.content === 'PRESET_TAIL dragon again');
   assert(suffixIndex > second.preview.messages.findIndex(m => m.content === 'dragon again'));
   assert(suffixIndex < second.preview.messages.findLastIndex(m => m.role === 'tool'));
   assert(!second.preview.messages.some(m => m.content === 'PRESET_TAIL dragon'));
-  assert(second.preview.messages.findIndex(m => m.content === 'BLUE_BEFORE') < second.preview.messages.findIndex(m => m.content === 'Hello.'));
+  assert(second.preview.messages.findIndex(m => m.content === 'BLUE_BEFORE') < second.preview.messages.findIndex(m => m.content === 'dragon again'));
   const slash = await page.evaluate(async () => {
     const ctx = window.SillyTavern.getContext();
     const register = await ctx.executeSlashCommandsWithOptions('/tools-register name=echo_slash description="echo" parameters={"type":"object","properties":{"text":{"type":"string"}}} {: /return {{var::arg.text}} :}');
@@ -115,61 +116,65 @@ try {
   assert.equal(await page.locator('#world_info_sort_order').inputValue(), 'priority', 'Retired depth sorting falls back to priority');
   const worldEntry = page.locator('.world_entry[data-uid="0"]');
   const worldPosition = worldEntry.getByLabel('插入位置', { exact: true });
-  const worldRole = worldEntry.getByLabel('插入角色', { exact: true });
-  assert.equal(await worldPosition.inputValue(), 'history-before', 'Old depth entries default to before history');
-  assert.deepEqual(await worldRole.locator('option').allTextContents(), ['⚙️', '👤', '🤖']);
-  assert(await worldRole.isVisible(), 'Role column shows for chat-history positions');
-  assert(!(await worldPosition.locator('option').allTextContents()).some(text => /@D|插入深度|at Depth/.test(text)));
-  assert.equal(await worldEntry.locator('input[max="9999"]').count(), 1, 'Only order remains; insertion depth is removed');
-  await page.locator('#OpenAllWIEntries').click();
-  assert.equal(await worldEntry.locator('select option[value="before"]').count(), 0, 'No duplicate history position selector');
-  for (const position of ['before', 'after']) {
-    for (const [roleValue, role] of [['0', 'system'], ['1', 'user'], ['2', 'assistant']]) {
-      await page.evaluate(({ position, roleValue }) => {
-        const ctx = window.SillyTavern.getContext();
-        window.__smokeWorldApplied = false;
-        const applied = (name, book) => {
-          const entry = book?.entries?.['0'];
-          if (name !== 'TestWorld' || String(entry?.role) !== roleValue || entry?.mytavern?.historyPosition !== position) return;
-          window.__smokeWorldApplied = true;
-          ctx.eventSource.removeListener(ctx.event_types.WORLDINFO_UPDATED, applied);
-        };
-        ctx.eventSource.on(ctx.event_types.WORLDINFO_UPDATED, applied);
-      }, { position, roleValue });
-      const saved = page.waitForResponse(r => r.url().endsWith('/api/worlds/TestWorld') && r.request().method() === 'PUT');
-      await worldPosition.selectOption(`history-${position}`);
-      await worldRole.selectOption(roleValue);
-      assert.equal((await saved).status(), 200);
-      await page.waitForFunction(() => window.__smokeWorldApplied);
-      const entry = await fetch(`${url}/api/worlds/TestWorld`).then(r => r.json()).then(book => book.entries['0']);
-      assert.equal(entry.position, 4);
-      assert.equal(entry.role, Number(roleValue));
-      assert.equal(entry.mytavern.historyPosition, position);
-      const preview = await page.evaluate(() => window.SillyTavern.getContext().generate('normal', {}, true));
-      const loreIndex = preview.messages.findIndex(m => m.content === 'BLUE_BEFORE');
-      assert.equal(preview.messages[loreIndex]?.role, role);
-      if (position === 'before') assert(loreIndex < preview.messages.findIndex(m => m.content === 'Hello.'));
-      else assert(loreIndex > preview.messages.findLastIndex(m => m.role === 'tool'));
+  const worldRole = worldEntry.getByLabel('插入身份', { exact: true });
+  const worldDepth = worldEntry.getByLabel('插入深度', { exact: true });
+  const worldLifecycle = worldEntry.getByLabel('生命周期', { exact: true });
+  assert.equal(await worldPosition.inputValue(), '4');
+  assert.equal(await worldDepth.inputValue(), '4');
+  assert.equal(await worldLifecycle.inputValue(), 'turn');
+  assert.deepEqual(await worldRole.locator('option').allTextContents(), ['系统 ⚙️', '用户 👤', 'AI 🤖']);
+  assert(await worldRole.isVisible());
+  await worldPosition.selectOption('0');
+  assert.equal(await worldDepth.isVisible(), false);
+  assert.equal(await worldLifecycle.isVisible(), false);
+  await worldPosition.selectOption('4');
+  for (const [depth, roleValue, role] of [[0, '0', 'system'], [1, '1', 'user'], [2, '2', 'assistant']]) {
+    await worldDepth.fill(String(depth));
+    await worldRole.selectOption(roleValue);
+    let entry;
+    for (let i = 0; i < 50; i++) {
+      entry = await fetch(`${url}/api/worlds/TestWorld`).then(r => r.json()).then(book => book.entries['0']);
+      if (entry.depth === depth && String(entry.role) === roleValue) break;
+      await page.waitForTimeout(100);
     }
+    assert.equal(entry.depth, depth); assert.equal(entry.role, Number(roleValue));
+    // Preview a new turn so the changed fields apply; the existing turn keeps its snapshot.
+    const preview = await page.evaluate(async () => {
+      const ctx = window.SillyTavern.getContext();
+      ctx.chat.push({ name: 'User', is_user: true, mes: 'DEPTH_PROBE' });
+      try { return await ctx.generate('normal', {}, true); } finally { ctx.chat.pop(); }
+    });
+    const loreIndex = preview.messages.findIndex(m => m.content === 'BLUE_BEFORE');
+    assert.equal(preview.messages[loreIndex]?.role, role);
+    const probe = preview.messages.findIndex(m => m.content === 'DEPTH_PROBE');
+    if (depth === 0) assert(loreIndex > probe); else assert(loreIndex < probe);
   }
   await page.locator('#world_refresh').click();
-  assert.equal(await worldPosition.inputValue(), 'history-after');
+  assert.equal(await worldPosition.inputValue(), '4');
+  assert.equal(await worldDepth.inputValue(), '2');
   assert.equal(await worldRole.inputValue(), '2');
   await page.locator('#leftNavDrawerIcon').click();
   const tailEntry = page.locator('#completion_prompt_manager_list li[data-pm-identifier="tail"]');
-  assert.equal(await tailEntry.locator('.fa-anchor').count(), 1, 'Input-anchored entries are marked');
+  assert.equal(await tailEntry.locator('.fa-anchor').count(), 0);
   await tailEntry.locator('.prompt-manager-edit-action').click();
-  const anchorSelect = page.locator('#mt_prompt_anchor');
+  const lifetimeSelect = page.locator('#mt_prompt_lifecycle');
   const roleSelect = page.locator('#completion_prompt_manager_popup_entry_form_role');
-  assert.equal(await anchorSelect.inputValue(), 'input');
+  const presetPosition = page.locator('#completion_prompt_manager_popup_entry_form_injection_position');
+  assert.equal(await presetPosition.inputValue(), '1', 'Legacy anchor migrates to an ordinary in-chat entry');
+  assert.equal(await page.locator('#completion_prompt_manager_popup_entry_form_injection_depth').inputValue(), '0');
+  assert.equal(await lifetimeSelect.inputValue(), 'turn');
   await roleSelect.selectOption('assistant');
-  assert.equal(await anchorSelect.inputValue(), 'request', 'Assistant entries cannot follow the input');
-  assert(await anchorSelect.locator('option[value="input"]').isDisabled());
-  await roleSelect.selectOption('system');
+  assert.equal(await lifetimeSelect.inputValue(), 'turn');
+  await lifetimeSelect.selectOption('persistent');
+  await presetPosition.selectOption('0');
+  assert.equal(await lifetimeSelect.isVisible(), false);
+  await presetPosition.selectOption('1');
+  assert.equal(await lifetimeSelect.inputValue(), 'persistent');
   await page.locator('#completion_prompt_manager_popup_edit .fa-save').click();
-  await tailEntry.locator('.fa-anchor').waitFor({ state: 'detached' });
-  const inline = await page.evaluate(() => window.SillyTavern.getContext().generate('normal', {}, true));
-  assert.equal(inline.messages.at(-1).content, 'PRESET_TAIL dragon again', 'Default entries follow the last tool result');
+  await tailEntry.locator('.prompt-manager-edit-action').click();
+  assert.equal(await lifetimeSelect.inputValue(), 'persistent');
+  await page.screenshot({ path: 'data/browser-refactor/preset-lifecycle.png', fullPage: true });
+  await page.locator('#completion_prompt_manager_popup_edit .fa-close').click();
   await page.screenshot({ path: 'data/browser-refactor/smoke.png', fullPage: true });
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ browser: 'Chrome', messages: second.chat.length, toolRecords: 2, loreSnapshots: 1, slash: slash.invoke.pipe, errors }));

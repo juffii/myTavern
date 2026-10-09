@@ -4,6 +4,8 @@ import { applyRegexScripts, normalizeRegexScript, parseRegexFromString } from '.
 import { checkWorldInfo, DEFAULT_WI_SETTINGS } from '../src/core/worldinfo/scan';
 import { normalizeWorldEntry } from '../src/core/st/card';
 import { estimateTokens } from '../src/core/tokens';
+import { chatDepths } from '../src/core/st/history';
+import type { ChatMessage } from '../src/core/st/types';
 
 function env(extra: Partial<MacroEnv> = {}): MacroEnv & { store: Record<string, unknown>; globals: Record<string, unknown> } {
   const store: Record<string, unknown> = {};
@@ -120,5 +122,35 @@ describe('world info', () => {
     expect(ids).toEqual([1, 2, 3]);
     expect(res.worldInfoBefore).toBe('Always.');
     expect(res.conditional.map(e => e.content)).toEqual(['Dragons breathe fire. See castle.', 'The castle is old.']);
+  });
+});
+
+describe('depth units', () => {
+  const user = (mes: string): ChatMessage => ({ name: 'Alice', is_user: true, mes });
+  const bot = (mes: string, extra?: ChatMessage['extra']): ChatMessage => ({ name: 'Bob', is_user: false, mes, extra });
+  const step = (id: string, intermediate = true) => ({ mytavern: { schemaVersion: 1 as const, id, responseId: 'r1', ...(intermediate ? { intermediate } : {}) } });
+  const record = (extra: ChatMessage['extra'] = {}): ChatMessage => ({ name: 'System', is_user: false, is_system: true, mes: '', extra: { ...extra, tool_invocations: [{ id: 'a', name: 'read', parameters: '{}', result: 'R' }] } });
+
+  it('counts one message per unit without tools, like ST, and skips hidden messages', () => {
+    const chat = [bot('hi'), user('a'), { ...bot('hidden'), is_system: true }, bot('b'), user('c')];
+    const d = chatDepths(chat);
+    expect([0, 1, 2, 3, 4].map(i => d.depthOf(i))).toEqual([3, 2, 2, 1, 0]);
+    expect(d.completed).toBe(4);
+    expect(d.indexAt(1)).toBe(3);
+  });
+
+  it('groups a whole response, with myTavern steps or ST tool records, into one unit', () => {
+    const mine = [user('a'), bot('prose', step('s1')), record(step('t1')), bot('final', step('r1', false)), user('b')];
+    expect(chatDepths(mine).units).toEqual([[0], [1, 2, 3], [4]]);
+    const st = [user('a'), record(), bot('final'), user('b')];
+    expect(chatDepths(st).units).toEqual([[0], [1, 2], [3]]);
+  });
+
+  it('leaves the response in progress out of a completed count', () => {
+    const chat = [user('a'), bot('prose', step('s1')), record(step('t1'))];
+    expect(chatDepths(chat).depthOf(0)).toBe(1);
+    const d = chatDepths(chat, { completed: true });
+    expect([d.depthOf(0), d.depthOf(1), d.completed]).toEqual([0, -1, 1]);
+    expect(chatDepths([user('a'), bot('b')], { completed: true, continuing: true }).depthOf(1)).toBe(-1);
   });
 });

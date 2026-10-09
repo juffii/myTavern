@@ -1,5 +1,5 @@
 import { enterPromptContext } from './st/state';
-import { installTokenizers, activeTokenizerModel } from './st/tokenizers';
+import { installTokenizers, activeTokenizerModel, preloadTokenizer } from './st/tokenizers';
 import { stopBackgroundAndWait } from './st/th/generate';
 import { branchMessages } from '@core/st/history';
 /**
@@ -27,16 +27,19 @@ import { customMacros, scriptAgentTools } from './st/context';
 import { executeSlashCommands } from './st/slash';
 import { setWorldNames, setPresetNames, loadPresetData, loadWorldInfo, getCharacterFull, invalidatePreset, saveCharacterDebounced } from './st/data';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from './st/popup';
-import { uuidv4 } from './st/util';
+import { escapeHtml, uuidv4 } from './st/util';
 import { runtime, characterTH, presetTH, flattenTrees, getTrees, isSourceEnabled, persist } from './st/th/scripts';
 import { maxContextOverride } from './st/th/optimize';
 import { stopAllAudio } from './st/th/audio';
 import { installGlobals } from './st/globals';
 import { applyTheme } from './st/theme';
-import { extensionEnabled } from './st/extensions';
+import { extensionEnabled, generationInterceptors, loadExtensions } from './st/extensions';
+import { contextInterceptor } from './st/context-manager';
+import { rearrangeChat } from './st/vectors';
 import { syncConnectionManager } from './st/connection-manager';
-import { applyLocale, loadLocale } from './i18n';
+import { applyLocale, loadLocale, t } from './i18n';
 import { applyToastrPosition } from './ui/user-settings';
+import { setUserCacheRules } from '@core/context/cache-rules';
 
 export type PanelName = 'chats' | 'character' | null;
 
@@ -134,6 +137,9 @@ export async function saveSettings(patch: Partial<AppSettings>, opts: { reload?:
     if ((s as any)[k] !== v) (s as any)[k] = v;
   }
   Object.assign(pending, patch);
+  // extensions read settings through ST module bindings (selected_world_info …): refresh them now
+  void import('./st/st-modules').then(m => m.syncModuleBindings());
+  if ('cacheRules' in patch) setUserCacheRules(patch.cacheRules);
   if (patch.profiles || patch.activeProfile || patch.extensionSettings) { syncConnectionManager(); pending.extensionSettings = s.extensionSettings; }
   const done = new Promise<void>(resolve => pendingWaiters.push(resolve));
   void flushSettings();
@@ -206,6 +212,7 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
       max_tokens: preset.openai_max_tokens,
       reasoning_effort: preset.reasoning_effort,
       verbosity: typeof preset.verbosity === 'string' ? preset.verbosity : undefined,
+      cache_retention: preset.cache_retention === 'long' ? 'long' : undefined,
       seed: Number(preset.seed ?? -1),
       stream: preset.stream_openai !== false,
     },
@@ -224,9 +231,9 @@ const persistGlobalVars = debounce(() => void saveSettings({ extensionSettings: 
 
 function sessionDeps(avatar: string): SessionDeps {
   return {
-    stream: (req, signal) => api.stream(st.settings!.activeProfile, req, signal),
+    stream: (req, signal, meta) => api.stream(st.settings!.activeProfile, req, signal, false, { source: meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName }),
     persist: async session => {
-      if (session.closed) return;
+      if (session.closed || !session.file) return;
       await api.saveChat(avatar, session.file, session.header, session.messages);
     },
     events: eventSource,
@@ -255,6 +262,9 @@ function sessionDeps(avatar: string): SessionDeps {
     ui: chatRenderer,
     extraTools: scriptAgentTools,
     enterPromptContext,
+    // the context manager runs last: it compresses the chat as the other interceptors left it
+    // Vector Storage (ST loading order 100) takes its messages out before the context manager compresses
+    interceptors: () => [...generationInterceptors(), ...(extensionEnabled('vectors') ? [rearrangeChat] : []), ...(extensionEnabled('context-manager') ? [contextInterceptor] : [])],
   };
 }
 
@@ -264,6 +274,13 @@ function sessionDeps(avatar: string): SessionDeps {
  * The throwaway session never saves anything.
  */
 export async function previewWithoutChat(): Promise<{ messages: LLMMessage[]; model?: string }> {
+  const session = await neutralSession();
+  const snap = await session.preview();
+  const ready = await session.prepareRequest(snap.messages, 'normal');
+  return { messages: ready.messages, model: session.config.model };
+}
+
+async function neutralSession(): Promise<ChatSession> {
   if (!st.preset) {
     const { preset, name } = await loadPreset(st.settings!.presetName);
     st.preset = preset;
@@ -277,10 +294,12 @@ export async function previewWithoutChat(): Promise<{ messages: LLMMessage[]; mo
   const header = newChatHeader(currentPersona()?.name ?? st.boot?.stUserName ?? 'User', character.name);
   const books = await loadBooks(character, header.chat_metadata);
   const config = buildConfig(character, st.preset, st.presetName);
-  const session = new ChatSession(character, header, [], '', books, config, { ...sessionDeps(''), persist: async () => {}, ui: undefined, varsChanged: undefined });
-  const snap = await session.preview();
-  const ready = await session.prepareRequest(snap.messages, 'normal');
-  return { messages: ready.messages, model: config.model };
+  return new ChatSession(character, header, [], '', books, config, { ...sessionDeps(''), persist: async () => {}, ui: undefined, varsChanged: undefined });
+}
+
+/** The session a raw request uses: the open chat's, or without a chat (ST's welcome screen) a neutral one. */
+export async function requestSession(): Promise<ChatSession> {
+  return st.session ?? neutralSession();
 }
 
 async function loadPreset(name: string): Promise<{ preset: Preset; name: string }> {
@@ -322,16 +341,37 @@ async function confirmEmbedded(character: Character): Promise<void> {
 
 // ---- opening chats -------------------------------------------------------------------------------
 
-/** ST setPersonaForChat: chat lock, then character connection, then the default persona. */
-async function applyPersonaLock(avatar: string, metadata: Record<string, any>): Promise<void> {
+/** ST askForPersonaSelection: pick one of several personas connected to the character. */
+async function askForPersona(avatars: string[]): Promise<string | null> {
+  const s = st.settings!;
+  const options = avatars.map(a => `<option value="${escapeHtml(a)}">${escapeHtml(s.personas.find(p => p.avatar === a)?.name ?? a)}</option>`).join('');
+  const text = escapeHtml(t('Multiple personas are connected to this character.\nSelect a persona to use for this chat.')).replace(/\n/g, '<br>');
+  let picked: string | null = null;
+  const ok = await callGenericPopup(`<h3>${escapeHtml(t('Select Persona'))}</h3><div>${text}</div><select id="mt_persona_pick" class="text_pole">${options}</select>`, POPUP_TYPE.CONFIRM, '', {
+    onClosing: () => { picked = (document.getElementById('mt_persona_pick') as HTMLSelectElement | null)?.value ?? null; return true; },
+  });
+  return ok ? picked : null;
+}
+
+/**
+ * ST setPersonaForChat: chat lock, then character connection, then the default persona. With
+ * auto-lock the persona chosen is locked to the chat; returns whether the chat metadata changed.
+ */
+async function applyPersonaLock(avatar: string, metadata: Record<string, any>): Promise<boolean> {
   const s = st.settings!;
   const has = (id: unknown) => typeof id === 'string' && s.personas.some(p => p.avatar === id);
-  const target = has(metadata.persona)
-    ? (metadata.persona as string)
-    : (s.personas.find(p => (p.connections ?? []).some(c => c.type === 'character' && c.id === avatar))?.avatar ?? (has(s.powerUser.default_persona) ? (s.powerUser.default_persona as string) : null));
-  if (!target || target === s.personaAvatar) return;
+  let target = has(metadata.persona) ? (metadata.persona as string) : null;
+  if (!target) {
+    const connected = s.personas.filter(p => (p.connections ?? []).some(c => c.type === 'character' && c.id === avatar)).map(p => p.avatar);
+    target = connected.length > 1 && s.powerUser.persona_allow_multi_connections ? await askForPersona(connected) : connected[0] ?? null;
+  }
+  target ??= has(s.powerUser.default_persona) ? (s.powerUser.default_persona as string) : null;
+  const lock = !!target && !!s.powerUser.persona_auto_lock && metadata.persona !== target;
+  if (lock) metadata.persona = target;
+  if (!target || target === s.personaAvatar) return lock;
   await saveSettings({ personaAvatar: target });
   if (s.powerUser.persona_show_notifications) notify('info', s.personas.find(p => p.avatar === target)?.name ?? target, 'Persona auto-selected');
+  return lock;
 }
 
 let openSeq = 0;
@@ -399,7 +439,7 @@ export async function openChat(avatar: string, file?: string): Promise<void> {
       isNew = true;
     }
     if (seq !== openSeq) return;
-    await applyPersonaLock(avatar, chat.header.chat_metadata);
+    const personaLocked = await applyPersonaLock(avatar, chat.header.chat_metadata);
     if (isNew) chat.header.user_name = currentPersona()?.name ?? chat.header.user_name;
 
     setOpenCharacter(character, file);
@@ -420,6 +460,7 @@ export async function openChat(avatar: string, file?: string): Promise<void> {
       if (greeting) session.messages.push(greeting);
     }
     st.session = session;
+    if (personaLocked) session.touch();
     session.subscribe(() => {
       if (st.session !== session) return;
       useApp.setState({ generating: session.generating || session.groupBusy });
@@ -462,30 +503,50 @@ function scheduleBump() {
 }
 
 export async function newChat(): Promise<void> {
+  if (isTemporaryChat()) { await openTemporaryChat(); return; }
   if (st.groupId) { const group = st.groups.find(g => g.id === st.groupId)!; const file = uuidv4(); group.chat_id = file; group.chats.push(file); await api.saveGroup(group); await openGroupChat(group.id, file); return; }
   const avatar = st.character?.avatar;
   if (avatar) await openChat(avatar);
 }
 
+/** An empty file identifies an in-memory chat, including while /ask changes its character. */
+export function isTemporaryChat(session: ChatSession | null = st.session): boolean {
+  return !!session && session.file === '';
+}
+
 /** ST's temporary Assistant chat uses the active settings without creating a chat file. */
-export async function openTemporaryChat(): Promise<void> {
-  ++openSeq;
-  await closeCurrent(); runtime.stopAll(); stopAllAudio();
-  st.groupId = null;
-  const character = normalizeCard({ data: { name: 'Assistant' } }, '');
-  const { preset, name } = await loadPreset(st.settings!.presetName);
-  st.preset = preset; st.presetName = name;
-  const header = newChatHeader(currentPersona()?.name ?? st.boot?.stUserName ?? 'User', character.name);
-  st.character = character; st.thisChid = undefined;
-  const session = new ChatSession(character, header, [], '', await loadBooks(character, header.chat_metadata), buildConfig(character, preset, name), { ...sessionDeps(''), persist: async () => {} });
-  st.session = session;
-  session.subscribe(() => { if (st.session === session) { useApp.setState({ generating: session.generating }); scheduleBump(); } });
-  useApp.setState({ session, chats: [], editing: null, opening: false });
-  localStorage.removeItem('mytavern:last');
-  await runtime.reload(); chatRenderer.attach(session);
-  await eventSource.emit(event_types.CHAT_CHANGED, undefined);
-  await eventSource.emit(event_types.CHAT_CREATED);
-  await eventSource.emit(event_types.CHAT_LOADED); bump();
+export async function openTemporaryChat(chat?: ChatFile): Promise<void> {
+  const seq = ++openSeq;
+  useApp.setState({ opening: true });
+  try {
+    await closeCurrent();
+    if (seq !== openSeq) return;
+    runtime.stopAll(); stopAllAudio();
+    st.groupId = null;
+    setOpenCharacter(null);
+    const character = normalizeCard({ data: { name: 'Assistant' } }, '');
+    const { preset, name } = await loadPreset(st.settings!.presetName);
+    const header = chat?.header ?? newChatHeader(currentPersona()?.name ?? st.boot?.stUserName ?? 'User', character.name);
+    const books = await loadBooks(character, header.chat_metadata);
+    if (seq !== openSeq) return;
+    st.preset = preset; st.presetName = name;
+    header.character_name = character.name;
+    setOpenCharacter(character);
+    const session = new ChatSession(character, header, chat?.messages ?? [], '', books, buildConfig(character, preset, name), { ...sessionDeps(''), persist: async () => {} });
+    st.session = session;
+    session.subscribe(() => { if (st.session === session) { useApp.setState({ generating: session.generating }); scheduleBump(); } });
+    useApp.setState({ session, chats: [], editing: null });
+    localStorage.removeItem('mytavern:last');
+    await runtime.reload();
+    if (seq !== openSeq) return;
+    chatRenderer.attach(session);
+    await eventSource.emit(event_types.CHAT_CHANGED, undefined);
+    if (!chat) await eventSource.emit(event_types.CHAT_CREATED);
+    await eventSource.emit(event_types.CHAT_LOADED);
+  } finally {
+    if (seq === openSeq) useApp.setState({ opening: false });
+    bump();
+  }
 }
 
 /** Ask another character in the same chat, restoring prompt state even when generation fails. */
@@ -515,6 +576,7 @@ export async function generateAsCharacter(avatar: string, text = '') {
 }
 
 export async function closeChat(): Promise<void> {
+  ++openSeq;
   await closeCurrent();
   st.groupId = null;
   setOpenCharacter(null);
@@ -523,7 +585,7 @@ export async function closeChat(): Promise<void> {
   await runtime.reload();
   await eventSource.emit(event_types.CHAT_CHANGED, undefined);
   localStorage.removeItem('mytavern:last');
-  useApp.setState({ chats: [] });
+  useApp.setState({ chats: [], opening: false });
   bump();
 }
 
@@ -531,11 +593,18 @@ export async function reloadChat(): Promise<void> {
   const s = st.session;
   if (!s) return;
   await s.flush();
+  if (isTemporaryChat(s)) {
+    chatRenderer.reloaded();
+    await eventSource.emit(event_types.CHAT_LOADED);
+    bump();
+    return;
+  }
   if (st.groupId) { await openGroupChat(st.groupId, s.file); return; }
   await openChat(s.character.avatar, s.file);
 }
 
 export async function deleteChat(file: string): Promise<void> {
+  if (isTemporaryChat() && !file) { await closeChat(); return; }
   if (st.groupId) {
     const id = st.groupId, isOpen = st.session?.file === file;
     if (isOpen) await closeCurrent();
@@ -665,6 +734,7 @@ export async function openGroupChat(id: string, file?: string): Promise<void> {
 /** Save a copy of the chat up to `index` and open it (ST branch / checkpoint). */
 async function forkChat(index: number, name: string, open: boolean): Promise<string> {
   const s = st.session!;
+  if (isTemporaryChat(s)) throw new Error('临时聊天不支持检查点或分支，请先导出聊天记录。');
   const avatar = s.character.avatar;
   const header = structuredClone(s.header);
   if (!open) header.chat_metadata.main_chat = s.file;
@@ -679,12 +749,14 @@ export const chatActions: ChatActions = {
   branch: async index => {
     const s = st.session;
     if (!s) return;
+    if (isTemporaryChat(s)) { notify('info', '临时聊天不支持分支，请先导出聊天记录。'); return; }
     const name = `Branch #${index} - ${newChatFileName(s.character.name).split(' - ').pop()}`;
     await forkChat(index, name, true);
   },
   checkpoint: async index => {
     const s = st.session;
     if (!s) return;
+    if (isTemporaryChat(s)) { notify('info', '临时聊天不支持检查点，请先导出聊天记录。'); return; }
     const input = await callGenericPopup('输入检查点名称：', POPUP_TYPE.INPUT, `Checkpoint #${index} - ${newChatFileName('x').split(' - ').pop()}`);
     if (!input || typeof input !== 'string') return;
     await forkChat(index, input, false);
@@ -717,6 +789,11 @@ export async function selectPreset(name: string): Promise<void> {
 export async function selectPersona(avatar: string): Promise<void> {
   await saveSettings({ personaAvatar: avatar });
   const s = st.session;
+  // ST persona_auto_lock: a persona chosen in a chat is locked to it
+  if (s && st.settings!.powerUser.persona_auto_lock && s.header.chat_metadata.persona !== avatar) {
+    s.header.chat_metadata.persona = avatar;
+    s.touch();
+  }
   if (s) {
     s.config = buildConfig(s.character, s.config.preset, s.config.presetName);
     s.books = await loadBooks(s.character, s.header.chat_metadata);
@@ -735,6 +812,8 @@ export async function boot(): Promise<void> {
     applyLocale();
     st.boot = b;
     st.settings = b.settings;
+    const tokenizerReady = preloadTokenizer();
+    setUserCacheRules(b.settings.cacheRules);
     st.saveSettings = saveSettings;
     st.openChat = (avatar, file) => (file ? openChat(avatar, file) : selectCharacter(avatar));
     st.reloadChat = reloadChat;
@@ -753,9 +832,13 @@ export async function boot(): Promise<void> {
     } catch (err) {
       notify('warning', (err as Error).message);
     }
+    // the first screen counts tokens for the preset and chat; never wait long for it, the server still answers
+    await Promise.race([tokenizerReady, new Promise(resolve => setTimeout(resolve, 30000))]);
     applyTheme();
     applyToastrPosition();
     useApp.setState({ ready: true, settings: b.settings, characters: b.characters });
+    // third-party extensions, like ST: after the settings, before the app is announced and a chat opens
+    await loadExtensions();
     await eventSource.emit(event_types.APP_INITIALIZED);
     await runtime.reload();
     await eventSource.emit(event_types.APP_READY);
@@ -779,7 +862,7 @@ export async function boot(): Promise<void> {
 
 // ---- input actions (send form / options menu) -----------------------------------------------------------
 
-export async function generate(type: 'normal' | 'regenerate' | 'swipe' | 'continue' | 'impersonate', text = ''): Promise<void> {
+export async function generate(type: 'normal' | 'regenerate' | 'swipe' | 'continue' | 'impersonate', text = '', extra?: Record<string, unknown>): Promise<void> {
   const s = st.session;
   if (!s || s.generating) return;
   try {
@@ -790,7 +873,7 @@ export async function generate(type: 'normal' | 'regenerate' | 'swipe' | 'contin
         ta.value = out;
         ta.dispatchEvent(new Event('input', { bubbles: true }));
       }
-    } else await s.generate(type, type === 'normal' ? { userInput: text } : {});
+    } else await s.generate(type, type === 'normal' ? { userInput: text, userExtra: extra } : {});
   } catch (err) {
     notify('error', (err as Error).message, '生成失败');
   }

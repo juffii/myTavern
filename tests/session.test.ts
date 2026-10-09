@@ -364,157 +364,256 @@ describe('conversation lifecycle', () => {
   });
 });
 
-describe('preset anchors', () => {
+describe('shared in-chat lifecycles', () => {
   const answer: LLMStreamEvent[] = [{ type: 'text', delta: 'Answer' }, { type: 'done' }];
-  const call: LLMStreamEvent[] = [{ type: 'tool_call', index: 0, id: 'tail-tool', name: 'lore_read', argsDelta: '{}' }, { type: 'done' }];
-  const tails = (messages: LLMRequest['messages']) => messages.filter(m => m.sourceId?.startsWith('anchor:input:'));
-  const marks = (r: LLMRequest) => r.messages.flatMap((m, i) => m.cache ? [i] : []);
-  const at = (r: LLMRequest, f: (m: LLMRequest['messages'][number]) => boolean) => r.messages.findLastIndex(f);
-  function configure(session: ChatSession, anchor = 'input') {
+  const call: LLMStreamEvent[] = [{ type: 'tool_call', index: 0, id: 'lifecycle-tool', name: 'lore_read', argsDelta: '{}' }, { type: 'done' }];
+  const snapshots = (r: Pick<LLMRequest, 'messages'>) => r.messages.filter(m => m.sourceId?.startsWith('history-entry:'));
+  function configure(session: ChatSession, lifecycle?: 'persistent' | 'turn', depth = 0) {
     session.config.preset = structuredClone(preset);
-    session.config.preset.prompts.push(
-      { identifier: 'tail', name: 'Tail', role: 'system', content: '{{incvar::tailBuilds}}TAIL {{lastUserMessage}} / {{getvar::tailValue}}', mytavern: { anchor } },
-      { identifier: 'tail-user', role: 'user', content: 'USER_TAIL', mytavern: { anchor } },
-      { identifier: 'tail-assistant', role: 'assistant', content: 'ASSISTANT_TAIL', mytavern: { anchor } },
-    );
-    session.config.preset.prompt_order[0].order.push(...['tail', 'tail-user', 'tail-assistant'].map(identifier => ({ identifier, enabled: true })));
-    session.vars.insertOrAssign({ tailValue: 'original' }, { type: 'chat' });
+    session.config.preset.prompts.push({ identifier: 'snapshot', name: 'Snapshot', role: 'system',
+      content: '{{incvar::builds}}PRESET {{lastUserMessage}}', injection_position: 1, injection_depth: depth, mytavern: { lifecycle } });
+    session.config.preset.prompt_order[0].order.push({ identifier: 'snapshot', enabled: true });
+    session.books.push({ name: 'Lifecycle', source: 'chat', entries: [normalizeWorldEntry({ uid: 0, constant: true,
+      position: 4, depth, role: 1, content: '{{incvar::loreBuilds}}LORE {{lastUserMessage}}', mytavern: { lifecycle } }, 0)] });
   }
 
-  it('keeps post-history entries at the request end by default, evaluated for every request like ST', async () => {
-    const { stream, requests } = scriptedStream([call, answer]);
-    const { session } = makeSession(stream);
-    configure(session, 'request');
-    await session.send('dragon');
-    expect(session.header.chat_metadata.variables?.tailBuilds).toBe(2);
-    for (const r of requests) expect(r.messages.slice(-3).map(m => m.content)).toEqual([expect.stringContaining('TAIL dragon / original'), 'USER_TAIL', 'ASSISTANT_TAIL']);
-    expect(at(requests[1], m => m.content.includes('TAIL dragon'))).toBeGreaterThan(at(requests[1], m => m.role === 'tool'));
-    expect(tails(requests[1].messages)).toEqual([]);
-    expect(session.messages.some(m => m.extra?.mytavern?.anchored)).toBe(false);
-    // breakpoints: the preset prefix, the latest input, the end of history (extended by tool steps) and the request end
-    for (const r of requests) {
-      expect(marks(r)).toEqual([...new Set([at(r, m => m.content === '[Start a new Chat]'), at(r, m => m.sourceId === 'lore-W#1'), at(r, m => m.role === 'tool' || m.sourceId === 'lore-W#1'), r.messages.length - 1])]);
-    }
-  });
-
-  it('renders input-anchored entries once, saves them before tools and keeps them before later tool records', async () => {
+  it('defaults both sources to single-turn, renders once and retains sent template results through tool steps', async () => {
     const { stream, requests } = scriptedStream([call, answer]);
     const saved: ChatMessage[][] = [];
     const { session, events } = makeSession(stream, { persist: async s => { saved.push(structuredClone(s.messages)); } });
     configure(session);
-    let evaluated = 0;
+    let rendered = 0;
     events.on(tavern_events.CHAT_COMPLETION_SETTINGS_READY, (data: any) => {
-      for (const m of tails(data.messages)) if (!m.frozen && m.role === 'system') {
-        evaluated++;
-        m.content += ' / rendered';
+      for (const m of snapshots(data)) if (!m.frozen) {
+        rendered++;
+        m.content += ' rendered';
         m.blocks = [{ type: 'text', text: m.content }];
       }
-      session.vars.insertOrAssign({ tailValue: 'changed' }, { type: 'chat' });
     });
     await session.send('dragon');
-    expect(evaluated).toBe(1);
-    expect(session.header.chat_metadata.variables?.tailBuilds).toBe(1);
-    expect(tails(requests[0].messages).map(m => m.role)).toEqual(['system', 'user']);
-    // an assistant entry cannot follow the input; it keeps its position at the request end
-    for (const r of requests) expect(r.messages.at(-1)?.content).toBe('ASSISTANT_TAIL');
-    expect(tails(requests[1].messages).map(({ frozen, ...m }) => m)).toEqual(tails(requests[0].messages));
-    expect(tails(requests[1].messages).every(m => m.frozen)).toBe(true);
-    expect(tails(requests[1].messages)[0].content).toContain('TAIL dragon / original / rendered');
-    expect(at(requests[1], m => m.content === 'USER_TAIL')).toBeLessThan(requests[1].messages.findIndex(m => m.tool_calls));
-    expect(saved[0].find(m => m.is_user)?.extra?.mytavern?.anchored?.input.messages).toEqual(tails(requests[0].messages).map(({ cache, ...m }) => m));
-    // breakpoints: the preset prefix, the latest input, its attachments, the end of history and the request end
-    for (const r of requests) {
-      const attached = (m: LLMRequest['messages'][number]) => !!m.sourceId?.startsWith('anchor:input:');
-      expect(marks(r)).toEqual([...new Set([at(r, m => m.content === '[Start a new Chat]'), at(r, m => m.sourceId === 'lore-W#1'), at(r, attached), at(r, m => m.role === 'tool' || attached(m)), r.messages.length - 1])]);
-    }
-    const before = structuredClone(session.messages);
-    expect(tails((await session.preview()).messages)).toEqual(tails(requests[1].messages));
-    expect(session.messages).toEqual(before);
-    expect(session.header.chat_metadata.variables?.tailBuilds).toBe(1);
+    expect(rendered).toBe(2);
+    expect(session.header.chat_metadata.variables).toMatchObject({ builds: 1, loreBuilds: 1 });
+    expect(snapshots(requests[0]).map(m => [m.role, m.content])).toEqual([['user', '1LORE dragon rendered'], ['system', '1PRESET dragon rendered']]);
+    expect(snapshots(requests[1]).every(m => m.frozen)).toBe(true);
+    expect(snapshots(requests[1]).map(m => m.blocks)).toEqual(snapshots(requests[0]).map(m => m.blocks));
+    const toolAt = requests[1].messages.findIndex(m => m.tool_calls);
+    expect(requests[1].messages.findIndex(m => m.content === '1PRESET dragon rendered')).toBeLessThan(toolAt);
+    expect(saved[0].find(m => m.is_user)?.extra?.mytavern?.historyEntries).toHaveLength(2);
+    await session.send('next');
+    expect(snapshots(requests.at(-1)!).map(m => m.content)).toEqual(['2LORE next rendered', '2PRESET next rendered']);
+    expect(session.header.chat_metadata.variables).toMatchObject({ builds: 2, loreBuilds: 2 });
   });
 
-  it('replaces the active attachments on new input, preserves lore/tools, and restores the original rendering on a branch or reload', async () => {
-    const { stream, requests } = scriptedStream([call, answer, answer]);
+  it('persistent entries add one snapshot each turn, retain old values and stay when disabled', async () => {
+    const { stream, requests } = scriptedStream([answer]);
+    const { session } = makeSession(stream);
+    configure(session, 'persistent');
+    await session.send('first');
+    await session.send('second');
+    expect(snapshots(requests[1]).map(m => m.content)).toEqual(['1LORE first', '1PRESET first', '2LORE second', '2PRESET second']);
+    const list = requests[1].messages.map(m => m.content);
+    expect(list.indexOf('1PRESET first')).toBeLessThan(list.indexOf('Answer'));
+    session.config.preset.prompt_order[0].order.find(p => p.identifier === 'snapshot')!.enabled = false;
+    session.books.find(b => b.name === 'Lifecycle')!.entries[0].disable = true;
+    await session.send('third');
+    expect(snapshots(requests[2]).map(m => m.content)).toEqual(snapshots(requests[1]).map(m => m.content));
+    expect(session.header.chat_metadata.variables).toMatchObject({ builds: 2, loreBuilds: 2 });
+  });
+
+  it('counts individual messages for both depths and freezes the insertion boundary within the turn', async () => {
+    const { stream, requests } = scriptedStream([answer]);
+    const { session } = makeSession(stream);
+    await session.send('earlier');
+    session.messages.push({ name: 'Knight', is_user: false, mes: 'Second assistant message' });
+    configure(session, 'turn', 2);
+    await session.send('now');
+    const texts = requests.at(-1)!.messages.map(m => m.content);
+    expect(texts.indexOf('1PRESET now')).toBeGreaterThan(texts.indexOf('Answer'));
+    expect(texts.indexOf('1PRESET now')).toBeLessThan(texts.indexOf('Second assistant message'));
+    expect(texts.indexOf('1LORE now')).toBeLessThan(texts.indexOf('Second assistant message'));
+    await session.generate('continue');
+    const continued = requests.at(-1)!.messages.map(m => m.content);
+    expect(continued.indexOf('1PRESET now')).toBeLessThan(continued.indexOf('Second assistant message'));
+    expect(snapshots(requests.at(-1)!)).toHaveLength(2);
+  });
+
+  it('restores single-turn snapshots on reload and branching without evaluating them again', async () => {
+    const { stream, requests } = scriptedStream([answer]);
     const { session } = makeSession(stream);
     configure(session);
-    await session.send('dragon A');
-    const original = structuredClone(session.messages[1].extra!.mytavern!.anchored!.input.messages);
-    session.vars.insertOrAssign({ tailValue: 'next' }, { type: 'chat' });
-    await session.send('B');
-    const last = requests.at(-1)!.messages;
-    expect(tails(last)).toHaveLength(2);
-    expect(tails(last)[0].content).toContain('TAIL B / next');
-    expect(last.some(m => m.content.includes('TAIL dragon A'))).toBe(false);
-    expect(last.filter(m => m.role === 'tool')).toHaveLength(1);
-    expect(last.some(m => m.content === 'Dragons hoard gold.')).toBe(true);
-    expect(session.header.chat_metadata.variables?.tailBuilds).toBe(2);
-
-    const reloaded = new ChatSession(character, JSON.parse(JSON.stringify(session.header)), JSON.parse(JSON.stringify(session.messages)), 'reloaded', [], structuredClone(session.config), {
+    await session.send('first');
+    const original = structuredClone(session.messages[1].extra!.mytavern!.historyEntries!);
+    await session.send('second');
+    const reloaded = new ChatSession(character, JSON.parse(JSON.stringify(session.header)), JSON.parse(JSON.stringify(session.messages)), 'reload', [], structuredClone(session.config), {
       stream, events: new EventBus(), persist: async () => {}, globals: () => ({}), characterVars: () => ({}), presetVars: () => ({}), scriptVars: () => ({}),
     });
-    expect(tails((await reloaded.preview()).messages).map(m => m.content)).toEqual(tails(last).map(m => m.content));
+    const restored = await reloaded.preview();
+    expect(snapshots(restored).map(m => m.content)).toEqual(snapshots(requests[1]).map(m => m.content));
     reloaded.messages = branchMessages(reloaded.messages, 1);
-    const branchTail = tails((await reloaded.preview()).messages);
-    expect(branchTail.map(m => m.content)).toEqual(original.map(m => m.content));
-    branchTail[0].content = 'branch edit';
-    expect(session.messages[1].extra!.mytavern!.anchored!.input.messages).toEqual(original);
+    const branch = await reloaded.preview();
+    expect(snapshots(branch).map(m => m.content)).toEqual(['1LORE first', '1PRESET first']);
+    expect(session.messages[1].extra!.mytavern!.historyEntries).toEqual(original);
   });
 
-  it('reuses the rendering for continue, swipe, regeneration and edited inputs, and renders again after the entries change', async () => {
-    const { stream, requests } = scriptedStream([call, answer]);
+  it('keeps the same snapshot for edits, continue, swipe and regenerate; configuration edits apply next turn', async () => {
+    const { stream, requests } = scriptedStream([answer]);
     const { session } = makeSession(stream);
     configure(session);
-    await session.send('dragon');
-    const original = tails(requests[0].messages).map(m => m.content);
+    await session.send('first');
     await session.editMessage(1, 'edited');
+    session.config.preset.prompts.find(p => p.identifier === 'snapshot')!.content = 'CHANGED';
+    session.books.find(b => b.name === 'Lifecycle')!.entries[0].content = 'CHANGED_LORE';
     for (const type of ['continue', 'swipe', 'regenerate'] as const) {
       await session.generate(type);
-      expect(tails(requests.at(-1)!.messages).map(m => m.content)).toEqual(original);
+      expect(snapshots(requests.at(-1)!).map(m => m.content)).toEqual(['1LORE first', '1PRESET first']);
     }
-    expect(session.header.chat_metadata.variables?.tailBuilds).toBe(1);
-    session.config.preset.prompts.find(p => p.identifier === 'tail')!.content = 'CHANGED_PRESET';
-    await session.generate('swipe');
-    expect(tails(requests.at(-1)!.messages).map(m => m.content)).toEqual(['CHANGED_PRESET', 'USER_TAIL']);
-    expect(session.messages[1].extra!.mytavern!.anchored!.input.messages[0].content).toBe('CHANGED_PRESET');
-    session.config.preset.prompt_order[0].order.find(e => e.identifier === 'tail-user')!.enabled = false;
-    await session.generate('regenerate');
-    expect(tails(requests.at(-1)!.messages).map(m => m.content)).toEqual(['CHANGED_PRESET']);
+    await session.send('next');
+    expect(snapshots(requests.at(-1)!).map(m => m.content)).toEqual(['CHANGED_LORE', 'CHANGED']);
   });
 
-  it('does not capture preview content and reuses the durable rendering after a failed request', async () => {
+  it('expires a single-turn snapshot even if its source no longer activates in the next turn', async () => {
+    const { stream, requests } = scriptedStream([answer]);
+    const { session } = makeSession(stream);
+    configure(session);
+    const entry = session.books.find(b => b.name === 'Lifecycle')!.entries[0];
+    entry.constant = false; entry.key = ['activate']; entry.scanDepth = 1;
+    await session.send('activate');
+    expect(snapshots(requests[0])).toHaveLength(1);
+    expect(requests[0].messages.some(m => m.content === '1LORE activate')).toBe(true);
+    session.config.preset.prompt_order[0].order.find(p => p.identifier === 'snapshot')!.enabled = false;
+    await session.send('different');
+    expect(snapshots(requests[1])).toEqual([]);
+    expect(requests[1].messages.some(m => m.content.includes('LORE activate'))).toBe(false);
+  });
+
+  it.each(['turn', 'persistent'] as const)('applies %s lifecycle to green entries independently of stored position and identity', async lifecycle => {
+    const { stream, requests } = scriptedStream([call, answer]);
+    const { session, events } = makeSession(stream);
+    session.books.push({ name: 'GreenLifecycle', source: 'chat', entries: [normalizeWorldEntry({ uid: 0,
+      key: ['activate'], scanDepth: 1, position: 4, depth: 99, role: 2,
+      content: '{{incvar::greenBuilds}}GREEN {{lastUserMessage}}', mytavern: { lifecycle } }, 0)] });
+    const green = (r: Pick<LLMRequest, 'messages'>) => r.messages.filter(m => m.sourceId?.startsWith('lore-GreenLifecycle#0:'));
+    events.on(tavern_events.CHAT_COMPLETION_SETTINGS_READY, (data: any) => {
+      for (const m of green(data)) if (!m.frozen) m.content += ' rendered';
+    });
+    await session.send('activate first');
+    expect(green(requests[0]).map(m => [m.role, m.content])).toEqual([['system', '1GREEN activate first rendered']]);
+    expect(requests[0].messages.indexOf(green(requests[0])[0])).toBeGreaterThan(requests[0].messages.findIndex(m => m.content === 'activate first'));
+    expect(green(requests[1]).map(m => m.content)).toEqual(['1GREEN activate first rendered']);
+    expect(green(requests[1]).every(m => m.frozen)).toBe(true);
+    await session.send('activate second');
+    const expected = lifecycle === 'persistent' ? ['1GREEN activate first rendered', '2GREEN activate second rendered'] : ['2GREEN activate second rendered'];
+    expect(green(requests.at(-1)!).map(m => m.content)).toEqual(expected);
+    expect(session.header.chat_metadata.variables?.greenBuilds).toBe(2);
+    expect(session.messages.filter(m => m.is_user).flatMap(m => m.extra?.mytavern?.lore ?? []).map(l => l.lifecycle)).toEqual([lifecycle, lifecycle]);
+    await session.send('different');
+    expect(green(requests.at(-1)!).map(m => m.content)).toEqual(lifecycle === 'persistent' ? expected : []);
+    expect(session.header.chat_metadata.variables?.greenBuilds).toBe(2);
+  });
+
+  it('does not persist previews and retains rendered snapshots after a failed API request', async () => {
     const { stream, requests } = scriptedStream([[{ type: 'error', message: 'unavailable', status: 503 }], answer]);
     const { session } = makeSession(stream);
     configure(session);
     await session.sendUserMessage('input');
     await session.preview();
-    expect(session.messages[1].extra!.mytavern!.anchored).toBeUndefined();
-    expect(session.header.chat_metadata.variables?.tailBuilds).toBeUndefined();
+    expect(session.messages[1].extra!.mytavern!.historyEntries).toBeUndefined();
+    expect(session.header.chat_metadata.variables?.builds).toBeUndefined();
     await expect(session.generate('normal')).rejects.toThrow('unavailable');
-    const original = structuredClone(session.messages[1].extra!.mytavern!.anchored!.input.messages);
-    expect(original).toHaveLength(2);
+    expect(session.messages[1].extra!.mytavern!.historyEntries).toHaveLength(2);
     await session.generate('normal');
-    expect(tails(requests[1].messages).map(m => m.content)).toEqual(original.map(m => m.content));
-    expect(session.header.chat_metadata.variables?.tailBuilds).toBe(1);
+    expect(snapshots(requests[1]).map(m => m.content)).toEqual(snapshots(requests[0]).map(m => m.content));
+    expect(session.header.chat_metadata.variables).toMatchObject({ builds: 1, loreBuilds: 1 });
   });
 
-  it('renders entries anchored after the input was sent on its next generation, and builds custom inputs in isolation', async () => {
-    const { stream, requests } = scriptedStream([answer]);
-    const { session } = makeSession(stream);
-    await session.send('old');
-    expect(session.messages[1].extra!.mytavern!.anchored).toBeUndefined();
+  it('honors assistant identity and does not evaluate an empty preset snapshot again in the same turn', async () => {
+    const { stream, requests } = scriptedStream([call, answer]);
+    let emptyBuilds = 0;
+    const { session } = makeSession(stream, { customMacros: () => new Map([['emptybuild', () => { emptyBuilds++; return ''; }]]) });
     configure(session);
-    await session.generate('continue');
-    expect(tails(requests.at(-1)!.messages).map(m => m.content)).toEqual([expect.stringContaining('TAIL old / original'), 'USER_TAIL']);
-    expect(session.messages[1].extra!.mytavern!.anchored?.input.messages).toHaveLength(2);
+    session.config.preset.prompts.find(p => p.identifier === 'snapshot')!.role = 'assistant';
+    session.config.preset.prompts.push({ identifier: 'empty', role: 'system', content: '{{emptybuild}}', injection_position: 1, injection_depth: 0 });
+    session.config.preset.prompt_order[0].order.push({ identifier: 'empty', enabled: true });
+    session.books.find(b => b.name === 'Lifecycle')!.entries.push(normalizeWorldEntry({ uid: 1, constant: true, position: 4, depth: 0, content: '{{emptybuild}}' }, 1));
+    await session.send('input');
+    expect(snapshots(requests[0]).find(m => m.content === '1PRESET input')?.role).toBe('assistant');
+    expect(emptyBuilds).toBe(2);
+    expect(session.messages[1].extra!.mytavern!.historyEntries?.find(e => e.key === 'preset:empty')?.messages).toEqual([]);
+    expect(session.messages[1].extra!.mytavern!.historyEntries?.find(e => e.key === 'lore:Lifecycle#1')?.messages).toEqual([]);
+  });
+
+  it('isolates custom inputs, honors history limits and excludes depth entries when requested', async () => {
+    const { stream } = scriptedStream([answer]);
+    const { session } = makeSession(stream);
+    configure(session, 'persistent');
+    await session.send('original');
     const before = structuredClone({ messages: session.messages, header: session.header });
     const custom = await session.buildCustomPrompt({ userInput: 'custom', maxChatHistory: 0 });
-    expect(tails(custom)[0].content).toContain('TAIL custom / original');
-    expect(custom.some(m => m.content === 'custom')).toBe(true);
-    expect(custom.some(m => m.content === 'old')).toBe(false);
+    expect(custom.some(m => m.content.includes('original'))).toBe(false);
+    expect(custom.filter(m => m.sourceId?.startsWith('history-entry:')).map(m => m.content)).toEqual(['2LORE custom', '2PRESET custom']);
+    const without = await session.buildCustomPrompt({ userInput: 'custom', overrides: { chat_history: { with_depth_entries: false } } });
+    expect(without.some(m => m.sourceId?.startsWith('history-entry:'))).toBe(false);
     expect({ messages: session.messages, header: session.header }).toEqual(before);
-    await session.send('new');
-    const raw = await session.buildCustomPrompt({ order: ['chat_history', 'user_input'], userInput: 'raw' });
-    expect(tails(raw)).toEqual([]);
-    expect(raw.at(-1)?.content).toBe('raw');
+  });
+
+  it('leaves relative preset prompts evaluated per request', async () => {
+    const { stream, requests } = scriptedStream([call, answer]);
+    const { session } = makeSession(stream);
+    configure(session);
+    session.config.preset.prompts.find(p => p.identifier === 'snapshot')!.injection_position = 0;
+    await session.send('input');
+    expect(session.header.chat_metadata.variables?.builds).toBe(2);
+    expect(requests[1].messages.at(-1)?.content).toBe('2PRESET input');
   });
 });
+
+describe('generation interceptors', () => {
+  const reply = (text: string) => scriptedStream([[{ type: 'text', delta: text }, { type: 'done', finishReason: 'stop' }]]);
+  const sent = (req: LLMRequest) => req.messages.map(m => m.content).join('\n');
+
+  it('edit a copy of the prompt chat, in order, without touching the saved chat', async () => {
+    const { stream, requests } = reply('Ok.');
+    const seen: Array<[number, string]> = [];
+    const { session } = makeSession(stream, {
+      interceptors: () => [
+        (chat, contextSize, _abort, type) => {
+          seen.push([contextSize, type]);
+          chat.at(-1)!.mes = 'EDITED INPUT';
+          chat.splice(chat.length - 1, 0, { name: 'Note', is_user: false, is_system: false, mes: 'INSERTED NOTE' });
+        },
+        chat => void seen.push([chat.length, 'second']),
+      ],
+    });
+    await session.send('original input');
+    expect(seen).toEqual([[49500, 'normal'], [3, 'second']]);
+    expect(sent(requests[0])).toContain('EDITED INPUT');
+    expect(sent(requests[0])).toContain('INSERTED NOTE');
+    expect(sent(requests[0])).not.toContain('original input');
+    expect(session.messages.map(m => m.mes)).toEqual(['Halt!', 'original input', 'Ok.']);
+  });
+
+  it('abort skips the generation; immediately also skips later interceptors', async () => {
+    const { stream, requests } = reply('never');
+    let later = 0;
+    const { session } = makeSession(stream, { interceptors: () => [(_chat, _size, abort) => abort(true), () => void later++] });
+    await session.send('hello');
+    expect(requests).toHaveLength(0);
+    expect(later).toBe(0);
+    expect(session.messages.map(m => m.mes)).toEqual(['Halt!', 'hello']);
+    expect(session.generating).toBe(false);
+
+    const swiped = reply('first');
+    let abortSwipe = false;
+    const { session: s2 } = makeSession(swiped.stream, { interceptors: () => [(_chat, _size, stop) => { if (abortSwipe) stop(); }] });
+    await s2.send('hi');
+    abortSwipe = true;
+    await s2.generate('swipe');
+    expect(swiped.requests).toHaveLength(1);
+    expect(s2.messages.at(-1)!.swipes).toEqual(['first']);
+    abortSwipe = false;
+    await s2.generate('swipe');
+    expect(swiped.requests).toHaveLength(2);
+    expect(s2.messages.at(-1)!.swipes).toHaveLength(2);
+  });
+});
+

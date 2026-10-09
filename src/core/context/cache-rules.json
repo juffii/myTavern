@@ -1,0 +1,96 @@
+{
+  "revision": 2,
+  "verifiedAt": "2026-10-08",
+  "reviewDays": 30,
+  "sources": {
+    "openai": { "name": "OpenAI", "url": "https://developers.openai.com/api/docs/guides/prompt-caching", "verifiedAt": "2026-10-08" },
+    "claude": { "name": "Anthropic", "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching", "verifiedAt": "2026-10-08" },
+    "router": { "name": "OpenRouter", "url": "https://openrouter.ai/docs/guides/best-practices/prompt-caching", "verifiedAt": "2026-10-08", "scope": ["openrouter"] },
+    "deepseek": { "name": "DeepSeek", "url": "https://api-docs.deepseek.com/guides/kv_cache/", "verifiedAt": "2026-10-08" },
+    "google": { "name": "Google AI Studio", "url": "https://ai.google.dev/gemini-api/docs/generate-content/caching", "verifiedAt": "2026-10-08" },
+    "moonshot": { "name": "Moonshot", "url": "https://platform.kimi.com/docs/api/chat", "verifiedAt": "2026-10-08" },
+    "xai": { "name": "xAI", "url": "https://docs.x.ai/developers/advanced-api-usage/prompt-caching/how-it-works", "verifiedAt": "2026-10-08" },
+    "zai": { "name": "Z.AI", "url": "https://docs.z.ai/guides/capabilities/cache", "verifiedAt": "2026-10-08" },
+    "alibaba": { "name": "Alibaba", "url": "https://www.alibabacloud.com/help/en/model-studio/context-cache", "verifiedAt": "2026-10-08", "scope": ["alibaba", "openrouter>alibaba"] },
+    "minimax": { "name": "MiniMax 自动缓存", "url": "https://platform.minimax.io/docs/api-reference/text-prompt-caching", "verifiedAt": "2026-10-08" },
+    "minimaxExplicit": { "name": "MiniMax 显式缓存", "url": "https://platform.minimax.io/docs/api-reference/anthropic-api-compatible-cache", "verifiedAt": "2026-10-08", "scope": ["minimax@anthropic"] },
+    "groq": { "name": "Groq", "url": "https://console.groq.com/docs/prompt-caching", "verifiedAt": "2026-10-08" },
+    "mistral": { "name": "Mistral", "url": "https://docs.mistral.ai/studio/conversations/advanced/prompt-caching", "verifiedAt": "2026-10-08" },
+    "azure": { "name": "Azure OpenAI", "url": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/prompt-caching", "verifiedAt": "2026-10-08", "scope": ["azure"] },
+    "bedrock": { "name": "Amazon Bedrock", "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html", "verifiedAt": "2026-10-08", "scope": ["bedrock", "openrouter>amazon bedrock"] },
+    "vertex": { "name": "Vertex Gemini", "url": "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/context-cache/context-cache-overview", "verifiedAt": "2026-10-08", "scope": ["vertex", "openrouter>google vertex"] },
+    "vertexClaude": { "name": "Vertex Claude", "url": "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude/prompt-caching", "verifiedAt": "2026-10-08", "scope": ["vertex", "openrouter>google vertex"] }
+  },
+  "longCaches": {
+    "anthropic": { "label": "cache_control.ttl = 1h", "param": "cache_control", "value": "1h", "ttl": 3600, "retention": 3600, "estimated": false, "writeMultiplier": 2 },
+    "openrouter-anthropic": { "label": "cache_control.ttl = 1h", "param": "cache_control", "value": "1h", "ttl": 3600, "retention": 3600, "estimated": false, "writeMultiplier": 2 },
+    "openai": { "label": "prompt_cache_retention = 24h", "param": "prompt_cache_retention", "value": "24h", "ttl": 1800, "retention": 86400, "estimated": true },
+    "moonshot": { "label": "prompt_cache_options.ttl = 1h", "param": "prompt_cache_options", "value": "1h", "ttl": 3600, "retention": 3600, "estimated": false }
+  },
+  "services": {
+    "openai": { "routing": "prompt_cache_key" },
+    "azure": { "source": "azure", "routing": "prompt_cache_key" },
+    "openrouter": { "source": "router" },
+    "xai": { "routing": "x-grok-conv-id" },
+    "mistral": { "routing": "prompt_cache_key" },
+    "bedrock": { "source": "bedrock" }
+  },
+  "templates": {
+    "claude": { "mode": "explicit", "ttl": 300, "ttlKind": "documented", "refreshOnRead": true, "maxBreakpoints": 4, "breakpoints": "tail", "long": { "anthropic": "anthropic", "openrouter": "openrouter-anthropic" }, "sources": ["claude", "bedrock", "vertexClaude"] },
+    "explicit-5m": { "mode": "explicit", "ttl": 300, "ttlKind": "documented", "refreshOnRead": true, "maxBreakpoints": 4, "breakpoints": "tail" },
+    "openai": { "tokenStep": 128, "ttl": 300, "ttlKind": "estimate", "refreshOnRead": true, "sources": ["openai"] },
+    "router-gemini": { "ttl": 180, "ttlKind": "estimate", "breakpoints": "last-safe", "modes": { "explicit": { "ttl": 300, "ttlKind": "documented", "refreshOnRead": false, "maxBreakpoints": 1 } }, "sources": ["google", "vertex"], "note": "默认隐式缓存，时长通常 3–5 分钟（非保证）；显式模式只使用最后一个有效断点，固定 5 分钟，读取不刷新。" }
+  },
+  "rules": [
+    { "id": "mock", "vendor": "离线模拟", "models": "全部", "routes": ["mock"], "match": "", "mode": "none", "ttl": 0, "ttlKind": "documented", "note": "离线模拟没有服务端提示词缓存。" },
+
+    { "id": "claude-512", "use": "claude", "vendor": "Claude", "models": "Fable / Mythos 5 / 5.1、Opus 5 / 5.5、Sonnet / Haiku 5.5", "routes": ["anthropic", "openrouter", "bedrock", "vertex"], "match": "^claude-(?:(?:fable|mythos)-5(?:[.-]1)?|opus-5(?:[.-]5)?|(?:sonnet|haiku)-5[.-]5)(?:-|$)", "minTokens": 512, "note": "前缀至少 512 tokens；命中刷新时效，长缓存写入按 1 小时档计费。" },
+    { "id": "claude-opus-4.7", "use": "claude", "vendor": "Claude", "models": "Opus 4.7（Anthropic / Vertex）", "routes": ["anthropic", "openrouter>anthropic", "vertex", "openrouter>google vertex"], "match": "^claude-opus-4[.-]7(?:-|$)", "minTokens": 2048, "note": "前缀至少 2048 tokens。" },
+    { "id": "bedrock-claude-opus-4.7", "use": "claude", "vendor": "Claude", "models": "Opus 4.7（Bedrock）", "routes": ["bedrock", "openrouter>amazon bedrock"], "match": "^claude-opus-4[.-]7(?:-|$)", "minTokens": 4096, "note": "Bedrock 最低 4096 tokens，与 Anthropic 直连的 2048 不同。" },
+    { "id": "router-claude-opus-4.7", "use": "claude", "vendor": "Claude", "models": "Opus 4.7（上游未固定）", "routes": ["openrouter"], "match": "^claude-opus-4[.-]7(?:-|$)", "minTokens": 4096, "note": "上游未固定：Anthropic 直连最低 2048、Bedrock 最低 4096，按较高阈值估算。" },
+    { "id": "claude-mythos-preview", "use": "claude", "vendor": "Claude", "models": "Mythos Preview", "routes": ["anthropic", "openrouter", "bedrock", "vertex"], "match": "^claude-mythos-preview(?:-|$)", "minTokens": 2048, "note": "前缀至少 2048 tokens。" },
+    { "id": "claude-haiku-3.5", "use": "claude", "vendor": "Claude", "models": "Haiku 3.5", "routes": ["anthropic", "openrouter", "bedrock", "vertex"], "match": "^claude-(?:3[.-]5-haiku|haiku-3[.-]5)(?:-|$)", "minTokens": 2048, "long": { "anthropic": "anthropic", "openrouter>amazon bedrock": null, "openrouter>google vertex": null, "openrouter": "openrouter-anthropic" }, "note": "前缀至少 2048 tokens；云平台上游不提供 1 小时档。" },
+    { "id": "claude-4096", "use": "claude", "vendor": "Claude", "models": "Opus 4.5 / 4.6、Haiku 4.5", "routes": ["anthropic", "openrouter", "bedrock", "vertex"], "match": "^claude-(?:opus-4[.-][56]|haiku-4[.-]5)(?:-|$)", "minTokens": 4096, "note": "前缀至少 4096 tokens。" },
+    { "id": "claude-1024", "use": "claude", "vendor": "Claude", "models": "Opus 4 / 4.1 / 4.8、Sonnet 4.x / 5", "routes": ["anthropic", "openrouter", "bedrock", "vertex"], "match": "^claude-(?:opus-4(?:[.-](?:1|8))?|sonnet-(?:4(?:[.-][56])?|5))(?:-\\d{8}|-latest)?$", "minTokens": 1024, "note": "前缀至少 1024 tokens。" },
+    { "id": "claude-other", "use": "claude", "vendor": "Claude", "models": "其他 Claude 模型", "routes": ["anthropic", "openrouter", "bedrock", "vertex"], "match": "^claude-", "note": "最低缓存长度尚未登记，以服务商 usage 为准。" },
+    { "id": "anthropic-compatible", "use": "claude", "vendor": "Anthropic 协议", "models": "未登记的模型名", "routes": ["anthropic"], "match": "", "note": "按 Anthropic 协议的显式断点处理；模型未登记，最低长度以服务商 usage 为准。" },
+
+    { "id": "openai-modern", "vendor": "OpenAI", "models": "GPT-5.6 及之后", "routes": ["openai", "azure", "openrouter"], "match": "^(?:gpt-5\\.(?:[6-9]|\\d{2,})(?:-|$)|gpt-(?:[6-9]|\\d{2,})(?:[.-]|$))", "minTokens": 1024, "ttl": 1800, "ttlKind": "documented", "refreshOnRead": true, "maxBreakpoints": 52, "breakpoints": "first-last", "param": "prompt_cache_options", "ttlOptions": { "30m": 1800 }, "modes": { "explicit": {} }, "sources": ["openai"], "note": "默认隐式缓存，也支持显式断点；30 分钟，读取刷新。读取可检查最初 2 个及最近 50 个显式边界；写入有额外费用。" },
+    { "id": "openai-gpt-5.5", "use": "openai", "vendor": "OpenAI", "models": "GPT-5.5 / 5.5 Pro", "routes": ["openai", "openrouter"], "match": "^gpt-5\\.5(?:-pro)?(?:-\\d{4}-\\d{2}-\\d{2})?$", "ttl": 1800, "long": { "openai": "openai" }, "param": "prompt_cache_retention", "ttlOptions": { "24h": 1800 }, "maxRetention": 86400, "note": "默认最长保留 24 小时，内存时长按 30 分钟估算，不保证一直命中。" },
+    { "id": "openai-24h", "use": "openai", "vendor": "OpenAI", "models": "支持 24h 的 GPT-4.1 / GPT-5 系列", "routes": ["openai", "openrouter"], "match": "^(?:gpt-5\\.4|gpt-5\\.2|gpt-5\\.1(?:-codex(?:-max|-mini)?|-chat-latest)?|gpt-5(?:-codex)?|gpt-4\\.1)(?:-\\d{4}-\\d{2}-\\d{2})?$", "long": { "openai": "openai" }, "param": "prompt_cache_retention", "ttlOptions": { "in_memory": 300, "24h": 1800 }, "note": "内存时长保守估算 5 分钟；24h 为最长保留时间，不保证一直命中。" },
+    { "id": "azure-legacy", "use": "openai", "vendor": "OpenAI", "models": "GPT-4o / GPT-4.1 / GPT-5 / o 系列", "routes": ["azure"], "match": "^(?:gpt-|o[134](?:-|$))", "minTokens": 1024, "note": "至少 1024 tokens；时长按 5 分钟保守估算。" },
+    { "id": "openai-legacy", "use": "openai", "vendor": "OpenAI", "models": "其他 GPT / o 系列", "routes": ["openai", "openrouter"], "match": "^(?:gpt-|o[134](?:-|$))", "note": "最低缓存长度依请求设置而变；时长按 5 分钟保守估算。" },
+
+    { "id": "router-deepseek-alibaba", "use": "explicit-5m", "vendor": "DeepSeek", "models": "DeepSeek V3.2（固定 Alibaba 上游）", "routes": ["openrouter>alibaba"], "match": "^deepseek-v3\\.2$", "minTokens": 1024, "sources": ["alibaba"], "note": "仅在 provider.only 单一 Alibaba 且关闭回退时适用。" },
+    { "id": "router-deepseek", "vendor": "DeepSeek", "models": "DeepSeek（OpenRouter 托管）", "routes": ["openrouter"], "match": "^deepseek-", "note": "缓存方式依实际上游；不能套用 DeepSeek 直连的磁盘有效期。" },
+    { "id": "deepseek", "vendor": "DeepSeek", "models": "DeepSeek", "routes": ["deepseek"], "match": "^deepseek-", "ttl": 10800, "ttlKind": "estimate", "sources": ["deepseek"], "note": "磁盘缓存由平台清理，通常数小时到数天；3 小时仅作估算。" },
+
+    { "id": "router-gemini-vertex-6144", "use": "router-gemini", "vendor": "Gemini", "models": "3.0 Flash Preview / 3.1 Pro Preview / 3.7、3.8 Flash（Vertex 上游）", "routes": ["openrouter>google vertex"], "match": "^gemini-(?:3(?:\\.0)?-flash-preview|3\\.1-pro-preview|3\\.[78]-flash)(?:-|$)", "minTokens": 6144 },
+    { "id": "router-gemini-vertex-2", "use": "router-gemini", "vendor": "Gemini", "models": "Gemini 2.5（Vertex 上游）", "routes": ["openrouter>google vertex"], "match": "^gemini-2\\.5", "minTokens": 2048 },
+    { "id": "router-gemini-vertex-3", "use": "router-gemini", "vendor": "Gemini", "models": "其他 Gemini 3.x（Vertex 上游）", "routes": ["openrouter>google vertex"], "match": "^gemini-3[.-]", "minTokens": 4096 },
+    { "id": "router-gemini-studio-flash", "use": "router-gemini", "vendor": "Gemini", "models": "Gemini 2.5 / 3.x Flash（AI Studio 上游）", "routes": ["openrouter>google ai studio"], "match": "^gemini-(?:2\\.5|3[.-]).*-flash", "minTokens": 1024 },
+    { "id": "router-gemini-studio-pro", "use": "router-gemini", "vendor": "Gemini", "models": "Gemini 2.5 / 3.x Pro（AI Studio 上游）", "routes": ["openrouter>google ai studio"], "match": "^gemini-(?:2\\.5|3[.-]).*-pro", "minTokens": 4096 },
+    { "id": "router-gemini", "use": "router-gemini", "vendor": "Gemini", "models": "Gemini 2.5 / 3.x", "routes": ["openrouter"], "match": "^gemini-(?:2\\.5|3[.-])" },
+    { "id": "google-2.5", "vendor": "Gemini", "models": "Gemini 2.5 Flash / Pro", "routes": ["google"], "match": "^gemini-2\\.5-(?:flash|pro)(?:-|$)", "minTokens": 2048, "sources": ["google"], "note": "OpenAI 兼容接口使用隐式缓存；显式缓存的默认 1 小时不适用于此接口。" },
+    { "id": "google-3", "vendor": "Gemini", "models": "Gemini 3.x", "routes": ["google"], "match": "^gemini-3[.-]", "minTokens": 4096, "sources": ["google"], "note": "隐式缓存未公布固定有效期，命中不保证。" },
+    { "id": "vertex-gemini-6144", "vendor": "Gemini", "models": "3.0 Flash Preview / 3.1 Pro Preview / 3.7、3.8 Flash", "routes": ["vertex"], "match": "^gemini-(?:3(?:\\.0)?-flash-preview|3\\.1-pro-preview|3\\.[78]-flash)(?:-|$)", "minTokens": 6144, "sources": ["vertex"], "note": "Vertex 隐式缓存最低 6144 tokens；不能套用 AI Studio 的 4096 阈值。" },
+    { "id": "vertex-gemini-2", "vendor": "Gemini", "models": "Gemini 2.x", "routes": ["vertex"], "match": "^gemini-2(?:[.-]|$)", "minTokens": 2048, "sources": ["vertex"], "note": "Vertex 隐式缓存最低 2048 tokens；有效期未公开。" },
+    { "id": "vertex-gemini-3", "vendor": "Gemini", "models": "其他 Gemini 3.x", "routes": ["vertex"], "match": "^gemini-3(?:[.-]|$)", "minTokens": 4096, "sources": ["vertex"], "note": "Vertex 隐式缓存最低 4096 tokens；有效期未公开。" },
+
+    { "id": "moonshot-k3", "vendor": "Kimi", "models": "Kimi K3", "routes": ["moonshot"], "match": "^kimi-k3(?:-|$)", "ttl": 300, "ttlKind": "documented", "refreshOnRead": true, "long": { "moonshot": "moonshot" }, "param": "prompt_cache_options", "ttlOptions": { "5m": 300, "1h": 3600 }, "sources": ["moonshot"], "note": "5m / 1h 缓存档独立，读取刷新时效；不支持显式断点。" },
+    { "id": "moonshot-other", "vendor": "Kimi", "models": "其他 Kimi / Moonshot 模型", "routes": ["moonshot", "openrouter"], "match": "^(?:kimi-|moonshot-)", "sources": ["moonshot"], "note": "自动前缀缓存；尚未登记固定时长。" },
+    { "id": "xai", "vendor": "Grok", "models": "Grok", "routes": ["xai", "openrouter"], "match": "^grok-", "sources": ["xai"], "note": "自动缓存；会话标识帮助路由，时长和最低长度未公开。" },
+    { "id": "zai", "vendor": "GLM", "models": "GLM", "routes": ["zai", "openrouter"], "match": "^glm-", "sources": ["zai"], "note": "自动识别重复前缀，固定有效期未公开。" },
+
+    { "id": "router-qwen", "use": "explicit-5m", "vendor": "Qwen", "models": "支持显式缓存的 Qwen（固定 Alibaba 上游）", "routes": ["openrouter>alibaba"], "match": "^(?:qwen3-max|qwen-plus|qwen3\\.6-plus|qwen3-coder-(?:plus|flash))$", "minTokens": 1024, "sources": ["alibaba"], "note": "仅固定 Alibaba 上游适用；快照版本不能据此推断支持。" },
+    { "id": "alibaba-explicit", "vendor": "Qwen", "models": "Qwen3 Max / Qwen Plus / Qwen3.6 Plus / Qwen3 Coder Plus、Flash", "routes": ["alibaba"], "match": "^(?:qwen3-max|qwen-plus|qwen3\\.6-plus|qwen3-coder-(?:plus|flash))$", "minTokens": 1024, "breakpoints": "tail", "modes": { "explicit": { "ttl": 300, "ttlKind": "documented", "refreshOnRead": true, "maxBreakpoints": 4 } }, "sources": ["alibaba"], "note": "默认隐式缓存；可选显式断点 5 分钟，读取刷新，最多 4 个断点；快照版本需单独核实。" },
+    { "id": "alibaba", "vendor": "Qwen", "models": "其他 Qwen", "routes": ["alibaba"], "match": "^qwen", "minTokens": 1024, "sources": ["alibaba"], "note": "默认使用隐式缓存，时长不固定；未登记模型的显式能力不能据此推断。" },
+    { "id": "siliconflow", "vendor": "SiliconFlow", "models": "平台托管模型", "routes": ["siliconflow"], "match": "", "mode": "unknown", "note": "上游模型名称不能证明平台有相同缓存规则；需以平台文档和 usage 确认。" },
+
+    { "id": "minimax-m2-legacy", "use": "explicit-5m", "vendor": "MiniMax", "models": "M2（Anthropic 协议）", "routes": ["minimax@anthropic"], "match": "^minimax-m2(?:-stable|-highspeed)?$", "sources": ["minimaxExplicit"], "note": "Anthropic 协议的 M2 只支持显式断点：5 分钟，命中刷新，最多 4 个断点。" },
+    { "id": "minimax-explicit", "vendor": "MiniMax", "models": "M2.1 / M2.5 / M2.7（Anthropic 协议）", "routes": ["minimax@anthropic"], "match": "^minimax-m2\\.(?:1|5|7)(?:-|$)", "minTokens": 512, "breakpoints": "tail", "modes": { "explicit": { "minTokens": null, "ttl": 300, "ttlKind": "documented", "refreshOnRead": true, "maxBreakpoints": 4 } }, "sources": ["minimax", "minimaxExplicit"], "note": "默认自动前缀缓存；可选显式断点 5 分钟，命中刷新，最多 4 个断点，写入单独计费。不支持 Claude 的 1h 档。" },
+    { "id": "minimax", "vendor": "MiniMax", "models": "M3 / M2.7 / M2.5 / M2.1", "routes": ["minimax"], "match": "^minimax-m(?:3|2\\.(?:7|5|1))(?:-|$)", "minTokens": 512, "sources": ["minimax"], "note": "自动前缀缓存，至少 512 tokens；有效期随系统负载调整，未公开固定值。" },
+    { "id": "groq", "vendor": "Groq", "models": "openai/gpt-oss-20b / 120b / safeguard-20b", "routes": ["groq"], "match": "^gpt-oss-(?:20b|120b|safeguard-20b)$", "ttl": 7200, "ttlKind": "documented", "refreshOnRead": true, "sources": ["groq"], "note": "自动缓存；闲置 2 小时到期；最低长度依模型在 128–1024 之间，具体模型阈值未公开。" },
+    { "id": "mistral", "vendor": "Mistral", "models": "Mistral / Magistral / Devstral / Codestral", "routes": ["mistral"], "match": "^(?:mistral|magistral|devstral|codestral|ministral|pixtral|open-mistral|open-mixtral|mixtral)-", "minTokens": 64, "tokenStep": 64, "sources": ["mistral"], "note": "自动缓存，按 64 tokens 块计数；建议稳定的 prompt_cache_key；固定有效期未公开。" }
+  ]
+}

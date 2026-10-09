@@ -193,7 +193,7 @@ export function syncCharacters(list: CharacterSummary[]): void {
 /** Install a freshly loaded character as `characters[this_chid]`. */
 export function setOpenCharacter(c: Character | null, chatFile?: string): void {
   st.character = c;
-  if (!c) {
+  if (!c?.avatar) {
     st.thisChid = undefined;
     return;
   }

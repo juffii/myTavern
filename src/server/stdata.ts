@@ -10,7 +10,7 @@ import { readCardFromPng, writeCardToPng } from './png';
 import { normalizeCard, normalizeWorldBook } from '../core/st/card';
 import { normalizeQuickReplySet, type QuickReplySet } from '../core/quick-reply';
 import { parseChatJsonl, serializeChatJsonl } from '../core/st/chat';
-import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, WorldBook } from '../core/st/types';
+import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, UsageStats, WorldBook } from '../core/st/types';
 
 export class PathError extends Error {}
 
@@ -159,6 +159,14 @@ export function buildCardJson(character: Character, previous?: any): any {
   };
 }
 
+/** Words of Latin-script text plus each CJK character (Chinese has no spaces to count words by). */
+export function countWords(text: string): number {
+  const cjk = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g;
+  const chars = text.match(cjk)?.length ?? 0;
+  const words = text.replace(cjk, ' ').match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
+  return chars + words;
+}
+
 export class STData {
   constructor(
     public readonly root: string,
@@ -246,27 +254,38 @@ export class STData {
 
   // ---- characters --------------------------------------------------------
 
-  async listCharacters(): Promise<CharacterSummary[]> {
+  /** Card files (`*.png`) of the characters directory. */
+  protected async characterFiles(): Promise<string[]> {
     const dir = this.dir('characters');
     if (!fs.existsSync(dir)) return [];
-    const files = (await fsp.readdir(dir)).filter(f => f.toLowerCase().endsWith('.png'));
+    return (await fsp.readdir(dir)).filter(f => f.toLowerCase().endsWith('.png'));
+  }
+
+  /** Number of chats of a character and when the latest was written. */
+  protected async chatStats(avatar: string): Promise<{ chatCount: number; dateLastChat: number }> {
+    const chatDir = this.chatDir(avatar);
+    let chatCount = 0;
+    let dateLastChat = 0;
+    if (fs.existsSync(chatDir)) {
+      for (const cf of await fsp.readdir(chatDir)) {
+        if (!cf.endsWith('.jsonl')) continue;
+        chatCount++;
+        const st = await fsp.stat(path.join(chatDir, cf));
+        dateLastChat = Math.max(dateLastChat, st.mtimeMs);
+      }
+    }
+    return { chatCount, dateLastChat };
+  }
+
+  async listCharacters(): Promise<CharacterSummary[]> {
     const out: CharacterSummary[] = [];
-    for (const f of files) {
+    for (const f of await this.characterFiles()) {
       try {
-        const buf = await fsp.readFile(path.join(dir, f));
+        const full = this.avatarPath(f);
+        const buf = await fsp.readFile(full);
         const c = normalizeCard(readCardFromPng(buf), f);
-        const chatDir = this.dir(path.join('chats', f.replace(/\.png$/i, '')));
-        let chatCount = 0;
-        let dateLastChat = 0;
-        if (fs.existsSync(chatDir)) {
-          for (const cf of await fsp.readdir(chatDir)) {
-            if (!cf.endsWith('.jsonl')) continue;
-            chatCount++;
-            const st = await fsp.stat(path.join(chatDir, cf));
-            dateLastChat = Math.max(dateLastChat, st.mtimeMs);
-          }
-        }
-        const stat = await fsp.stat(path.join(dir, f));
+        const { chatCount, dateLastChat } = await this.chatStats(f);
+        const stat = await fsp.stat(full);
         out.push({
           avatar: f,
           name: c.name,
@@ -290,7 +309,7 @@ export class STData {
   }
 
   async readRawCard(avatar: string): Promise<any> {
-    const buf = await fsp.readFile(safeJoin(this.dir('characters'), avatar));
+    const buf = await fsp.readFile(this.avatarPath(avatar));
     return readCardFromPng(buf);
   }
 
@@ -320,7 +339,7 @@ export class STData {
     await fsp.mkdir(dir, { recursive: true });
     const base = sanitizeFileName(character.data.name || 'character');
     let name = `${base}.png`;
-    for (let i = 1; fs.existsSync(path.join(dir, name)); i++) name = `${base}${i}.png`;
+    for (let i = 1; fs.existsSync(this.avatarPath(name)); i++) name = `${base}${i}.png`;
     const img = image ?? (await this.defaultAvatar());
     await writeAtomic(path.join(dir, name), writeCardToPng(img, buildCardJson({ ...character, avatar: name })));
     return name;
@@ -383,8 +402,9 @@ export class STData {
     return next;
   }
 
-  private async defaultAvatar(): Promise<Buffer> {
-    const candidates = [path.resolve(this.root, '..', '..', 'public', 'img', 'ai4.png'), path.resolve(this.root, '..', '..', 'default', 'content', 'default_Seraphina.png')];
+  /** SillyTavern's default avatar, looked up from its data directory `root`. */
+  protected async defaultAvatar(root = this.root): Promise<Buffer> {
+    const candidates = [path.resolve(root, '..', '..', 'public', 'img', 'ai4.png'), path.resolve(root, '..', '..', 'default', 'content', 'default_Seraphina.png')];
     for (const c of candidates) if (fs.existsSync(c)) return fsp.readFile(c);
     // 1x1 transparent PNG
     return Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
@@ -442,11 +462,8 @@ export class STData {
 
   /** The most recently written chats of all characters (ST welcome screen). */
   async recentChats(limit: number): Promise<Array<ChatSummary & { avatar: string }>> {
-    const charDir = this.dir('characters');
-    if (!fs.existsSync(charDir)) return [];
     const found: Array<{ avatar: string; full: string; stat: fs.Stats }> = [];
-    for (const avatar of await fsp.readdir(charDir)) {
-      if (!avatar.toLowerCase().endsWith('.png')) continue;
+    for (const avatar of await this.characterFiles()) {
       const dir = this.chatDir(avatar);
       if (!fs.existsSync(dir)) continue;
       for (const f of await fsp.readdir(dir)) {
@@ -497,6 +514,44 @@ export class STData {
     const full = safeJoin(this.chatDir(avatar), `${file}.jsonl`);
     await backupFile(full, this.backupRoot, 'chats-deleted', path.basename(this.chatDir(avatar)));
     await fsp.unlink(full);
+  }
+
+  /** ST's usage stats (Persona Management → Usage Stats) over every chat and group chat here. */
+  async usageStats(): Promise<UsageStats> {
+    const files: string[] = [];
+    const collect = async (dir: string, depth: number) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory() && depth > 0) await collect(full, depth - 1);
+        else if (entry.isFile() && entry.name.endsWith('.jsonl')) files.push(full);
+      }
+    };
+    await collect(this.dir('chats'), 1);
+    await collect(this.dir('group chats'), 0);
+    const stats: UsageStats = { total_gen_time: 0, user_msg_count: 0, non_user_msg_count: 0, user_word_count: 0, non_user_word_count: 0, total_swipe_count: 0, date_first_chat: 0, date_last_chat: 0 };
+    const seen = (t: number) => {
+      if (!Number.isFinite(t) || t <= 0) return;
+      stats.date_first_chat = stats.date_first_chat ? Math.min(stats.date_first_chat, t) : t;
+      stats.date_last_chat = Math.max(stats.date_last_chat, t);
+    };
+    for (const file of files) {
+      let chat: ChatFile;
+      try { chat = parseChatJsonl(await fsp.readFile(file, 'utf8')); } catch { continue; }
+      for (const m of chat.messages) {
+        if (m.is_system) continue;
+        const words = countWords(m.mes ?? '');
+        if (m.is_user) { stats.user_msg_count++; stats.user_word_count += words; }
+        else {
+          stats.non_user_msg_count++; stats.non_user_word_count += words;
+          stats.total_swipe_count += Math.max(0, (m.swipes?.length ?? 1) - 1);
+          const started = Date.parse(String(m.gen_started ?? '')), finished = Date.parse(String(m.gen_finished ?? ''));
+          if (finished > started) stats.total_gen_time += finished - started;
+        }
+        seen(Date.parse(String(m.gen_started ?? m.send_date ?? '')));
+      }
+    }
+    return stats;
   }
 
   // ---- world info ------------------------------------------------------------
@@ -689,17 +744,5 @@ export class STData {
     };
   }
 
-  /** Active secret value for a key such as `api_key_custom`. Never send this to the browser. */
-  async secret(key: string, id?: string): Promise<string | null> {
-    const full = this.dir('secrets.json');
-    if (!fs.existsSync(full)) return null;
-    const s = JSON.parse(await fsp.readFile(full, 'utf8'));
-    const v = s[key];
-    if (typeof v === 'string') return v;
-    if (Array.isArray(v)) {
-      const active = id ? v.find((x: any) => x?.id === id) : v.find((x: any) => x?.active) ?? v[0];
-      return active?.value ?? null;
-    }
-    return null;
-  }
+
 }

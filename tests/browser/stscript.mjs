@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { cleanupFixture } from './cleanup.mjs';
 import { STData } from '../../src/server/stdata.ts';
+import { Library } from '../../src/server/library.ts';
 import { normalizeCard } from '../../src/core/st/card.ts';
 import { nativeCommandMetadata } from '../../src/core/stscript-native-metadata.ts';
 
@@ -15,11 +16,11 @@ const stDir = path.join(fixture, 'st'), data = new STData(stDir);
 await data.createCharacter(normalizeCard({ name: 'ScriptTest', first_mes: 'Hello.' }, ''));
 await data.createCharacter(normalizeCard({ name: 'Guest', description: 'A guest character' }, ''));
 await data.savePreset('Default', { prompts: [{ identifier: 'main', content: 'Write as {{char}}', role: 'system' }, { identifier: 'chatHistory', marker: true }], openai_max_context: 16000, openai_max_tokens: 256 });
-await data.saveGroup({ id: 'script-group', name: 'Crew', members: ['ScriptTest.png', 'Guest.png'], disabled_members: [], chat_id: 'crew-initial', chats: ['crew-initial'], activation_strategy: 1, generation_mode: 1 });
+await new Library(path.join(fixture, 'app', 'library'), undefined, stDir).saveGroup({ id: 'script-group', name: 'Crew', members: ['ScriptTest.png', 'Guest.png'], disabled_members: [], chat_id: 'crew-initial', chats: ['crew-initial'], activation_strategy: 1, generation_mode: 1 });
 for (const [kind, template] of Object.entries({ reasoning: { name: 'Test reasoning', prefix: '<think>', suffix: '</think>', separator: '\n' }, instruct: { name: 'Test instruct', input_sequence: '[user]', output_sequence: '[assistant]' }, context: { name: 'Test context', story_string: '{{description}}' }, sysprompt: { name: 'Test system', content: 'Test system prompt' } })) {
   fs.mkdirSync(data.dir(kind), { recursive: true }); fs.writeFileSync(path.join(data.dir(kind), `${template.name}.json`), JSON.stringify(template));
 }
-const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0' } });
+const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' } });
 let browser;
 try {
   const url = await new Promise((resolve, reject) => {
@@ -142,11 +143,11 @@ try {
   await textarea.fill('/sen'); await page.locator('#mt-chat-completions').waitFor(); await textarea.press('Enter'); assert.equal(await textarea.inputValue(), '/send');
   await textarea.fill('/send comp'); await page.locator('#mt-chat-completions').getByRole('option', { name: 'compact=', exact: true }).click(); assert.equal(await textarea.inputValue(), '/send compact=');
   await textarea.fill('/pass {{cha'); await page.locator('#mt-chat-completions').getByRole('option', { name: '{{char}}', exact: true }).click(); assert.equal(await textarea.inputValue(), '/pass {{char}}');
-  await page.locator('#user-settings-button .drawer-toggle').click(); await page.locator('#stscript_autocomplete_state').selectOption('0');
+  await page.locator('#user-settings-button .drawer-toggle').click(); if (!(await page.locator('#stscript_autocomplete_state').isVisible())) await page.locator('[name="AutoCompleteToggle"] .inline-drawer-header').click(); await page.locator('#stscript_autocomplete_state').selectOption('0');
   await textarea.fill('/qrg'); assert.equal(await page.locator('#mt-chat-completions').count(), 0); await textarea.press('Control+Space'); await page.locator('#mt-chat-completions').getByRole('option', { name: '/qr-get', exact: true }).click(); assert.equal(await textarea.inputValue(), '/qr-get');
   if (await page.locator('#user-settings-block').evaluate(el => el.classList.contains('closedDrawer'))) await page.locator('#user-settings-button .drawer-toggle').click();
   await page.locator('#user-settings-block').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished.catch(() => {}))));
-  await page.locator('#stscript_autocomplete_state').selectOption('2'); await page.locator('#stscript_parser_flag_strict_escaping').check();
+  if (!(await page.locator('#stscript_autocomplete_state').isVisible())) await page.locator('[name="AutoCompleteToggle"] .inline-drawer-header').click(); await page.locator('#stscript_autocomplete_state').selectOption('2'); await page.locator('#stscript_parser_flag_strict_escaping').check();
   assert.deepEqual(await page.evaluate(async () => { const c = window.SillyTavern.getContext(); return { flag: c.powerUserSettings.stscript.parser.flags[1], pipe: (await c.executeSlashCommands('/pass first' + String.fromCharCode(92).repeat(2) + '| /pass final')).pipe }; }), { flag: true, pipe: 'final' });
   await page.locator('#stscript_parser_flag_strict_escaping').uncheck(); await textarea.fill('');
   const disabled = await page.evaluate(async () => {

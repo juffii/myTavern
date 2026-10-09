@@ -6,6 +6,7 @@
 import { get as lodashGet } from 'lodash-es';
 import DOMPurify from 'dompurify';
 import { entityTags } from './tags';
+import { installExpressionCommands } from './expressions';
 import { promptState as st, chat, name1, powerUser } from './state';
 import { substituteMacros } from '@core/macros/engine';
 import { eventSource, event_types } from './bus';
@@ -1250,9 +1251,13 @@ register('clipboard-get', async () => {
 register('clipboard-set', async (ctx, cmd) => { await navigator.clipboard.writeText(plainText(ctx, cmd)); return ''; });
 
 // world info
-register('getchatbook', async () => {
-  const { getOrCreateChatLorebook } = await import('./th/worldbook');
-  return getOrCreateChatLorebook();
+register('getchatbook', async (ctx, cmd) => {
+  const { getChatLorebook, getOrCreateChatLorebook } = await import('./th/worldbook');
+  if (!st.session) { toast('warning', '打开聊天后才能获取聊天世界书'); return ''; }
+  // ST: the bound book; otherwise create one (named by `name`, which must be free) unless create=false
+  const bound = getChatLorebook();
+  if (bound || /^(off|false|0)$/i.test(ctx.arg(cmd, 'create').trim())) return bound ?? '';
+  return getOrCreateChatLorebook(ctx.arg(cmd, 'name') || undefined);
 });
 register('world', async (ctx, cmd) => {
   const name = ctx.text(cmd);
@@ -1270,17 +1275,42 @@ register(['getentryfield'], async (ctx, cmd) => {
   const e = book?.entries[ctx.text(cmd)];
   return toStr(e ? (e as any)[ctx.arg(cmd, 'field', 'content')] : '');
 });
+/** ST parseStringArray: a JSON array, or a comma-separated list. */
+const parseStringArray = (value: string): string[] => {
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed.map(String);
+  } catch { /* comma-separated */ }
+  return value.split(',').map(x => x.trim()).filter(Boolean);
+};
+/** Entry fields that default to null, with the type ST's entry definition gives them. */
+const NULLABLE_ENTRY_FIELDS: Record<string, 'number' | 'boolean'> = { scanDepth: 'number', role: 'number', caseSensitive: 'boolean', matchWholeWords: 'boolean', useGroupScoring: 'boolean' };
 register(['setentryfield'], async (ctx, cmd) => {
-  const { loadWorldInfo, saveWorldInfo } = await import('./data');
+  const { loadWorldInfo, saveWorldInfo, newWorldEntry } = await import('./data');
   const file = ctx.arg(cmd, 'file');
+  const field = ctx.arg(cmd, 'field', 'content');
+  // ST: \{ \} \| in the value stand for the characters themselves
+  const value = ctx.text(cmd).replace(/\\([{}|])/g, '$1');
   const book = await loadWorldInfo(file);
   const e: any = book?.entries[ctx.arg(cmd, 'uid')];
-  if (!book || !e) return '';
-  const field = ctx.arg(cmd, 'field', 'content');
-  const v = ctx.text(cmd);
-  e[field] = ['key', 'keysecondary'].includes(field) ? v.split(',').map(x => x.trim()).filter(Boolean) : typeof e[field] === 'number' ? Number(v) : typeof e[field] === 'boolean' ? v === 'true' : v;
+  if (!book) { toast('warning', '需要有效的世界书名称'); return ''; }
+  if (!e) { toast('warning', '需要有效的条目 UID'); return ''; }
+  const template: Record<string, unknown> = newWorldEntry(0);
+  const filterField = ['characterFilterNames', 'characterFilterTags', 'characterFilterExclude'].includes(field);
+  if (!filterField && (!(field in template) || ['uid', 'displayIndex', 'characterFilter'].includes(field))) { toast('warning', `无效的条目字段：${field}`); return ''; }
+  if (filterField) {
+    const filter = e.characterFilter ??= { isExclude: false, names: [], tags: [] };
+    if (field === 'characterFilterExclude') filter.isExclude = /^(on|true|1)$/i.test(value.trim());
+    else if (field === 'characterFilterNames') filter.names = [...new Set(parseStringArray(value).map(name => st.characters.find(c => c.name === name || c.avatar === name)?.avatar.replace(/\.[^.]+$/, '')).filter(Boolean))];
+    else filter.tags = (st.settings?.tags ?? []).filter(tag => parseStringArray(value).includes(tag.name)).map(tag => tag.id);
+  } else {
+    // ST converts by the field's current type; booleans accept on/true/1
+    const current = e[field] ?? template[field];
+    const type = Array.isArray(current) ? 'array' : current === null ? NULLABLE_ENTRY_FIELDS[field] : typeof current;
+    e[field] = type === 'array' ? parseStringArray(value) : type === 'boolean' ? /^(on|true|1)$/i.test(value.trim()) : type === 'number' ? Number(value) : value;
+  }
   await saveWorldInfo(file, book);
-  return v;
+  return '';
 });
 register(['findentry'], async (ctx, cmd) => {
   const { loadWorldInfo } = await import('./data');
@@ -1348,6 +1378,7 @@ register('branch-create', async (ctx, cmd) => {
 /** Public ST parser and metadata registration API; callbacks receive real closures and scopes. */
 installAppSlashCommands(register);
 installBuiltinSlashCommands(register);
+installExpressionCommands(register);
 
 export class SlashCommandParser {
   static commands = commandDefinitions;

@@ -3,6 +3,11 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { createPortal } from 'react-dom';
 import { useApp } from '../store';
 
+// Floating tools and their modal editors share a layer order.
+let windowLayer = 10000;
+export const currentWindowLayer = () => windowLayer;
+export const nextWindowLayer = () => ++windowLayer;
+
 /** Re-render whenever the app bumps its version (live objects were mutated). */
 export function useVersion(): number {
   return useApp(s => s.version);
@@ -138,15 +143,16 @@ export function Button({ children, onClick, className = '', title, icon }: { chi
  * A modal dialog in ST's popup look, rendered by React (for editors bigger than callPopup). It is
  * portalled to <body>: drawers use backdrop-filter, which would otherwise confine a fixed overlay.
  */
-export function Modal({ title, onClose, children, wide = false, footer }: { title: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
+export function Modal({ title, onClose, children, wide = false, footer, className = '' }: { title: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode; className?: string }) {
+  const [zIndex] = useState(nextWindowLayer);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
   return createPortal(
-    <div className="mt-modal" onMouseDown={e => e.target === e.currentTarget && onClose()}>
-      <div className={`mt-modal-body popup ${wide ? 'wide_dialogue_popup large_dialogue_popup' : ''}`}>
+    <div className="mt-modal" style={{ zIndex }} onMouseDown={e => e.target === e.currentTarget && onClose()}>
+      <div className={`mt-modal-body popup ${wide ? 'wide_dialogue_popup large_dialogue_popup' : ''} ${className}`}>
         <div className="mt-modal-header flex-container alignItemsCenter">
           <h3 className="margin0 flex1">{title}</h3>
           <div className="fa-solid fa-circle-xmark mt-modal-close" title="关闭" onClick={onClose}></div>

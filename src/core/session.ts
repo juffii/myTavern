@@ -16,6 +16,7 @@
  * *_RENDERED event, because listeners of those events read the rendered DOM.
  */
 import { cloneDeep, debounce } from 'lodash-es';
+import { fromSTMessage, toSTMessage } from './llm/content';
 import type { Character, ChatHeader, ChatMessage, Persona, Preset, RegexScript, WorldEntry, AgentStep, AgentToolCall, InjectedLore, Role } from './st/types';
 import { RegexPlacement } from './st/types';
 import { addSwipe, ensureSwipes, selectSwipe, swipeIndex, syncSwipe } from './st/chat';
@@ -28,7 +29,7 @@ import { assemble, type ScriptInjection, type AssembleResult } from './prompt/as
 import type { GenerationType, PromptPlan } from './prompt/plan';
 import { layoutPrompt, loreId, type LayoutMode, type LayoutResult } from './prompt/layout';
 import { postProcess, postProcessingAllowsTools, type PostProcessing } from './prompt/postprocess';
-import { runAgent, type AgentEvent, type StreamFn } from './agent/loop';
+import { runAgent, stepRequest, type AgentEvent, type StreamFn } from './agent/loop';
 import { toolGuide, type AgentTool, type ToolHost } from './agent/tools';
 import type { LLMMessage, LLMRequest } from './llm/types';
 import { messageContext, isActiveMessage } from './st/history';
@@ -107,7 +108,12 @@ export interface SessionDeps {
   extraTools?: () => AgentTool[] | Promise<AgentTool[]>;
   /** Scope compatibility globals during prompt preparation; reject reentry instead of deadlocking. */
   enterPromptContext?: (session: ChatSession) => () => void;
+  /** Extensions' generation interceptors (ST manifest `generate_interceptor`), in loading order. */
+  interceptors?: () => GenerationInterceptor[];
 }
+
+/** ST interceptor signature: may edit `chat` (this prompt's copy of the messages); `abort()` cancels the generation. */
+export type GenerationInterceptor = (chat: ChatMessage[], contextSize: number, abort: (immediately?: boolean) => void, type: GenerationType) => unknown;
 
 export interface StreamingState {
   index: number;
@@ -153,6 +159,8 @@ export interface GenerateOptions {
   forceChid?: number;
   /** text from the input box (normal / continue) */
   userInput?: string;
+  /** what the input box attached (pictures in `media`, files in `files`), merged into the new user message */
+  userExtra?: Record<string, unknown>;
   quietPrompt?: string;
   quietToLoud?: boolean;
   quietName?: string;
@@ -459,17 +467,20 @@ export class ChatSession {
 
   /**
    * Build the prompt for a generation of `type` over `chat`.
-   * Dry runs (inspector preview) emit only the events ST emits for its dry runs and never change state.
+   * Dry runs (inspector preview) emit only the events ST emits for its dry runs and never change state;
+   * one `forRequest` (to be sent) also has the tools, conditional extension prompts and custom macros.
    */
-  async buildPrompt(type: GenerationType, chat: ChatMessage[], opts: { quietPrompt?: string; isDryRun?: boolean; skipWIAN?: boolean } = {}): Promise<PromptSnapshot & { assembled: AssembleResult }> {
+  async buildPrompt(type: GenerationType, chat: ChatMessage[], opts: { quietPrompt?: string; isDryRun?: boolean; skipWIAN?: boolean; forRequest?: boolean } = {}): Promise<PromptSnapshot & { assembled: AssembleResult }> {
     const dryRun = !!opts.isDryRun;
+    const preview = dryRun && !opts.forRequest;
     if (dryRun) chat = cloneDeep(chat);
     const metadata = dryRun ? cloneDeep(this.header.chat_metadata) : this.header.chat_metadata;
-    const tools = dryRun ? [] : await this.tools(type);
+    const tools = preview ? [] : await this.tools(type);
     const books = opts.skipWIAN ? [] : await this.loadLore(dryRun);
-    const { injections, around } = await this.activeInjections(dryRun);
+    const { injections, around } = await this.activeInjections(preview);
     const latestUser = chat.findLast(m => m.is_user && !m.is_system);
     const reused = latestUser?.extra?.mytavern?.loreScanned ? latestUser.extra.mytavern.activeLore ?? [] : undefined;
+    await this.loadFileTexts(chat);
     const assembled = assemble({
       groupNames: this.config.groupNames,
       type,
@@ -485,6 +496,7 @@ export class ChatSession {
       vars: dryRun ? this.vars.fork(chat, metadata) : this.vars,
       reuseConditional: reused,
       wiSettings: this.config.wi,
+      fileText: url => this.fileTexts.get(url),
       injections,
       forcedLore: this.forcedLore,
       model: this.config.model,
@@ -493,7 +505,7 @@ export class ChatSession {
       api: this.config.api,
       maxContext: this.config.maxContext,
       maxTokens: this.config.maxTokens,
-      customMacros: dryRun ? undefined : this.deps.customMacros?.(),
+      customMacros: preview ? undefined : this.deps.customMacros?.(),
       isDryRun: dryRun,
     });
     if (!dryRun) this.forcedLore = [];
@@ -509,14 +521,16 @@ export class ChatSession {
       // native tools describe themselves; only the text protocol needs explaining in the prompt
     });
     let messages = result.messages;
-    const prefix = ['normal', 'regenerate', 'swipe'].includes(type) ? this.substitute(this.config.replyPrefix ?? '') : '';
+    const prefix = ['normal', 'regenerate', 'swipe'].includes(type) ? assembled.substitute(this.config.replyPrefix ?? '') : '';
     if (prefix) messages.push({ role: 'assistant', content: prefix });
-    const ready = { chat: messages, dryRun };
-    if (!dryRun) await this.events.emit(tavern_events.CHAT_COMPLETION_PROMPT_READY, ready);
-    messages = ready.chat;
-    const afterData = { prompt: messages };
-    if (!dryRun) await this.events.emit(tavern_events.GENERATE_AFTER_DATA, afterData, dryRun);
-    messages = afterData.prompt;
+    if (!dryRun) {
+      // extensions get ST's messages (pictures as content parts) and may rewrite them
+      const ready = { chat: messages.map(toSTMessage), dryRun };
+      await this.events.emit(tavern_events.CHAT_COMPLETION_PROMPT_READY, ready);
+      const afterData = { prompt: ready.chat };
+      await this.events.emit(tavern_events.GENERATE_AFTER_DATA, afterData, dryRun);
+      messages = afterData.prompt.map(fromSTMessage);
+    }
     // Preview does not run arbitrary extension/template code in the live browser host.
     return { type, layout: 'conversation', plan, result, messages, tools: toolNames, availableTools: tools, at: Date.now(), assembled };
   }
@@ -556,12 +570,17 @@ export class ChatSession {
     const { plan } = snap;
     if (typeof opts.maxChatHistory === 'number' && opts.maxChatHistory >= 0) {
       const input = !opts.order && opts.userInput ? plan.history.pop() : undefined;
-      plan.history = opts.maxChatHistory === 0 ? [] : plan.history.slice(-opts.maxChatHistory);
+      // counted in depth units, so a tool operation is kept or dropped whole
+      const kept = new Set([...new Set(plan.history.map(h => h.unit))].slice(-opts.maxChatHistory));
+      plan.history = opts.maxChatHistory === 0 ? [] : plan.history.filter(h => kept.has(h.unit));
       if (input) plan.history.push(input);
+      const owners = new Set(plan.history.map(h => h.index));
+      plan.historyEntries = plan.historyEntries.filter(e => owners.has(e.owner));
     }
     if (ov.chat_history?.with_depth_entries === false) {
       plan.injections = [];
       plan.lore.depthEntries = [];
+      plan.historyEntries = [];
     }
     const sectionOverride: Record<string, string | undefined> = {
       worldInfoBefore: ov.world_info_before,
@@ -576,14 +595,13 @@ export class ChatSession {
     const userInput = opts.userInput ?? '';
 
     if (!opts.order) {
-      plan.history.forEach((h, i) => (h.depth = plan.history.length - i - 1));
       return layoutPrompt(plan, { mode: 'classic' }).messages;
     }
 
     // generateRaw: placeholders in the caller's order
     const sectionText = (id: string) => plan.sections.find(s => s.identifier === id)?.content ?? '';
     const historyMsgs = (): LLMMessage[] => {
-      const histPlan: PromptPlan = { ...plan, sections: [{ identifier: 'chatHistory', name: 'Chat History', kind: 'history', role: 'system', content: '', marker: true, systemPrompt: true, anchor: 'request', dynamic: true }], anchored: {}, examples: [], aroundMain: [], newChatPrompt: '' };
+      const histPlan: PromptPlan = { ...plan, sections: [{ identifier: 'chatHistory', name: 'Chat History', kind: 'history', role: 'system', content: '', marker: true, systemPrompt: true, dynamic: true }], examples: [], aroundMain: [], newChatPrompt: '' };
       return layoutPrompt(histPlan, { mode: 'classic' }).messages;
     };
     const exampleText = () => plan.examples.map(e => e.messages.map(m => m.content).join('\n')).join('\n');
@@ -629,8 +647,21 @@ export class ChatSession {
   }
 
   /** Assemble without layout (and without the prompt-ready events), for custom prompt building. */
+  /** Texts of files attached to messages (ST appendFileContent reads them when it builds the prompt). */
+  private readonly fileTexts = new Map<string, string>();
+  private async loadFileTexts(chat: ChatMessage[]): Promise<void> {
+    const urls = chat.flatMap(m => (Array.isArray(m.extra?.files) ? m.extra.files : []).filter(f => f?.url && typeof f.text !== 'string' && !this.fileTexts.has(f.url)).map(f => f.url));
+    await Promise.all([...new Set(urls)].map(async url => {
+      try {
+        const res = await fetch(url);
+        if (res.ok) this.fileTexts.set(url, await res.text());
+      } catch { /* not readable here: the message goes without it */ }
+    }));
+  }
+
   private async buildPromptPlanOnly(type: GenerationType, chat: ChatMessage[]): Promise<PromptSnapshot & { assembled: AssembleResult }> {
     const books = await this.loadLore(false);
+    await this.loadFileTexts(chat);
     const { injections, around } = await this.activeInjections();
     const assembled = assemble({
       type,
@@ -645,6 +676,7 @@ export class ChatSession {
       regex: this.regexScripts(),
       vars: this.vars,
       wiSettings: this.config.wi,
+      fileText: url => this.fileTexts.get(url),
       injections,
       model: this.config.model,
       maxContext: this.config.maxContext,
@@ -656,9 +688,41 @@ export class ChatSession {
     return { type, layout: 'classic', plan: assembled.plan, result: layoutPrompt(assembled.plan, { mode: 'classic' }), messages: [], tools: [], at: Date.now(), assembled };
   }
 
+  /**
+   * ST runGenerationInterceptors: extensions see a copy of the messages this prompt is built from and
+   * may edit it; null when one of them aborted the generation.
+   */
+  private async intercept(chat: ChatMessage[], type: GenerationType): Promise<ChatMessage[] | null> {
+    const interceptors = this.deps.interceptors?.() ?? [];
+    if (!interceptors.length) return chat;
+    const copy = chat.map(m => ({ ...m }));
+    let aborted = false;
+    for (const fn of interceptors) {
+      let stop = false;
+      try {
+        await fn(copy, this.config.maxContext - this.config.maxTokens, immediately => { aborted = true; stop = !!immediately; }, type);
+      } catch (err) {
+        console.error('[session] generation interceptor failed', err);
+      }
+      if (stop) break;
+    }
+    return aborted ? null : copy;
+  }
+
   /** CHAT_COMPLETION_SETTINGS_READY for requests made outside a normal generation (Tavern Helper generate). */
   prepareRequest(messages: LLMMessage[], type: GenerationType = 'normal', jsonSchema?: unknown, overrides?: Partial<LLMRequest>) {
     return this.settingsReady(messages, type, jsonSchema, undefined, overrides);
+  }
+
+  /**
+   * The request a normal generation would send for `chat` now, built as a dry run (no state changes;
+   * of the events only the request hook): a request that extends it shares its cached prefix.
+   */
+  async dryRunRequest(chat: ChatMessage[]): Promise<{ snapshot: PromptSnapshot; request: LLMRequest }> {
+    const snapshot = await this.buildPrompt('normal', chat, { isDryRun: true, forRequest: true });
+    const ready = await this.settingsReady(snapshot.messages, 'normal', undefined, snapshot.availableTools ?? []);
+    const messages = postProcess(ready.messages, this.config.postProcessing, { charName: this.charName, userName: this.config.userName }, true);
+    return { snapshot, request: stepRequest(ready.request, messages, ready.tools ?? [], this.config.toolMode) };
   }
 
   get streamFn(): StreamFn {
@@ -678,7 +742,7 @@ export class ChatSession {
     if (r.stop && this.config.stoppingStringsMacro !== false) r.stop = r.stop.map(text => this.substitute(text));
     const data: Record<string, any> = {
       type,
-      messages,
+      messages: messages.map(toSTMessage),
       model: r.model ?? this.config.model,
       temperature: r.temperature,
       frequency_penalty: r.frequency_penalty,
@@ -702,11 +766,7 @@ export class ChatSession {
       ...(jsonSchema ? { json_schema: jsonSchema } : {}),
     };
     await this.events.emit(tavern_events.CHAT_COMPLETION_SETTINGS_READY, data);
-    const out = (Array.isArray(data.messages) ? data.messages : messages).map((m: any) => ({
-      ...m,
-      ...(Array.isArray(m.content) ? { blocks: cloneDeep(m.content) } : {}),
-      content: typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.filter((p: any) => p?.type === 'text').map((p: any) => p.text).join('\n') : String(m.content ?? ''),
-    })) as LLMMessage[];
+    const out = (Array.isArray(data.messages) ? data.messages : messages).map(fromSTMessage);
     const selectedTools = available === undefined ? undefined : (data.tools ?? []).map((def: any) => {
       const d = def.function ?? def;
       const tool = available.find(t => t.name === d.name);
@@ -737,7 +797,7 @@ export class ChatSession {
   // ---- chat operations ------------------------------------------------------------------
 
   /** ST sendMessageAsUser: regex + macros, append, MESSAGE_SENT, render, USER_MESSAGE_RENDERED. */
-  async sendUserMessage(text: string, opts: { insertAt?: number; name?: string; compact?: boolean } = {}): Promise<number> {
+  async sendUserMessage(text: string, opts: { insertAt?: number; name?: string; compact?: boolean; extra?: Record<string, unknown> } = {}): Promise<number> {
     const content = this.substitute(this.regexed(text, RegexPlacement.USER_INPUT));
     const msg: ChatMessage = {
       name: opts.name ?? this.config.userName,
@@ -745,7 +805,7 @@ export class ChatSession {
       is_system: false,
       send_date: new Date().toISOString(),
       mes: content,
-      extra: { isSmallSys: !!opts.compact },
+      extra: { isSmallSys: !!opts.compact, ...opts.extra },
     };
     messageContext(msg);
     if (this.config.persona?.avatar) msg.force_avatar = `User Avatars/${this.config.persona.avatar}`;
@@ -862,8 +922,9 @@ export class ChatSession {
         await this.events.emit(tavern_events.MESSAGE_DELETED, this.messages.length);
       }
 
-      if (input && type !== 'quiet' && type !== 'impersonate' && type !== 'swipe' && type !== 'regenerate') {
-        await this.sendUserMessage(input);
+      // an attachment is sent even without text, as in ST
+      if ((input || opts.userExtra) && type !== 'quiet' && type !== 'impersonate' && type !== 'swipe' && type !== 'regenerate') {
+        await this.sendUserMessage(input, { extra: opts.userExtra });
       } else if (!input && type === 'normal' && this.config.sendIfEmpty?.trim() && !opts.automatic_trigger) {
         const last = this.messages[this.messages.length - 1];
         if (last && !last.is_user) await this.sendUserMessage(this.config.sendIfEmpty.trim());
@@ -879,14 +940,15 @@ export class ChatSession {
         }
       }
 
-      let chatForPrompt = this.messages;
       const last = this.messages[this.messages.length - 1];
-      if (type === 'swipe' && last && !last.is_user) {
-        const responseId = messageContext(last).id;
+      const swiping = type === 'swipe' && !!last && !last.is_user;
+      const swipedId = swiping ? messageContext(last).id : undefined;
+      const chatForPrompt = await this.intercept(swiping ? this.messages.slice(0, -1).filter(m => m.extra?.mytavern?.responseId !== swipedId) : this.messages, type);
+      if (!chatForPrompt) return '';
+      if (swiping) {
         targetIndex = this.messages.length - 1;
-        chatForPrompt = this.messages.slice(0, targetIndex).filter(m => m.extra?.mytavern?.responseId !== responseId);
-        swipeId = addSwipe(last, '', { api: this.config.api, model: this.config.model });
-        messageContext(last).id = responseId;
+        swipeId = addSwipe(last!, '', { api: this.config.api, model: this.config.model });
+        messageContext(last!).id = swipedId!;
         this.ui?.updated(targetIndex);
       } else if (type === 'continue' && last && !last.is_user) {
         targetIndex = this.messages.length - 1;
@@ -911,7 +973,7 @@ export class ChatSession {
           tools: [],
           toolMode: 'off',
           host: this.toolHost(),
-          stream: this.deps.stream,
+          stream: (req, sig) => this.deps.stream(req, sig, { source: type }),
           request,
           signal,
         });
@@ -977,14 +1039,18 @@ export class ChatSession {
         const user = this.messages.findLast(m => m.is_user && !m.is_system);
         if (!user) return;
         const meta = messageContext(user);
-        for (const { anchor, sig, sourcePrefix } of snap.result.newAnchored) {
-          (meta.anchored ??= {})[anchor] = { sig, messages: cloneDeep(sent.filter(m => m.sourceId?.startsWith(sourcePrefix)).map(({ cache, ...m }) => m)) };
+        for (const entry of snap.result.newHistoryEntries) {
+          if (meta.historyEntries?.some(e => e.key === entry.key)) continue;
+          const ids = new Set(entry.messages.map(m => m.sourceId));
+          const messages = sent.filter(m => m.sourceId && ids.has(m.sourceId)).map(({ cache, ...m }) => m);
+          if (!entry.messages.length || messages.length) (meta.historyEntries ??= []).push(cloneDeep({ ...entry, messages }));
         }
         meta.loreScanned = true;
-        meta.activeLore = snap.plan.lore.conditional.map(loreId);
+        // Keyword activations hold for the whole turn, including in-chat entries.
+        meta.activeLore = [...snap.plan.lore.conditional, ...snap.plan.lore.inChat.filter(e => !e.constant)].map(loreId);
         meta.lore ??= [];
         for (const l of snap.result.newLore) if (!meta.lore.some(x => x.id === l.id)) {
-          const rendered = sent.find(m => m.sourceId === `lore-${l.id}`);
+          const rendered = sent.find(m => m.sourceId === (l.sourceId ?? `lore-${l.id}`));
           if (rendered) meta.lore.push({ ...l, content: rendered.content });
         }
       };
@@ -992,7 +1058,7 @@ export class ChatSession {
         tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
         messages: snapshot.messages, tools, toolMode: this.config.toolMode,
         textGuide: tools.length ? toolGuide(tools) : undefined,
-        host: { signal }, stream: this.deps.stream, request: this.config.request,
+        host: { signal }, stream: (req, sig) => this.deps.stream(req, sig, { source: 'chat' }), request: this.config.request,
         maxSteps: this.config.maxSteps, contextLimit: this.config.maxContext, signal, onEvent,
         onTool: async call => {
           currentTarget.mes = currentBase + (this.streaming?.text ?? '');
@@ -1006,7 +1072,10 @@ export class ChatSession {
             releasePreparation = this.beginPromptPreparation();
             await this.events.emit(tavern_events.GENERATION_AFTER_COMMANDS, 'normal', { ...stOptions, depth: index }, false);
             signal.throwIfAborted();
-            currentSnapshot = await this.buildPrompt('normal', this.messages.filter(m => m !== currentTarget && isActiveMessage(m, this.messages)));
+            const stepChat = await this.intercept(this.messages.filter(m => m !== currentTarget && isActiveMessage(m, this.messages)), 'normal');
+            if (!stepChat) this.abort?.abort();
+            signal.throwIfAborted();
+            currentSnapshot = await this.buildPrompt('normal', stepChat!);
             if (!currentSnapshot.plan.sections.some(s => s.marker && s.kind === 'history')) throw new Error('Chat History must be enabled to continue a tool operation');
           }
           const ready = await this.settingsReady(currentSnapshot.messages, index ? 'normal' : type, opts.jsonSchema, currentSnapshot.availableTools ?? [], {

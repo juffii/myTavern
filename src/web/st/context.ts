@@ -2,7 +2,7 @@
  * `SillyTavern.getContext()` backed by myTavern. Values that ST keeps as live module state
  * (chat, chatMetadata, characters, extensionSettings, extensionPrompts) are the live objects.
  */
-import { translate } from '../i18n';
+import { addLocaleData, currentLanguage, translate, translateTemplate } from '../i18n';
 import lodash from 'lodash';
 import DOMPurify from 'dompurify';
 import showdown from 'showdown';
@@ -11,7 +11,7 @@ import { RegexPlacement } from '@core/st/types';
 import { convertCharacterBook } from '@core/st/card';
 import { countTokens, tokenizers } from '@core/tokens';
 import { sourceOf, normalizeEndpoint } from '@core/llm/connections';
-import { postProcessingAllowsTools, type PostProcessing } from '@core/prompt/postprocess';
+import { postProcess, postProcessingAllowsTools, type PostProcessing } from '@core/prompt/postprocess';
 import { getTextTokens, encodeTextAsync, activeTokenizerModel } from './tokenizers';
 import type { AgentTool } from '@core/agent/tools';
 import { ToolRegistry } from '@core/agent/registry';
@@ -20,7 +20,7 @@ import { eventSource, event_types } from './bus';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from './popup';
 import { messageFormatting, getConverter, hljs } from './format';
 import { chatRenderer, getThumbnailUrl } from './chat-dom';
-import { executeSlashCommandsWithOptions, SlashCommandParser, Closure, Scope, SlashCommandAbortController, SlashCommandClosureResult } from './slash';
+import { executeSlashCommandsWithOptions, SlashCommandParser, Closure, Scope, SlashCommandAbortController, SlashCommandClosureResult, registerSlashCommand } from './slash';
 import { showFontAwesomePicker } from './icon-picker';
 import { ConnectionManagerRequestService } from './connection-manager';
 import { ChatCompletionService } from './chat-completion-service';
@@ -35,6 +35,15 @@ import { loadWorldInfo, saveWorldInfo, worldNames, presetNames, loadPresetData, 
 import { humanizedDateTime, uuidv4 } from './util';
 import { generateQuietPrompt } from './th/generate';
 import { disposeMessageFrames } from './th/iframe-lifecycle';
+import { extensionApi } from './extensions';
+import { loader } from './action-loader';
+import { MessageFormatter } from './message-formatter';
+import { attachReplyImages, renderMessageMedia } from './message-media';
+import {
+  swipe, swipe_left, swipe_right, showSwipeButtons, hideSwipeButtons, refreshSwipeButtons, isSwipingAllowed, swipeState,
+  ensureMessageMediaIsArray, getMediaDisplay, getMediaIndex, scrollOnMediaLoad, getCharacterSource, importFromExternalUrl, importTags,
+  getReasoningTemplateByName, openThirdPartyExtensionMenu, installChatSaveBridge,
+} from './st-compat';
 
 // ---- custom macros (registerMacro) ------------------------------------------------------------
 
@@ -121,6 +130,21 @@ export function chatCompletionSettings(): Record<string, any> {
 
 // ---- misc helpers ---------------------------------------------------------------------------------
 
+/** ST's ModuleWorkerWrapper (SimpleMutex): `update()` runs the callback unless a previous run is still going. */
+export class ModuleWorkerWrapper {
+  private busy = false;
+  constructor(private callback: (...args: any[]) => unknown) {}
+  async update(...args: any[]): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await this.callback(...args);
+    } finally {
+      this.busy = false;
+    }
+  }
+}
+
 const accountStorage = {
   getItem: (key: string) => {
     try {
@@ -175,6 +199,60 @@ async function sendSystemMessage(_type: string, text: string, extra: Record<stri
   await s.addMessage({ name: 'SillyTavern System', is_user: false, is_system: true, send_date: new Date().toISOString(), mes: String(text ?? ''), extra: { type: 'generic', isSmallSys: false, ...extra } as any }, { emit: false });
 }
 
+/**
+ * ST generateRaw: exactly the given messages (no preset, chat history or world info) on the current
+ * connection. As in ST, the message objects are kept (macros substituted in place) through
+ * CHAT_COMPLETION_PROMPT_READY and CHAT_COMPLETION_SETTINGS_READY, so a hook can recognise its own
+ * request; the stop button cancels it. Raw requests read no chat state, so they do not take the
+ * session's prompt-preparation lock and may run beside a generation.
+ */
+/** The text of a raw generation and the options it was read from (ST's positional or named arguments). */
+async function generateRawText(args: any[]): Promise<{ text: string; opts: any }> {
+  const named = typeof args[0] === 'object' && args[0] !== null && !Array.isArray(args[0]);
+  const [prompt = '', , , , systemPrompt = '', responseLength = null, , prefill = '', jsonSchema = null] = named ? [] : args;
+  const opts = named ? args[0] : { prompt, systemPrompt, responseLength, prefill, jsonSchema };
+  const { requestSession } = await import('../store');
+  const s = await requestSession();
+  const messages: any[] = typeof opts.prompt === 'string' || opts.prompt === undefined ? [{ role: 'user', content: String(opts.prompt ?? '').trim() }] : opts.prompt;
+  if (!Array.isArray(messages) || (!messages.length && !opts.systemPrompt)) throw new Error('No messages provided');
+  for (const m of messages) if (typeof m.content === 'string' || m.content === undefined) m.content = s.substitute(m.content ?? '');
+  if (opts.systemPrompt) messages.unshift({ role: 'system', content: s.substitute(String(opts.systemPrompt)) });
+  if (opts.prefill) messages.push({ role: 'assistant', content: s.substitute(String(opts.prefill)) });
+  const promptReady = { chat: messages, dryRun: false };
+  await eventSource.emit(event_types.CHAT_COMPLETION_PROMPT_READY, promptReady);
+  const length = Number(opts.responseLength);
+  const ready = await s.prepareRequest(promptReady.chat, 'quiet', opts.jsonSchema ?? undefined, length > 0 ? { max_tokens: length } : {});
+  const controller = new AbortController();
+  const offStop = eventSource.on(event_types.GENERATION_STOPPED, () => controller.abort());
+  let text = '';
+  try {
+    const sent = postProcess(ready.messages, s.config.postProcessing, { charName: s.charName, userName: s.config.userName }, false);
+    for await (const ev of s.streamFn({ ...ready.request, messages: sent }, controller.signal, { source: 'script' })) {
+      if (ev.type === 'text') text += ev.delta;
+      else if (ev.type === 'error') throw new Error(ev.message);
+    }
+    controller.signal.throwIfAborted();
+  } finally {
+    offStop();
+  }
+  return { text, opts };
+}
+
+async function generateRaw(...args: any[]): Promise<any> {
+  const { text, opts } = await generateRawText(args);
+  if (opts.jsonSchema) {
+    try { return JSON.parse(text); } catch { return text; }
+  }
+  if (!text.trim()) throw new Error('No message generated');
+  return text.trim();
+}
+
+/** ST generateRawData: the response data instead of its text (read it with extractMessageFromData). */
+async function generateRawData(opts: Record<string, unknown> = {}): Promise<any> {
+  const { text } = await generateRawText([opts]);
+  return { choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }] };
+}
+
 /** ST Generate(type, options, dryRun) */
 async function generate(type: string = 'normal', opts: any = {}, dryRun = false): Promise<any> {
   const s = st.session;
@@ -224,8 +302,8 @@ export function buildContext(): Record<string, any> {
     getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'disabled' }),
     reloadCurrentChat: () => st.reloadChat(),
     renameChat: async (oldName: string, newName: string) => { const { renameChat } = await import('../store'); await renameChat(oldName, newName); },
-    saveSettingsDebounced: () => void st.saveSettings({ extensionSettings: extensionSettings() }),
-    saveSettings: () => st.saveSettings({ extensionSettings: extensionSettings() }),
+    saveSettingsDebounced: () => void saveSTSettings(),
+    saveSettings: () => saveSTSettings(),
     get onlineStatus() {
       return st.onlineStatus;
     },
@@ -304,7 +382,7 @@ export function buildContext(): Record<string, any> {
       const { type = 'normal', getMessage = '', fromStreaming = false, title = '', swipes = [], reasoning = '', imageUrls = [], reasoningSignature = null } = options;
       const last = s.messages.at(-1); let index = s.messages.length - 1, message = last;
       const extra: Record<string, any> = { api: s.config.api, model: s.config.model, reasoning: String(reasoning ?? ''), reasoning_duration: null, reasoning_signature: reasoningSignature };
-      if (imageUrls.length) { extra.image = imageUrls[0]; extra.images = imageUrls; }
+      if (Array.isArray(imageUrls) && imageUrls.length) await attachReplyImages({ name: s.charName, extra }, imageUrls);
       if (last && !last.is_user && ['swipe', 'append', 'continue', 'appendFinal'].includes(type)) {
         ensureSwipes(last); if (type === 'swipe') selectSwipe(last, addSwipe(last, String(getMessage), extra));
         else { last.mes = type === 'appendFinal' ? String(getMessage) : last.mes + String(getMessage); Object.assign(last.extra ??= {}, extra); }
@@ -357,23 +435,11 @@ export function buildContext(): Record<string, any> {
     get extensionSettings() {
       return extensionSettings();
     },
-    ModuleWorkerWrapper: class {
-      constructor(private fn: () => unknown) {}
-      update() {
-        return this.fn();
-      }
-    },
+    ModuleWorkerWrapper,
     getTokenizerModel: activeTokenizerModel,
     generateQuietPrompt,
-    generateRaw: async (prompt: string | any, _api?: string, _instruct?: boolean, _quiet?: boolean, systemPrompt?: string) => {
-      const { generateRaw } = await import('./th/generate');
-      const opts = typeof prompt === 'object' && prompt !== null && !Array.isArray(prompt) ? prompt : { prompt, systemPrompt };
-      const ordered: any[] = [];
-      if (opts.systemPrompt) ordered.push({ role: 'system', content: opts.systemPrompt });
-      if (Array.isArray(opts.prompt)) ordered.push(...opts.prompt);
-      else ordered.push({ role: 'user', content: String(opts.prompt ?? '') });
-      return generateRaw({ ordered_prompts: ordered });
-    },
+    generateRaw,
+    getWorldInfoNames: () => [...worldNames],
     writeExtensionField,
     getThumbnailUrl: (type: 'avatar' | 'persona' | 'bg', file: string) => getThumbnailUrl(type, file),
     selectCharacterById: async (id: number) => {
@@ -383,10 +449,10 @@ export function buildContext(): Record<string, any> {
     messageFormatting,
     shouldSendOnEnter: () => st.settings?.ui.sendOnEnter !== false,
     isMobile: () => window.innerWidth < 1000,
-    t: (strings: TemplateStringsArray | string, ...values: unknown[]) => (typeof strings === 'string' ? strings : strings.reduce((a, s, i) => a + s + (i < values.length ? String(values[i]) : ''), '')),
+    t: translateTemplate,
     translate,
-    getCurrentLocale: () => 'zh-cn',
-    addLocaleData: () => {},
+    getCurrentLocale: currentLanguage,
+    addLocaleData,
     get tags() { return st.settings?.tags ?? []; },
     get tagMap() { return st.settings?.tagMap ?? {}; },
     menuType: 'character_edit',
@@ -412,7 +478,7 @@ export function buildContext(): Record<string, any> {
     uuidv4,
     humanizedDateTime,
     updateMessageBlock,
-    appendMediaToMessage: () => {},
+    appendMediaToMessage: (mes: any, messageElement: any) => { const el = messageElement?.[0] ?? messageElement; if (el instanceof HTMLElement) renderMessageMedia(el, mes); },
     loadWorldInfo,
     saveWorldInfo: (name: string, data: any, _immediately?: boolean) => saveWorldInfo(name, data),
     reloadWorldInfoEditor: () => {},
@@ -463,8 +529,49 @@ export function buildContext(): Record<string, any> {
     libs: { lodash, DOMPurify, showdown, hljs, yaml: YAML, converter: getConverter() },
     getRegexedString: (text: string, placement: number, opts: any = {}) => st.session?.regexed(text, placement, opts) ?? text,
     regex_placement: RegexPlacement,
+    generateRawData,
+    deleteMessage: async (id: number, swipeDeletionIndex?: number) => {
+      const s = st.session;
+      if (!s) return;
+      if (typeof swipeDeletionIndex !== 'number') return s.deleteMessages(Number(id), 1);
+      s.deleteSwipe(Number(id), swipeDeletionIndex);
+      await s.flush();
+    },
+    swipe: { left: swipe_left, right: swipe_right, to: swipe, show: showSwipeButtons, hide: hideSwipeButtons, refresh: refreshSwipeButtons, isAllowed: isSwipingAllowed, state: swipeState },
+    ensureMessageMediaIsArray,
+    getMediaDisplay,
+    getMediaIndex,
+    scrollChatToBottom: () => chatRenderer.scrollToBottom(true),
+    scrollOnMediaLoad,
+    getCharacterSource,
+    importFromExternalUrl,
+    importTags,
+    messageFormatter: MessageFormatter,
+    loader,
+    registerSlashCommand,
+    registerHelper: () => {},
+    getReasoningTemplateByName,
+    getExtensionManifest: extensionApi.manifest,
+    openThirdPartyExtensionMenu,
+    writeExtensionFieldBulk: async (avatars: string[], key: string, value: unknown) => {
+      for (const avatar of avatars) {
+        const index = st.characters.findIndex(c => c.avatar === avatar);
+        if (index >= 0) await writeExtensionField(index, key, value);
+      }
+    },
+    constants: { unset: '__@@UNSET@@__' },
   };
   return ctx;
+}
+
+/**
+ * ST's saveSettings writes every setting, so extensions change power_user or world_info objects in
+ * place and then save; myTavern saves those objects (the extension ones included) the same way.
+ */
+function saveSTSettings(): Promise<void> {
+  const s = st.settings;
+  if (!s) return Promise.resolve();
+  return st.saveSettings({ extensionSettings: extensionSettings(), powerUser: powerUser(), globalLorebooks: s.globalLorebooks, charLore: s.charLore });
 }
 
 let cached: Record<string, any> | null = null;
@@ -475,4 +582,5 @@ export function getContext(): Record<string, any> {
 export function installSillyTavernGlobal(): void {
   const SillyTavern = { getContext, libs: getContext().libs };
   (window as any).SillyTavern = SillyTavern;
+  installChatSaveBridge();
 }

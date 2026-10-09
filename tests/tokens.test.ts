@@ -51,4 +51,14 @@ describe('SillyTavern tokenizer accounting', () => {
     expect(countMessageTokens({ role: 'tool', content: 'Result', tool_call_id: 'call_1' }, 'gpt-4o')).toBeGreaterThan(countMessageTokens({ role: 'tool', content: 'Result' }, 'gpt-4o'));
     expect(countMessageTokens({ ...base, blocks: [{ type: 'text', text: 'Long structured content.' }] }, 'gpt-4o')).toBeGreaterThan(countMessageTokens(base, 'gpt-4o'));
   });
+
+  it.each(['gpt-4o', 'gpt-3.5-turbo-0301', 'gemma', 'claude'])('keeps %s message framing when supplied with asynchronous fragment counts', model => {
+    const message = { role: 'assistant', name: 'Alice', content: 'Hello', reasoning: 'Thinking', tool_call_id: 'call_1', tool_calls: [{ id: 'call_1' }] };
+    const fragments = new Map<string, number>();
+    countMessageTokens(message, model, text => { fragments.set(text ?? '', 0); return 0; });
+    for (const text of fragments.keys()) fragments.set(text, countTokens(text, 'gpt-4o'));
+    expect(countMessageTokens(message, model, text => fragments.get(text ?? '')!))
+      .toBe(countMessageTokens(message, model, text => countTokens(text, 'gpt-4o')));
+    expect(fragments.size).toBeGreaterThan(0);
+  });
 });

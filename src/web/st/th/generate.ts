@@ -191,7 +191,7 @@ async function run(p: Params): Promise<any> {
         messages,
         ...(p.tools?.length ? { tools: p.tools.map((t: any) => ({ name: t.function?.name, description: t.function?.description ?? '', parameters: t.function?.parameters ?? {} })), tool_choice: ['none', 'auto', 'required'].includes(p.tool_choice) ? (p.tool_choice as LLMRequest['tool_choice']) : undefined } : {}),
       };
-      for await (const ev of session.streamFn(req, controller.signal)) {
+      for await (const ev of session.streamFn(req, controller.signal, { source: 'script' })) {
         controller.signal.throwIfAborted();
         if (ev.type === 'text') onText(ev.delta);
         else if (ev.type === 'tool_call') {

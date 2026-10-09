@@ -9,6 +9,7 @@ import YAML from 'yaml';
 import * as zod from 'zod';
 import { RegexPlacement } from '@core/st/types';
 import type { WorldEntry } from '@core/st/types';
+import { chatDepths } from '@core/st/history';
 import { promptState as st, chat, chatMetadata, extensionSettings, name1, name2, powerUser } from '../state';
 import { eventSource, event_types } from '../bus';
 import { loadWorldInfo, worldNames } from '../data';
@@ -59,26 +60,12 @@ function saveFeatures() {
   void st.saveSettings({ extensionSettings: extensionSettings() });
 }
 
-// ---- the ejs library (the extension's own build when installed) ----------------------------------
+// ---- the ejs library (the extension ships a browser build of ejs 3.1; the same from npm) -------------
 
 let ejsLib: any = null;
 export async function loadEjsLibrary(): Promise<any> {
   if (ejsLib) return ejsLib;
   const w = window as any;
-  if (!w.ejs) {
-    const src = '/scripts/extensions/third-party/ST-Prompt-Template/src/3rdparty/ejs.js';
-    const probe = await fetch(src, { method: 'HEAD' }).catch(() => null);
-    // An absent extension can fall through to the SPA's HTML; never execute that as JS.
-    if (probe?.ok && /javascript|ecmascript/.test(probe.headers.get('content-type') ?? '')) {
-      await new Promise<void>(resolve => {
-        const s = document.createElement('script');
-        s.src = src;
-        s.onload = () => resolve();
-        s.onerror = () => resolve();
-        document.head.appendChild(s);
-      });
-    }
-  }
   if (w.ejs?.compile) ejsLib = w.ejs;
   else {
     const mod: any = await import('ejs/ejs.min.js' as any).catch(() => null);
@@ -1082,7 +1069,7 @@ function processMessage(m: any): string {
   const s = st.session;
   if (!s) return m.mes ?? '';
   const placement = m.is_user ? RegexPlacement.USER_INPUT : RegexPlacement.AI_OUTPUT;
-  return s.substitute(s.regexed(m.mes ?? '', placement, { characterOverride: m.name, isPrompt: true, depth: chat().length - m.id - 1 }));
+  return s.substitute(s.regexed(m.mes ?? '', placement, { characterOverride: m.name, isPrompt: true, depth: chatDepths(chat(), { completed: true }).depthOf(m.id) }));
 }
 
 const roleFilter = (role?: string) => (x: any) => !role || (role === 'user' && x.is_user) || (role === 'system' && x.is_system) || (role === 'assistant' && !x.is_user && !x.is_system);
@@ -1727,7 +1714,8 @@ export async function handleMessageRender(messageId: number | string, type?: str
   const idx = parseInt(String(messageId), 10);
   const msgs: any[] = chat();
   if (Number.isNaN(idx) || idx < 0 || idx >= msgs.length) return;
-  if (f.depth_limit > -1 && msgs.length - idx - 1 > f.depth_limit) return;
+  const depth = chatDepths(msgs).depthOf(idx);
+  if (f.depth_limit > -1 && depth > f.depth_limit) return;
   const message = msgs[idx];
   const parent = chatRenderer.messageElement(idx);
   const container = parent?.querySelector<HTMLElement>('.mes_text');
@@ -1744,7 +1732,7 @@ export async function handleMessageRender(messageId: number | string, type?: str
     if (!isDryRun && f.raw_message_evaluation_enabled && message.mes.includes('<%')) {
       env.runType = 'render_permanent';
       const permanent = await evalTemplateHandler(
-        escapeReasoningBlocks(applyRegex(env, message.mes, { message: true, user: message.is_user, assistant: !message.is_user && !message.is_system, system: message.is_system, depth: msgs.length - idx - 1, before: true, after: false, html: false })),
+        escapeReasoningBlocks(applyRegex(env, message.mes, { message: true, user: message.is_user, assistant: !message.is_user && !message.is_system, system: message.is_system, depth, before: true, after: false, html: false })),
         env,
         `chat #${idx}.${message.swipe_id} raw`,
       );
@@ -1759,7 +1747,7 @@ export async function handleMessageRender(messageId: number | string, type?: str
     content = f.code_blocks_enabled === false ? escapePreContent(raw) : raw;
     const opts = { escaper, options: { openDelimiter: '&lt;', closeDelimiter: '&gt;' } };
     newContent = await evalTemplateHandler(
-      unescapeHtmlEntities(escapeReasoningBlocks(applyRegex(env, content, { message: true, user: message.is_user, assistant: !message.is_user && !message.is_system, system: message.is_system, worldinfo: false, depth: msgs.length - idx - 1, before: false, html: true }), opts)),
+      unescapeHtmlEntities(escapeReasoningBlocks(applyRegex(env, content, { message: true, user: message.is_user, assistant: !message.is_user && !message.is_system, system: message.is_system, worldinfo: false, depth, before: false, html: true }), opts)),
       env,
       `chat #${idx}.${message.swipe_id}`,
       opts,

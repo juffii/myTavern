@@ -1,7 +1,35 @@
-import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, WorldBook } from '@core/st/types';
+import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, UsageStats, WorldBook } from '@core/st/types';
 import type { LLMRequest, LLMStreamEvent, ConnectionProfile } from '@core/llm/types';
 import type { QuickReplySet } from '@core/quick-reply';
 import type { ChatGroup } from '@core/st/types';
+import type { ExtensionEntry, ExtensionVersion } from '@core/st/extensions';
+import type { UsageRecord } from '@core/context/usage';
+import type { CatalogModel, CatalogPage, PricingFile } from '@core/context/pricing';
+import { INLINE_PROFILE, type InlineConnection } from '@core/llm/connections';
+import type { CacheSourceStatus } from '@core/context/cache-rule-sources';
+import type { UserCacheRule } from '@core/context/cache-user-rules';
+
+/** Who made a request, recorded in the usage ledger (chat, quiet, script, compress …). */
+export interface StreamMeta {
+  source?: string;
+  chat?: string;
+  character?: string;
+}
+
+export interface StreamStart {
+  profileId: string;
+  request: LLMRequest;
+  meta: StreamMeta;
+  startedAt: number;
+}
+
+/** Sees every request through the proxy: called at the start, its handlers for each event and the end. */
+export type StreamObserver = (start: StreamStart) => { event?: (ev: LLMStreamEvent) => void; end?: (outcome: 'done' | 'error' | 'aborted') => void } | void;
+const streamObservers = new Set<StreamObserver>();
+export function observeStreams(fn: StreamObserver): () => void {
+  streamObservers.add(fn);
+  return () => void streamObservers.delete(fn);
+}
 
 export type Profile = ConnectionProfile & { keyRef?: string; postProcessing?: string };
 
@@ -22,6 +50,8 @@ export interface WorldInfoSettings {
 }
 
 export interface AppSettings {
+  /** prompt-cache rules the user added or overrode (core/context/cache-user-rules.ts) */
+  cacheRules?: UserCacheRule[];
   tags?: Array<{ id: string; name: string; [key: string]: unknown }>;
   tagMap?: Record<string, string[]>;
   version: 2;
@@ -49,7 +79,6 @@ export interface AppSettings {
   background: { name: string; fitting: string };
   authorNote: { prompt: string; interval: number; position: number; depth: number; role: number };
   ui: { theme: 'st' | 'system' | 'light' | 'dark'; showReasoning: boolean; showToolCalls: boolean; fontSize: number; inspector: boolean; sendOnEnter: boolean };
-  importedAt?: number;
 }
 
 export interface Bootstrap {
@@ -65,7 +94,16 @@ export interface Bootstrap {
 
 const enc = encodeURIComponent;
 
+/** A server older than this page (started before an update and not restarted) lacks its newer endpoints. */
+function staleServer(res: Response): Error {
+  const where = (() => { try { return new URL(res.url).pathname; } catch { return 'API'; } })();
+  return new Error(`服务端没有提供 ${where}：myTavern 服务可能还在运行更新前的版本，请重启服务（关闭并重新运行 Start.bat 或 npm start）后刷新页面`);
+}
+
 async function json<T>(res: Response): Promise<T> {
+  // older servers answer unknown paths with the app page
+  if (/text\/html/i.test(res.headers.get('content-type') ?? '')) throw staleServer(res);
+  if (res.status === 404 && /^unknown API /.test(await res.clone().json().then(j => String(j?.error ?? '')).catch(() => ''))) throw staleServer(res);
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
     try {
@@ -119,11 +157,11 @@ export const api = {
     return fetch(`/api/characters/${enc(avatar)}/image`, { method: 'PUT', body: form }).then(r => json<{ ok: true }>(r));
   },
   deleteCharacter: (avatar: string, deleteChats: boolean) => fetch(`/api/characters/${enc(avatar)}?chats=${deleteChats ? 1 : 0}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
-  avatarUrl: (avatar: string) => `/thumbnail?type=avatar&file=${enc(avatar)}`,
+  avatarUrl: (avatar: string, full = false) => `/thumbnail?type=avatar&file=${enc(avatar)}${full ? '&full=1' : ''}`,
   characterExportUrl: (avatar: string, format: 'png' | 'json') => `/api/characters/${enc(avatar)}/export?format=${format}`,
 
   // personas / backgrounds / themes
-  userAvatarUrl: (file: string) => `/thumbnail?type=persona&file=${enc(file)}`,
+  userAvatarUrl: (file: string, full = false) => `/thumbnail?type=persona&file=${enc(file)}${full ? '&full=1' : ''}`,
   userAvatars: () => fetch('/api/user-avatars').then(r => json<string[]>(r)),
   uploadUserAvatar: (file: Blob, name?: string) => {
     const form = new FormData();
@@ -136,7 +174,11 @@ export const api = {
   themes: () => fetch('/api/themes').then(r => json<Array<{ name: string; data: any }>>(r)),
   saveTheme: (name: string, data: Record<string, unknown>) => put(`/api/themes/${enc(name)}`, data).then(r => json<{ name: string }>(r)),
   deleteTheme: (name: string) => fetch(`/api/themes/${enc(name)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
-  extensions: () => fetch('/api/extensions').then(r => json<Array<{ folder: string; type: 'system' | 'global' | 'local'; manifest: { display_name?: string; version?: string; author?: string; homePage?: string } }>>(r)),
+  extensions: () => fetch('/api/extensions').then(r => json<ExtensionEntry[]>(r)),
+  installExtension: (url: string, branch = '') => post('/api/extensions/install', { url, branch }).then(r => json<ExtensionEntry>(r)),
+  extensionVersion: (folder: string, fetchRemote = false) => fetch(`/api/extensions/${enc(folder)}/version${fetchRemote ? '?fetch=1' : ''}`).then(r => json<ExtensionVersion>(r)),
+  updateExtension: (folder: string) => post(`/api/extensions/${enc(folder)}/update`, {}).then(r => json<ExtensionVersion & { isUpToDate: boolean }>(r)),
+  deleteExtension: (folder: string) => fetch(`/api/extensions/${enc(folder)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
   quickReplies: () => fetch('/api/quick-replies').then(r => json<Array<{ name: string; data: any }>>(r)),
   saveQuickReplySet: (set: QuickReplySet, create = false) => (create ? post('/api/quick-replies', set) : put(`/api/quick-replies/${enc(set.name)}`, set)).then(r => json<QuickReplySet>(r)),
   renameQuickReplySet: (from: string, name: string) => post(`/api/quick-replies/${enc(from)}/rename`, { name }).then(r => json<QuickReplySet>(r)),
@@ -169,9 +211,10 @@ export const api = {
 
   // settings
   patchSettings: (patch: Partial<AppSettings>) => fetch('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }).then(r => json<AppSettings>(r)),
-  reimportSettings: () => fetch('/api/settings/reimport', { method: 'POST' }).then(r => json<AppSettings>(r)),
   setKey: (profileId: string, key: string, source?: string) => post(`/api/profiles/${enc(profileId)}/key`, { key, source }).then(r => json<AppSettings>(r)),
-  keys: (profileId: string, source?: string) => fetch(`/api/profiles/${enc(profileId)}/keys${source ? `?source=${enc(source)}` : ''}`).then(r => json<Array<{ id: string; name: string; active: boolean; imported: boolean }>>(r)),
+  keys: (profileId: string, source?: string) => fetch(`/api/profiles/${enc(profileId)}/keys${source ? `?source=${enc(source)}` : ''}`).then(r => json<Array<{ id: string; name: string; value: string; active: boolean }>>(r)),
+  stats: () => fetch('/api/stats').then(r => json<UsageStats>(r)),
+  keyValue: (profileId: string, keyId: string) => fetch(`/api/profiles/${enc(profileId)}/keys/${enc(keyId)}/value`).then(r => json<{ value: string }>(r)),
   scriptSecret: (body: { key?: string; action: string; value?: string; id?: string; label?: string; empty?: boolean }) => post('/api/secrets/stscript', body).then(r => json<{ value: string; settings?: AppSettings }>(r)),
   addKey: (profileId: string, key: string, name: string, source?: string) => post(`/api/profiles/${enc(profileId)}/key`, { key, name, source }).then(r => json<AppSettings>(r)),
   manageKey: (profileId: string, keyId: string, action: 'select' | 'delete' | 'rename', name?: string, source?: string) => post(`/api/profiles/${enc(profileId)}/keys/${enc(keyId)}`, { action, name, source }).then(r => json<AppSettings>(r)),
@@ -182,12 +225,50 @@ export const api = {
   modelCatalog: () => fetch('/api/llm/catalog').then(r => json<Record<string, Array<{ id: string; name: string }>>>(r)),
   models: (profileId: string, signal?: AbortSignal) => fetch(`/api/llm/models?profileId=${enc(profileId)}`, { signal }).then(r => json<string[]>(r)),
 
-  /** Stream an LLM completion through the server proxy. */
-  async *stream(profileId: string, request: LLMRequest, signal?: AbortSignal, useSaved = false): AsyncGenerator<LLMStreamEvent> {
+  usage: (from?: number, to?: number) => fetch(`/api/usage?${new URLSearchParams({ ...(from ? { from: String(from) } : {}), ...(to ? { to: String(to) } : {}) })}`, { cache: 'no-cache' }).then(r => json<UsageRecord[]>(r)),
+  pricing: () => fetch('/api/pricing', { cache: 'no-cache' }).then(r => json<{ pricing: PricingFile; path: string }>(r)),
+  cacheRuleStatus: () => fetch('/api/cache-rules/status', { cache: 'no-cache' }).then(r => json<CacheSourceStatus>(r)),
+  checkCacheRules: () => post('/api/cache-rules/check', {}).then(r => json<CacheSourceStatus>(r)),
+  autoCheckCacheRules: (auto: boolean) => fetch('/api/cache-rules/status', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto }) }).then(r => json<CacheSourceStatus>(r)),
+  savePricing: (pricing: PricingFile) => put('/api/pricing', pricing).then(r => json<{ pricing: PricingFile; path: string }>(r)),
+  reloadPricing: () => post('/api/pricing/reload', {}).then(r => json<{ pricing: PricingFile; path: string }>(r)),
+  syncPricing: () => post('/api/pricing/sync', {}).then(r => json<{ pricing: PricingFile; path: string; updated: number; added: number }>(r)),
+  openPricingFolder: () => post('/api/pricing/open', {}).then(r => json<{ ok: true }>(r)),
+  pricingCatalog: (q: string, limit = 100) => fetch(`/api/pricing/catalog?${new URLSearchParams({ q, limit: String(limit) })}`).then(r => json<CatalogModel[]>(r)),
+  searchPricingCatalog: (q: string, provider = '', offset = 0, limit = 50) => fetch(`/api/pricing/catalog/search?${new URLSearchParams({ q, provider, offset: String(offset), limit: String(limit) })}`).then(r => json<CatalogPage>(r)),
+  /** Models of an inline connection. */
+  inlineModels: (connection: InlineConnection, signal?: AbortSignal) => fetch('/api/llm/models', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ connection }), signal }).then(r => json<string[]>(r)),
+  clearUsage: (before?: number) => fetch(`/api/usage${before ? `?before=${before}` : ''}`, { method: 'DELETE' }).then(r => json<{ removed: number }>(r)),
+
+  /** Stream an LLM completion through the server proxy, on a connection profile or an inline connection. */
+  async *stream(target: string | InlineConnection, request: LLMRequest, signal?: AbortSignal, useSaved = false, meta: StreamMeta = {}): AsyncGenerator<LLMStreamEvent> {
+    const profileId = typeof target === 'string' ? target : INLINE_PROFILE;
+    const watchers = [...streamObservers].flatMap(fn => {
+      try { return [fn({ profileId, request, meta, startedAt: Date.now() }) ?? {}]; } catch (err) { console.error('[api] stream observer failed', err); return []; }
+    });
+    const tell = (ev: LLMStreamEvent) => { for (const w of watchers) try { w.event?.(ev); } catch (err) { console.error('[api] stream observer failed', err); } };
+    let outcome: 'done' | 'error' | 'aborted' = 'done';
+    try {
+      for await (const ev of api.rawStream(target, request, signal, useSaved, meta)) {
+        if (ev.type === 'error') outcome = 'error';
+        tell(ev);
+        yield ev;
+      }
+    } catch (err) {
+      outcome = signal?.aborted ? 'aborted' : 'error';
+      if (!signal?.aborted) tell({ type: 'error', message: (err as Error).message });
+      throw err;
+    } finally {
+      if (signal?.aborted && outcome === 'done') outcome = 'aborted';
+      for (const w of watchers) try { w.end?.(outcome); } catch (err) { console.error('[api] stream observer failed', err); }
+    }
+  },
+
+  async *rawStream(target: string | InlineConnection, request: LLMRequest, signal?: AbortSignal, useSaved = false, meta: StreamMeta = {}): AsyncGenerator<LLMStreamEvent> {
     const res = await fetch('/api/llm/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profileId, request, useSaved }),
+      body: JSON.stringify({ ...(typeof target === 'string' ? { profileId: target } : { connection: target }), request, useSaved, meta }),
       signal,
     });
     if (!res.ok || !res.body) {

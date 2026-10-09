@@ -1,0 +1,120 @@
+/**
+ * Which extensions a page load activates, following SillyTavern's activateExtensions(): manifests in
+ * `loading_order` (then display name), skipping disabled ones and those whose Extras modules,
+ * extension dependencies or minimum client version are not met. myTavern adds one outcome: an
+ * extension myTavern ships as a built-in port is replaced by it.
+ */
+
+export interface ExtensionManifest {
+  display_name?: string;
+  loading_order?: number | string;
+  requires?: unknown;
+  optional?: unknown;
+  dependencies?: unknown;
+  minimum_client_version?: string;
+  js?: string;
+  css?: string;
+  author?: string;
+  version?: string;
+  homePage?: string;
+  generate_interceptor?: string;
+  i18n?: Record<string, string>;
+  hooks?: Record<string, string>;
+  [k: string]: unknown;
+}
+
+export interface ExtensionEntry {
+  name: string;
+  folder: string;
+  manifest: ExtensionManifest;
+}
+
+/** Git state of an installed extension (server: /api/extensions/:folder/version). */
+export interface ExtensionVersion {
+  /** whether the folder is a Git repository (only those can be updated) */
+  git: boolean;
+  branch?: string;
+  commit?: string;
+  remoteUrl?: string;
+  /** commits the remote branch is ahead by; only after fetching */
+  behind?: number;
+}
+
+export interface BuiltinRef {
+  name: string;
+  /** folder names (or repository names in `homePage`) of the extensions this port stands in for */
+  replaces: string[];
+}
+
+export type PlanState = 'load' | 'disabled' | 'replaced' | 'blocked' | 'safe-mode';
+
+export interface PlannedExtension extends ExtensionEntry {
+  state: PlanState;
+  /** why a `blocked` extension does not load */
+  reason?: string;
+  /** built-in that stands in for a `replaced` extension */
+  replacedBy?: string;
+}
+
+const fold = (v: string) => v.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+const short = (v: string) => v.replace(/^third-party\//, '');
+/** Extension names compare like ST's findExtension: the `third-party/` prefix, case and accents are optional. */
+export const sameExtension = (a: string, b: string) => fold(short(a)) === fold(short(b));
+
+/** ST versionCompare: whether `version` is at least `minimum`. */
+export function versionAtLeast(version: string, minimum: string): boolean {
+  return (version || '0.0.0').localeCompare(String(minimum), undefined, { numeric: true, sensitivity: 'base' }) > -1;
+}
+
+const order = (m: ExtensionManifest) => parseInt(String(m.loading_order ?? ''), 10) || 0;
+export const byLoadingOrder = (a: ExtensionEntry, b: ExtensionEntry) => order(a.manifest) - order(b.manifest) || String(a.manifest.display_name ?? a.folder).localeCompare(String(b.manifest.display_name ?? b.folder));
+
+function repository(homePage: unknown): string {
+  try {
+    return new URL(String(homePage)).pathname.split('/').filter(Boolean).pop()?.replace(/\.git$/i, '') ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function replacingBuiltin(entry: ExtensionEntry, builtins: BuiltinRef[]): BuiltinRef | undefined {
+  const repo = repository(entry.manifest.homePage);
+  return builtins.find(b => b.replaces.some(r => sameExtension(r, entry.folder) || (!!repo && sameExtension(r, repo))));
+}
+
+export function planExtensions(entries: ExtensionEntry[], opts: { builtins: BuiltinRef[]; disabled: string[]; clientVersion: string; safeMode?: boolean; extrasModules?: string[] }): PlannedExtension[] {
+  const isDisabled = (name: string) => opts.disabled.some(d => sameExtension(d, name));
+  const modules = opts.extrasModules ?? [];
+  const planned: PlannedExtension[] = [...entries].sort(byLoadingOrder).map(entry => {
+    const builtin = replacingBuiltin(entry, opts.builtins);
+    if (builtin) return { ...entry, state: 'replaced', replacedBy: builtin.name };
+    if (isDisabled(entry.name)) return { ...entry, state: 'disabled' };
+    if (opts.safeMode) return { ...entry, state: 'safe-mode' };
+    const m = entry.manifest;
+    if (m.minimum_client_version && !versionAtLeast(opts.clientVersion, String(m.minimum_client_version))) {
+      return { ...entry, state: 'blocked', reason: `需要 SillyTavern ${m.minimum_client_version} 或更高版本（当前按 ${opts.clientVersion} 兼容）` };
+    }
+    const missingModules = Array.isArray(m.requires) ? m.requires.map(String).filter(r => !modules.includes(r)) : [];
+    if (missingModules.length) return { ...entry, state: 'blocked', reason: `需要 Extras 模块：${missingModules.join(', ')}` };
+    return { ...entry, state: 'load' };
+  });
+  // Dependencies: a built-in counts while enabled; another extension while it loads (repeat, since a
+  // blocked dependency blocks its dependents in turn).
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const item of planned) {
+      const deps = item.manifest.dependencies;
+      if (item.state !== 'load' || !Array.isArray(deps)) continue;
+      const unmet = deps.map(String).filter(dep => {
+        const builtin = opts.builtins.find(b => sameExtension(b.name, dep) || b.replaces.some(r => sameExtension(r, dep)));
+        if (builtin) return isDisabled(builtin.name);
+        return !planned.some(other => other !== item && other.state === 'load' && sameExtension(other.name, dep));
+      });
+      if (unmet.length) {
+        Object.assign(item, { state: 'blocked', reason: `依赖的扩展不可用或已停用：${unmet.join(', ')}` });
+        changed = true;
+      }
+    }
+  }
+  return planned;
+}

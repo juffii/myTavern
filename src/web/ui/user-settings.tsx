@@ -12,7 +12,7 @@ import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { download, escapeHtml, getFileText, pickFile } from '../st/util';
 import { api } from '../api';
 import { currentLanguage, t } from '../i18n';
-import { notify, saveSettings, refreshSession, reloadChat, useApp } from '../store';
+import { notify, saveSettings, reloadChat, useApp } from '../store';
 import { useVersion } from './kit';
 import { ScriptSettings } from './script-settings';
 
@@ -268,13 +268,6 @@ export function UserSettingsPanel() {
   useVersion();
   const [query, setQuery] = useState('');
   const contentRef = useRef<HTMLDivElement>(null);
-  const [version, setVersion] = useState('');
-  useEffect(() => {
-    void api
-      .version()
-      .then(v => setVersion(v.pkgVersion))
-      .catch(() => setVersion(''));
-  }, []);
   // ST searchSettings: hide the options whose text doesn't match
   useEffect(() => {
     const root = contentRef.current;
@@ -288,21 +281,7 @@ export function UserSettingsPanel() {
   if (!s) return null;
   const pu = powerUser();
   const ui = s.ui;
-  const reimport = async () => {
-    if (!(await callGenericPopup('<h3>重新从 SillyTavern 导入设置？</h3><div>会覆盖 myTavern 当前的扩展设置、用户设置、用户角色、世界书设置、全局正则与背景（连接配置、信任列表保留）。</div>', POPUP_TYPE.CONFIRM))) return;
-    try {
-      const fresh = await api.reimportSettings();
-      Object.assign(st.settings!.extensionSettings, fresh.extensionSettings);
-      Object.assign(st.settings!.powerUser, fresh.powerUser);
-      const { extensionSettings: _e, powerUser: _p, ...rest } = fresh;
-      Object.assign(st.settings!, rest);
-      applyTheme();
-      await refreshSession();
-      useApp.setState(x => ({ version: x.version + 1 }));
-    } catch (err) {
-      notify('error', (err as Error).message);
-    }
-  };
+
   const row = (label: string, control: ReactNode, title?: string) => (
     <div className="flex-container alignItemsBaseline" data-mt-search title={title ? t(title) : undefined}>
       <span>{t(label)}</span>
@@ -333,7 +312,7 @@ export function UserSettingsPanel() {
             </div>
           </div>
           <LanguageSelect />
-          <small id="version_display">{version ? `SillyTavern ${version} · myTavern` : 'myTavern'}</small>
+          <small id="version_display">MyTavern 0.0.1</small>
         </div>
         <div className="flex-container flexFlowRow">
           <textarea id="settingsSearch" className="textarea_compact flex1" rows={1} placeholder={t('Search Settings')} value={query} onChange={e => setQuery(e.target.value)}></textarea>
@@ -426,9 +405,6 @@ export function UserSettingsPanel() {
               <div className="menu_button whitespacenowrap" title={t('Reload and redraw the currently open chat.')} onClick={() => void reloadChat()}>
                 <small>{t('Reload Chat')}</small>
               </div>
-              <div className="menu_button whitespacenowrap" title="会覆盖 myTavern 当前的扩展设置、用户设置、用户角色、世界书设置、全局正则与背景" onClick={() => void reimport()}>
-                <small>重新从 SillyTavern 导入设置</small>
-              </div>
             </div>
             <Check k="world_import_dialog" def label="Lorebook Import Dialog" title="Ask to import the World Info/Lorebook for every new character with embedded lorebook. If unchecked, a brief message will be shown instead." />
             <label className="checkbox_label">
@@ -450,7 +426,6 @@ export function UserSettingsPanel() {
                 <CustomCss />
               </div>
             </div>
-            <ScriptSettings />
           </div>
         </div>
         <div id="power-user-options-block" className="flex-container wide100p flex1">
@@ -485,6 +460,7 @@ export function UserSettingsPanel() {
               <Check k="allow_name2_display" label="Allow {{char}}: in bot messages" />
               <Check k="encode_tags" label="Show tags in responses" title="Skip encoding < and > characters in message text, allowing a subset of HTML markup as well as Markdown." />
             </div>
+            <ScriptSettings />
           </div>
         </div>
       </div>

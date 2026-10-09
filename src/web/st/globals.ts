@@ -16,12 +16,16 @@ import { buildTavernHelper } from './th';
 import { demacroOnPrompt, demacroOnRender } from './th/chat';
 import { installPromptTemplate } from './ejs';
 import { installQuickReply } from './quick-reply';
+import { installContextManager } from './context-manager';
+import { installVectors } from './vectors';
+import { st } from './state';
 import { installFrontendRenderer } from './frames';
 import { installOptimize } from './th/optimize';
 import { eventSource, event_types } from './bus';
 import { bindInput, configureSlashExtensions } from './slash';
 import { installTheme } from './theme';
 import { extensionEnabled, captureLoadedExtensions } from './extensions';
+import { installSTModules } from './st-modules';
 
 type W = Window & Record<string, any>;
 
@@ -87,6 +91,7 @@ export function installGlobals(): void {
 
   installSanitizerHooks();
   installSillyTavernGlobal();
+  installSTModules();
   captureLoadedExtensions();
   configureSlashExtensions();
   if (extensionEnabled('JS-Slash-Runner')) w.TavernHelper = buildTavernHelper();
@@ -97,6 +102,12 @@ export function installGlobals(): void {
   }
   if (extensionEnabled('JS-Slash-Runner')) { eventSource.on(event_types.GENERATE_AFTER_DATA, demacroOnPrompt); installFrontendRenderer(); installOptimize(); }
   if (extensionEnabled('quick-reply')) installQuickReply();
+  if (extensionEnabled('context-manager')) installContextManager();
+  if (extensionEnabled('vectors')) installVectors();
+  // ST WorldInfoBuffer.externalActivations: entries an extension activates for the next scan
+  eventSource.on(event_types.WORLDINFO_FORCE_ACTIVATE, (entries: Array<{ world?: string; uid?: number }>) => {
+    for (const e of Array.isArray(entries) ? entries : []) if (e?.world && e.uid !== undefined) st.session?.forceLore(String(e.world), Number(e.uid));
+  });
   installTheme();
 
   const ta = () => document.querySelector<HTMLTextAreaElement>('#send_textarea');

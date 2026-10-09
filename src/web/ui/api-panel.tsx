@@ -5,8 +5,8 @@ import { COMPLETION_SOURCES, connectionSettings, recordConnection, sourcePatch, 
 import type { ConnectionSettings } from '@core/llm/types';
 import { st } from '../st/state';
 import { eventSource, event_types } from '../st/bus';
-import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from '../st/popup';
-import { uuidv4 } from '../st/util';
+import { callGenericPopup, Popup, POPUP_TYPE, POPUP_RESULT } from '../st/popup';
+import { copyText, uuidv4 } from '../st/util';
 import { api, type Profile } from '../api';
 import { activeProfile, notify, persistSettings, refreshSession, saveSettings, useApp } from '../store';
 import { t } from '../i18n';
@@ -32,6 +32,7 @@ const PROFILE_FIELDS: Array<[keyof ConnectionSettings, string]> = [
   ['keyId', 'Secret'],
   ['proxyPresetId', 'Proxy Preset'],
   ['postProcessing', 'Prompt Post-Processing'], ['toolMode', '工具调用方式'],
+  ['cacheMode', '缓存模式'],
   ['extraBody', 'Additional Body Parameters'], ['extraHeaders', 'Additional HTTP Headers'], ['excludeBody', 'Excluded Body Parameters'],
   ['bypassStatusCheck', 'Bypass API status check'], ['showExternalModels', 'Show "External" models (provided by API)'],
 ];
@@ -177,48 +178,91 @@ function ConnectionProfiles({ profile, onApplied }: { profile: Profile; onApplie
   </div>;
 }
 
+/** SillyTavern's secret key manager (templates secretKeyManager / secretKeyManagerListItem). */
 async function manageKeys(profile: Profile, onChanged: () => void) {
   await persistSettings();
-  const expectedSource = sourceOf(profile).id;
-  const root = document.createElement('div'); root.className = 'secretKeyManager';
-  const heading = document.createElement('h3'); heading.textContent = t('Manage API keys'); root.append(heading);
-  const source = document.createElement('div'); source.textContent = sourceOf(profile).label; root.append(source);
-  const list = document.createElement('div'); list.className = 'secretKeyManagerList'; root.append(list);
+  const source = sourceOf(profile);
+  const el = (tag: string, className = '', text?: string) => {
+    const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node;
+  };
+  const iconButton = (icon: string, title: string, fn: () => void, disabled = false) => {
+    const b = el('button', `menu_button menu_button_icon${disabled ? ' disabled' : ''}`) as HTMLButtonElement;
+    b.type = 'button'; b.title = t(title); b.setAttribute('aria-label', t(title));
+    b.append(el('i', `fa-fw fa-solid ${icon}`)); b.addEventListener('click', fn); return b;
+  };
+  const root = el('div', 'secretKeyManager');
+  const subtitle = el('div', 'secretKeyManagerSubtitle');
+  const info = el('div', 'secretKeyManagerInfo');
+  const line = (label: string, value: HTMLElement) => { const row = el('div', 'flex-container'); row.append(el('div', '', t(label)), value); info.append(row); };
+  line('API:', el('span', '', source.label));
+  line('Key:', el('code', '', `api_key_${source.id}`));
+  const actions = el('div', 'secretKeyManagerActions');
+  const add = el('button', 'menu_button menu_button_icon') as HTMLButtonElement;
+  add.type = 'button'; add.append(el('i', 'fa-solid fa-plus'), el('span', '', t('Add Secret')));
+  actions.append(add); subtitle.append(info, actions);
+  const header = el('div', 'secretKeyManagerHeader'); header.append(subtitle);
+  const list = el('div', 'secretKeyManagerList');
+  const empty = el('div', 'secretKeyManagerListEmpty'); empty.append(el('span', '', t('No secrets saved.')));
+  root.append(header, el('hr'), list, empty);
+
   let busy = false;
   const action = async (fn: () => Promise<unknown>) => {
     if (busy) return;
     busy = true;
     try { await fn(); onChanged(); await render(); } catch (err) { report(err); } finally { busy = false; }
   };
-  const button = (parent: HTMLElement, text: string, fn: () => void) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'menu_button'; b.textContent = t(text); b.addEventListener('click', fn); parent.append(b);
-  };
   const render = async () => {
-    const keys = await api.keys(profile.id, expectedSource); list.replaceChildren();
-    if (!keys.length) { const empty = document.createElement('div'); empty.textContent = t('Missing key'); list.append(empty); }
-    for (const key of keys) {
-      const row = document.createElement('div'); row.className = `secretKeyManagerItem${key.active ? ' active' : ''}`;
-      const info = document.createElement('span'); info.className = 'secretKeyManagerItemInfo'; info.textContent = `${key.active ? '✔ ' : ''}${key.name}`; row.append(info);
-      button(row, 'Select', () => void action(async () => acceptKeys(await api.manageKey(profile.id, key.id, 'select', undefined, expectedSource))));
-      button(row, 'Rename', () => void action(async () => {
-        const name = await callGenericPopup(t('Enter a name:'), POPUP_TYPE.INPUT, key.name);
-        if (typeof name === 'string' && name.trim()) acceptKeys(await api.manageKey(profile.id, key.id, 'rename', name.trim(), expectedSource));
-      }));
-      button(row, 'Delete', () => void action(async () => {
-        if (await callGenericPopup(t('Delete API key?'), POPUP_TYPE.CONFIRM) === POPUP_RESULT.AFFIRMATIVE) acceptKeys(await api.manageKey(profile.id, key.id, 'delete', undefined, expectedSource));
-      }));
-      list.append(row);
-    }
+    const keys = await api.keys(profile.id, source.id);
+    const scroll = list.scrollTop;
+    empty.style.display = keys.length ? 'none' : '';
+    list.replaceChildren(...keys.map(key => {
+      const item = el('div', `secretKeyManagerItem${key.active ? ' active' : ''}`);
+      const itemInfo = el('div', 'secretKeyManagerItemInfo');
+      const head = el('div', 'secretKeyManagerItemHeader'); head.append(el('strong', '', key.name), ' ', el('small', '', key.value));
+      const sub = el('div', 'secretKeyManagerItemSubtitle');
+      const id = el('span', 'secretKeyManagerItemId', key.id); id.title = t('Copy ID');
+      id.addEventListener('click', () => void copyText(key.id).then(() => notify('info', t('Secret ID copied to clipboard.'))));
+      sub.append(el('strong', '', 'ID:'), ' ', id);
+      itemInfo.append(head, sub);
+      const buttons = el('div', 'secretKeyManagerItemActions');
+      const row1 = el('div', 'secretKeyManagerItemActionsRow'), row2 = el('div', 'secretKeyManagerItemActionsRow');
+      row1.append(
+        iconButton('fa-check', 'Select', () => void action(async () => acceptKeys(await api.manageKey(profile.id, key.id, 'select', undefined, source.id))), key.active),
+        iconButton('fa-copy', 'Copy', () => void api.keyValue(profile.id, key.id)
+          .then(r => copyText(r.value)).then(() => notify('info', t('Secret value copied to clipboard.')))
+          .catch(() => notify('error', t('The key exposure might be disabled by the server config.'), t('Failed to copy secret value')))),
+      );
+      row2.append(
+        iconButton('fa-pen-to-square', 'Rename', () => void action(async () => {
+          const name = await Popup.show.input(t('Rename Secret'), t('Enter new label for the secret:'), key.name);
+          if (name?.trim()) acceptKeys(await api.manageKey(profile.id, key.id, 'rename', name.trim(), source.id));
+        })),
+        iconButton('fa-trash', 'Delete', () => void action(async () => {
+          if (await Popup.show.confirm(t('Delete Secret: ${0}').replace('${0}', key.name), t('Are you sure you want to delete this secret? This action cannot be undone.')) === POPUP_RESULT.AFFIRMATIVE)
+            acceptKeys(await api.manageKey(profile.id, key.id, 'delete', undefined, source.id));
+        })),
+      );
+      buttons.append(row1, row2);
+      item.append(itemInfo, buttons);
+      return item;
+    }));
+    list.scrollTop = scroll;
   };
-  button(root, 'Add API key', () => void action(async () => {
-    const key = await callGenericPopup(t('API Key'), POPUP_TYPE.INPUT, '');
-    if (typeof key !== 'string' || !key.trim()) return;
-    const name = await callGenericPopup(t('Enter a name:'), POPUP_TYPE.INPUT, 'API Key');
-    if (typeof name !== 'string' || !name.trim()) return;
-    acceptKeys(await api.addKey(profile.id, key.trim(), name.trim(), expectedSource));
+  add.addEventListener('click', () => void action(async () => {
+    let label = '';
+    const value = await Popup.show.input(t('Add Secret'), t(source.keyLabel), '', {
+      customInputs: [{ id: 'newSecretLabel', type: 'text', label: t('Label (optional):') }],
+      onClose: popup => { if (popup.result) label = String(popup.inputResults?.get('newSecretLabel') ?? '').trim(); },
+    });
+    // an empty key would clear the connection's key here, so nothing is added
+    if (!value?.trim()) return;
+    acceptKeys(await api.addKey(profile.id, value.trim(), label || `API Key ${list.childElementCount + 1}`, source.id));
   }));
   await render();
-  await callGenericPopup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true });
+  await callGenericPopup(root, POPUP_TYPE.TEXT, '', { wide: true, large: true, onOpen: () => {
+    const active = list.querySelector<HTMLElement>('.active');
+    if (active) list.scrollTop = active.offsetTop - list.offsetTop - list.clientHeight / 2;
+  } });
 }
 
 function CompletionsNote() {
@@ -296,7 +340,8 @@ function EndpointForm({ profile, src, password, onPassword }: { profile: Profile
 
 function ModelPicker({ profile, models, catalog }: { profile: Profile; models: string[]; catalog: Array<{ id: string; name: string }> }) {
   const src = sourceOf(profile);
-  const list = src.id === 'custom' || profile.showExternalModels || !catalog.length ? models.map(id => ({ id, name: id })) : catalog;
+  // the models the connection reports; SillyTavern's built-in list lags behind (and a reverse proxy may offer others)
+  const list = models.map(id => ({ id, name: catalog.find(m => m.id === id)?.name ?? id }));
   const update = (model: string) => void updateProfile(profile.id, { model });
   const pickerId = `model_${src.id === 'makersuite' ? 'google' : src.id}_select`;
   const picker = <select id={pickerId} className="text_pole model_custom_select" aria-label={t(src.id === 'custom' ? 'Available Models' : src.modelLabel)} value={profile.model} onChange={e => e.target.value && update(e.target.value)}>
@@ -422,7 +467,7 @@ export function ApiPanel() {
       } else {
         if (!live.model.trim()) throw new Error(t('Enter a Model ID'));
         const model = live.model.trim(); let reply = ''; let done = false;
-        for await (const ev of api.stream(live.id, { model, messages: [{ role: 'user', content: 'Hi' }], max_tokens: 64 }, controller.signal)) {
+        for await (const ev of api.stream(live.id, { model, messages: [{ role: 'user', content: 'Hi' }], max_tokens: 64 }, controller.signal, false, { source: 'test' })) {
           if (!current() || activeProfile().model.trim() !== model) return;
           if (ev.type === 'error') throw new Error(ev.message);
           if (ev.type === 'text') reply += ev.delta;
@@ -473,9 +518,7 @@ export function ApiPanel() {
         {key ? <div data-for={`api_key_${src.id}`} className="neutral_warning">{t("For privacy reasons, your API key will be hidden after you click 'Connect'.")}</div> : null}
         <ModelPicker profile={p} models={models} catalog={catalog[src.id] ?? []} />
         {src.id === 'openai' ? <>
-          <label className="checkbox_label" htmlFor="openai_bypass_status_check"><input id="openai_bypass_status_check" type="checkbox" checked={!!p.bypassStatusCheck} onChange={e => void updateProfile(p.id, { bypassStatusCheck: e.target.checked })} /><span>{t('Bypass API status check')}</span></label>
-          <label className="checkbox_label" htmlFor="openai_show_external_models"><input id="openai_show_external_models" type="checkbox" checked={!!p.showExternalModels} onChange={e => void updateProfile(p.id, { showExternalModels: e.target.checked })} /><span>{t('Show "External" models (provided by API)')}</span></label>
-        </> : null}
+          <label className="checkbox_label" htmlFor="openai_bypass_status_check"><input id="openai_bypass_status_check" type="checkbox" checked={!!p.bypassStatusCheck} onChange={e => void updateProfile(p.id, { bypassStatusCheck: e.target.checked })} /><span>{t('Bypass API status check')}</span></label>        </> : null}
         <button type="submit" hidden aria-hidden="true" />
       </form> : null}
       {src.id === 'custom' ? <div id="prompt_post_processing_form">

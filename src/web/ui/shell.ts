@@ -8,7 +8,9 @@ import { eventSource, event_types } from '../st/bus';
 import { chatRenderer } from '../st/chat-dom';
 import { runtime } from '../st/th/scripts';
 import { escapeHtml } from '../st/util';
-import { useApp, generate, stopGeneration, newChat, closeChat, chatActions, openChat, notify } from '../store';
+import { executeSlashCommands } from '../st/slash';
+import { addPendingAttachments, onPendingAttachments, pendingAttachments, pickFiles, renderPendingAttachments, takePendingAttachments } from '../st/message-media';
+import { useApp, generate, stopGeneration, newChat, closeChat, chatActions, openChat, openTemporaryChat, notify } from '../store';
 
 const $id = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
 
@@ -124,17 +126,28 @@ function autoFit(): void {
 }
 
 async function sendFromInput(): Promise<void> {
-  const s = st.session;
-  if (!s) {
-    notify('warning', '请先选择一个角色开始聊天');
-    return;
-  }
-  if (s.generating) return;
+  if (!useApp.getState().ready || useApp.getState().opening || st.session?.generating || st.session?.groupBusy) return;
   const ta = textarea();
   const text = ta.value;
+  const attaching = pendingAttachments().length > 0;
+  if (!st.session && !text.trim() && !attaching) return;
   ta.value = '';
   autoFit();
-  await generate('normal', text);
+  try {
+    if (!st.session && text.trimStart().startsWith('/') && !attaching) {
+      const result = await executeSlashCommands(text);
+      if (result.isError) notify('error', result.errorMessage, '斜杠命令出错');
+      return;
+    }
+    if (!st.session) await openTemporaryChat();
+    // files waiting above the input go with this message (uploaded first, so the prompt has them)
+    const extra = await takePendingAttachments();
+    await generate('normal', text, extra);
+  } catch (err) {
+    ta.value = text;
+    autoFit();
+    notify('error', (err as Error).message);
+  }
 }
 
 function sendOnEnter(): boolean {
@@ -154,6 +167,42 @@ function syncSendButtons(): void {
   if (stop) stop.style.display = generating ? 'flex' : 'none';
   $id('send_form')?.classList.toggle('no-connection', !st.settings?.profiles.length);
   document.body.classList.toggle('mt-no-chat', !has);
+}
+
+/** ST's attachment bar (#file_form) above the input: files picked with the wand menu or pasted. */
+function initAttachments(): void {
+  const sendForm = $id('send_form');
+  if (!sendForm || $id('file_form')) return;
+  const form = document.createElement('form');
+  form.id = 'file_form';
+  form.className = 'wide100p displayNone';
+  form.addEventListener('submit', e => e.preventDefault());
+  sendForm.prepend(form);
+  onPendingAttachments(() => renderPendingAttachments(form));
+  const add = (files: File[]) => {
+    const rejected = addPendingAttachments(files);
+    if (rejected.length) notify('warning', `暂不支持：${rejected.join('、')}`, '附加文件');
+  };
+  // a picture pasted into the input box is attached
+  textarea().addEventListener('paste', e => {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (!files.length) return;
+    e.preventDefault();
+    add(files);
+  });
+  const wand = $id('extensionsMenu');
+  if (wand && !$id('attachFile')) {
+    const item = document.createElement('div');
+    item.id = 'attachFile';
+    item.className = 'list-group-item flex-container flexGap5';
+    item.title = '把图片或文本文件附加到要发送的消息';
+    item.innerHTML = '<div class="fa-fw fa-solid fa-paperclip extensionsMenuExtensionButton"></div><span>附加图片或文件</span>';
+    item.addEventListener('click', async () => {
+      hideMenus();
+      add(await pickFiles());
+    });
+    wand.prepend(item);
+  }
 }
 
 function initSendForm(): void {
@@ -179,9 +228,14 @@ function initSendForm(): void {
 function placeMenu(menu: HTMLElement, anchor: HTMLElement): void {
   const r = anchor.getBoundingClientRect();
   menu.style.position = 'fixed';
-  menu.style.left = `${Math.max(4, r.left)}px`;
-  menu.style.bottom = `${window.innerHeight - r.top + 6}px`;
-  menu.style.top = 'auto';
+  menu.style.bottom = 'auto';
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  // ST's `html { transform }` makes <html> the containing block, and on mobile (body fixed) it is 0px tall,
+  // so `bottom` lands off screen: place by `top`/`left`, offset by where (0, 0) actually renders
+  const origin = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, r.left) - origin.left}px`;
+  menu.style.top = `${Math.max(4, r.top - origin.height - 6) - origin.top}px`;
 }
 
 function hideMenus(): void {
@@ -236,6 +290,9 @@ function initOptions(): void {
         break;
       case 'option_start_new_chat':
         void newChat();
+        break;
+      case 'option_temp_chat':
+        void openTemporaryChat().catch(err => notify('error', err.message));
         break;
       case 'option_close_chat':
         void closeChat();
@@ -304,6 +361,7 @@ export function initShell(): void {
   installed = true;
   initDrawers();
   initSendForm();
+  initAttachments();
   initOptions();
   initScriptButtons();
   initChat();

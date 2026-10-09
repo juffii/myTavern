@@ -3,19 +3,20 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
-import { STData } from '../../src/server/stdata.ts';
+import { Library } from '../../src/server/library.ts';
 import { normalizeCard } from '../../src/core/st/card.ts';
 import { normalizeRegexScript } from '../../src/core/regex.ts';
 
 const fixture = path.resolve('data/browser-regex');
 const stDir = path.join(fixture, 'st');
 fs.mkdirSync(stDir, { recursive: true });
-const data = new STData(stDir);
+// the server's view: myTavern's own data over SillyTavern's directory
+const data = new Library(path.join(fixture, 'app', 'library'), undefined, stDir);
 if (!(await data.listCharacters()).length) await data.createCharacter(normalizeCard({ name: 'RegexTest', first_mes: 'Hello.' }, 'RegexTest.png'));
 await data.savePreset('Default', { prompts: [], prompt_order: [], openai_max_context: 16000, openai_max_tokens: 1000 });
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0' },
+  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' },
 });
 let browser, page;
 try {
@@ -135,8 +136,8 @@ try {
   await page.locator('#import_regex').click();
   const cancelledChooser = page.waitForEvent('filechooser');
   await modal.getByRole('button', { name: '选择 JSON 文件' }).click(); await cancelledChooser;
-  await page.evaluate(() => document.querySelector('input[type="file"]').dispatchEvent(new Event('cancel'))); await idle();
-  assert.equal(await page.locator('input[type="file"]').count(), 0);
+  await page.evaluate(() => document.querySelector('body > input[type="file"]').dispatchEvent(new Event('cancel'))); await idle();
+  assert.equal(await page.locator('body > input[type="file"]').count(), 0);
   // Move a script to the card and confirm scope permissions remain independent.
   await row(imported.id).getByRole('button', { name: '更多操作 captures', exact: true }).click();
   await row(imported.id).getByRole('button', { name: '移至局部正则', exact: true }).click(); await idle();

@@ -14,6 +14,10 @@ import { addCopyToCodeBlocks, getMessageTextHTML, messageFormatting } from './fo
 import { copyText, escapeHtml, formatTimestamp } from './util';
 import { POPUP_RESULT, POPUP_TYPE, callGenericPopup } from './popup';
 import { disposeMessageFrames } from './th/iframe-lifecycle';
+import { eventSource, event_types } from './bus';
+import {
+  MEDIA_DISPLAY, attachFiles, deleteMessageFile, deleteMessageMedia, expandMessageMedia, migrateMessageMedia, pickFiles, renderMessageMedia, swipeMessageMedia, switchMediaDisplay, viewMessageFile,
+} from './message-media';
 
 const MESSAGE_TEMPLATE = `
 <div class="mes" mesid="" ch_name="" is_user="" is_system="" bookmark_link="">
@@ -40,6 +44,9 @@ const MESSAGE_TEMPLATE = `
           <div title="查看提示词" class="mes_button mes_prompt fa-solid fa-square-poll-horizontal" style="display: none;"></div>
           <div title="不发送给 AI" class="mes_button mes_hide fa-solid fa-eye"></div>
           <div title="重新发送给 AI" class="mes_button mes_unhide fa-solid fa-eye-slash"></div>
+          <div title="切换为列表显示" class="mes_button mes_media_gallery fa-solid fa-photo-film"></div>
+          <div title="切换为画廊显示" class="mes_button mes_media_list fa-solid fa-table-cells-large"></div>
+          <div title="附加图片或文件" class="mes_button mes_embed fa-solid fa-paperclip"></div>
           <div title="创建检查点" class="mes_button mes_create_bookmark fa-regular fa-solid fa-flag-checkered"></div>
           <div title="创建分支" class="mes_button mes_create_branch fa-regular fa-code-branch"></div>
           <div title="复制" class="mes_button mes_copy fa-solid fa-copy"></div>
@@ -111,6 +118,8 @@ export class ChatRenderer implements SessionUI {
   el: HTMLElement | null = null;
   private session: ChatSession | null = null;
   private editing: number | null = null;
+  /** ST hideSwipeButtons()/showSwipeButtons(): extensions can hide the swipe chevrons */
+  swipesHidden = false;
   private editingReasoning: number | null = null;
   deleteMode = false;
   private stickToBottom = true;
@@ -133,6 +142,8 @@ export class ChatRenderer implements SessionUI {
 
   attach(session: ChatSession | null): void {
     this.session = session;
+    // chats saved before ST 1.19 (or by older myTavern) keep pictures in extra.image: move them to extra.media
+    for (const m of session?.messages ?? []) migrateMessageMedia(m);
     this.editing = null;
     this.editingReasoning = null;
     this.deleteMode = false;
@@ -266,6 +277,7 @@ export class ChatRenderer implements SessionUI {
     const text = el.querySelector<HTMLElement>('.mes_text')!;
     text.innerHTML = getMessageTextHTML(mes, index);
     addCopyToCodeBlocks(el);
+    renderMessageMedia(el, mes);
     if (!mes.is_user) this.updateSwipeCounter(el, mes);
     return el;
   }
@@ -321,7 +333,7 @@ export class ChatRenderer implements SessionUI {
     if (!el) return;
     const chat = this.chat;
     const generating = !!this.session?.generating;
-    document.body.classList.toggle('hideAllSwipeButtons', generating);
+    document.body.classList.toggle('hideAllSwipeButtons', generating || this.swipesHidden);
     for (const div of el.querySelectorAll<HTMLElement>(':scope > .mes[mesid]')) {
       const id = Number(div.getAttribute('mesid'));
       const m = chat[id];
@@ -613,6 +625,29 @@ export class ChatRenderer implements SessionUI {
       return;
     }
     const cls = t.classList;
+    const mediaIndex = Number(t.closest<HTMLElement>('.mes_media_container')?.dataset.index);
+    const mediaChanged = () => {
+      s.touch();
+      renderMessageMedia(mesEl, mes);
+    };
+    if (cls.contains('mes_img') || cls.contains('mes_media_enlarge')) return expandMessageMedia(mes, mediaIndex);
+    if (cls.contains('mes_media_delete')) return run(deleteMessageMedia(mes, mediaIndex).then(done => done && mediaChanged()));
+    if (cls.contains('mes_img_swipe_left') || cls.contains('mes_img_swipe_right')) return run(swipeMessageMedia(mes, mesEl, cls.contains('mes_img_swipe_left') ? 'left' : 'right').then(done => done && mediaChanged()));
+    if (cls.contains('mes_media_list') || cls.contains('mes_media_gallery')) {
+      switchMediaDisplay(mes, cls.contains('mes_media_list') ? MEDIA_DISPLAY.GALLERY : MEDIA_DISPLAY.LIST);
+      return mediaChanged();
+    }
+    if (cls.contains('mes_embed')) {
+      return run((async () => {
+        const files = await pickFiles();
+        if (!files.length) return;
+        await attachFiles(mes, files);
+        await eventSource.emit(event_types.MESSAGE_FILE_EMBEDDED, index);
+        mediaChanged();
+      })());
+    }
+    if (cls.contains('mes_file_open')) return run(viewMessageFile(mes, mediaIndex));
+    if (cls.contains('mes_file_delete')) return run(deleteMessageFile(mes, mediaIndex).then(done => done && mediaChanged()));
     if (cls.contains('swipe_left')) return run(s.swipe(index, 'left'));
     if (cls.contains('swipe_right')) return run(s.swipe(index, 'right'));
     if (cls.contains('mes_edit')) return this.startEdit(index);
