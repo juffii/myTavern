@@ -34,13 +34,13 @@ try {
   });
   const bootstrap = await fetch(`${url}/api/bootstrap`).then(r => r.json());
   assert.equal(path.resolve(bootstrap.st.dir), stDir);
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', presetName: 'Default' }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default' }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || [
     'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium', '/usr/bin/google-chrome',
   ].find(p => fs.existsSync(p));
   if (!executablePath) throw new Error('Set BROWSER_EXECUTABLE to an installed Chromium browser');
   browser = await chromium.launch({ executablePath, headless: true });
-  const page = await browser.newPage({ viewport: { width: 1200, height: 850 } });
+  const page = await browser.newPage({ viewport: { width: 1200, height: 850 }, locale: 'en-US' });
   const errors = [], chatWrites = [];
   page.on('pageerror', error => { errors.push(String(error)); console.log('Page error:', String(error)); });
   page.on('console', message => { if (message.type() === 'error') console.log('Browser console:', message.text()); });
@@ -82,7 +82,7 @@ try {
   await page.screenshot({ path: 'data/temp-chat-preview.png' });
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.locator('.mt-modal button').filter({ hasText: '导出 JSONL' }).click(),
+    page.locator('.mt-modal button').filter({ hasText: 'Export JSONL' }).click(),
   ]);
   const exported = fs.readFileSync(await download.path(), 'utf8');
   assert(exported.includes('EDITED_TEMP')); assert(exported.includes('"chat_metadata"'));

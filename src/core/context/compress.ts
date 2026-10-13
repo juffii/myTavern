@@ -10,7 +10,7 @@
  * swiped or deleted since is outdated and never applied.
  */
 import type { ChatMessage } from '../st/types';
-import { depthUnits, isDepthMessage, isPendingUnit } from '../st/history';
+import { depthUnits, isActiveMessage, isDepthMessage, isPendingUnit } from '../st/history';
 import type { LLMMessage } from '../llm/types';
 import { hashString } from './cache';
 import type { PromptEntry, Threshold, ThresholdUnit } from './settings';
@@ -18,8 +18,6 @@ import type { PromptEntry, Threshold, ThresholdUnit } from './settings';
 export const STATE_KEY = 'mytavern_context';
 /** id of the synthetic message that carries the summary in the prompt */
 export const SUMMARY_MESSAGE_ID = 'mytavern-context-summary';
-/** applied summaries kept for undo */
-const KEEP_APPLIED = 8;
 
 /** What the provider reported for the summarizing request. */
 export interface CompactionUsage {
@@ -60,7 +58,7 @@ export interface Summary {
 
 export interface ChatContextState {
   version: 2;
-  /** applied summaries, oldest first: the newest one whose last message is in the chat is in effect */
+  /** every applied summary, oldest first: the newest one whose last message is in the chat is in effect, the others are fallbacks and undo steps */
   summaries: Summary[];
   /** made, not applied yet */
   pending?: Summary;
@@ -133,17 +131,25 @@ export interface Coverage {
 
 export function coverage(chat: ChatMessage[], state: ChatContextState): Coverage {
   const index = new Map<string, number>();
-  chat.forEach((m, i) => { const id = idOf(m); if (id) index.set(id, i); });
+  const shown = new Set<string>();
+  chat.forEach((m, i) => {
+    const id = idOf(m);
+    if (!id) return;
+    index.set(id, i);
+    if (isActiveMessage(m, chat)) shown.add(id);
+  });
+  // a summary ends at a message of the history shown: one ending in the steps of a reply's other swipe is not in effect
+  const lastOf = (id: string) => (shown.has(id) ? index.get(id) : undefined);
   let summary: Summary | null = null;
   let boundary = -1;
   for (let k = state.summaries.length - 1; k >= 0; k--) {
-    const at = index.get(state.summaries[k].toId);
+    const at = lastOf(state.summaries[k].toId);
     if (at !== undefined) { summary = state.summaries[k]; boundary = at; break; }
   }
   let pending: PendingCoverage | null = null;
   if (state.pending) {
     const p = state.pending;
-    const to = index.get(p.toId) ?? -1;
+    const to = lastOf(p.toId) ?? -1;
     const from = p.fromId ? index.get(p.fromId) : 0;
     const outdated: Outdated | undefined = to < 0 || from === undefined || from > to ? 'gone'
       : to <= boundary ? 'covered'
@@ -207,16 +213,33 @@ export interface ToolClearingOptions {
   batch: number;
   minChars: number;
   placeholder: string;
+  /** also string arguments of at least `minChars` (a file written in full) */
+  params?: boolean;
+}
+
+/** A call's arguments with long string values replaced; null when nothing is long (or they are not a JSON object). */
+function clearParams(parameters: string, minChars: number): string | null {
+  let args: unknown;
+  try { args = JSON.parse(parameters); } catch { return null; }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+  let changed = false;
+  const out = Object.fromEntries(Object.entries(args).map(([k, v]) => {
+    if (typeof v !== 'string' || v.length < minChars) return [k, v];
+    changed = true;
+    return [k, `[较早的调用参数已清理，原有 ${v.length} 字]`];
+  }));
+  return changed ? JSON.stringify(out) : null;
 }
 
 /**
  * Anthropic-style tool result clearing: the results of all but the newest `keep` tool records are
- * replaced with a placeholder (only results of at least `minChars`). The cleared part grows `batch`
- * records at a time, so the prompt (and its cache) changes once per batch rather than with every
- * tool call. Changed messages are copies.
+ * replaced with a placeholder (only results of at least `minChars`; with `params`, long arguments
+ * too). The cleared part grows `batch` records at a time, so the prompt (and its cache) changes once
+ * per batch rather than with every tool call. Changed messages are copies.
  */
 export function clearToolResults(chat: ChatMessage[], opts: ToolClearingOptions): { chat: ChatMessage[]; cleared: number } {
-  const records = chat.flatMap((m, i) => (m.extra?.tool_invocations?.length ? [i] : []));
+  // the records sent: a reply's other swipes do not count toward the newest ones
+  const records = chat.flatMap((m, i) => (m.extra?.tool_invocations?.length && isDepthMessage(m, chat) ? [i] : []));
   const batch = Math.max(1, opts.batch);
   const old = new Set(records.slice(0, Math.floor(Math.max(0, records.length - opts.keep) / batch) * batch));
   if (!old.size) return { chat, cleared: 0 };
@@ -225,10 +248,16 @@ export function clearToolResults(chat: ChatMessage[], opts: ToolClearingOptions)
     if (!old.has(i)) return m;
     let changed = false;
     const invocations = m.extra!.tool_invocations!.map(inv => {
-      if ((inv.result ?? '').length < opts.minChars) return inv;
+      // a picture weighs more than its short text: a result with pictures is cleared whatever its length
+      const result = (inv.result ?? '').length >= opts.minChars || inv.images?.length ? fillTemplate(opts.placeholder, { name: inv.name }) : null;
+      const parameters = opts.params && typeof inv.parameters === 'string' ? clearParams(inv.parameters, opts.minChars) : null;
+      if (result === null && parameters === null) return inv;
       changed = true;
       cleared++;
-      return { ...inv, result: fillTemplate(opts.placeholder, { name: inv.name }) };
+      // a cleared result takes its pictures along
+      const next = { ...inv, ...(result !== null ? { result } : {}), ...(parameters !== null ? { parameters } : {}) };
+      if (result !== null) delete next.images;
+      return next;
     });
     return changed ? { ...m, extra: { ...m.extra, tool_invocations: invocations } } : m;
   });
@@ -244,6 +273,15 @@ export function lastSettled(chat: ChatMessage[]): number {
   const last = units.at(-1);
   const settled = last && isPendingUnit(last.map(i => chat[i])) ? units.at(-2) : last;
   return settled?.at(-1) ?? -1;
+}
+
+/**
+ * The last message a summary made between two tool steps covers: the last one before the step's
+ * latest tool record (`recordId`) that reaches prompts; an earlier swipe's records may sit in between.
+ */
+export function settledBefore(chat: ChatMessage[], recordId: string | undefined): number {
+  const at = recordId ? chat.findIndex(m => idOf(m) === recordId) : -1;
+  return chat.findLastIndex((m, i) => i < at && isDepthMessage(m, chat));
 }
 
 /** Model replies after chat index `after` (a response with tool steps counts once). */
@@ -342,7 +380,7 @@ export function applyPending(state: ChatContextState, now = Date.now()): Summary
   if (!p) return null;
   delete state.pending;
   p.appliedAt = now;
-  state.summaries = [...state.summaries, p].slice(-KEEP_APPLIED);
+  state.summaries = [...state.summaries, p];
   return p;
 }
 

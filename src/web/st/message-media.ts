@@ -9,6 +9,7 @@ import { st, powerUser } from './state';
 import { eventSource, event_types } from './bus';
 import { Popup, POPUP_RESULT, POPUP_TYPE, callGenericPopup } from './popup';
 import { escapeHtml } from './util';
+import { t } from '../i18n';
 
 export const MEDIA_TYPE = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
 export const MEDIA_DISPLAY = { LIST: 'list', GALLERY: 'gallery' } as const;
@@ -103,12 +104,12 @@ export function getMediaIndex(mes: any): number {
 
 // ---- rendering ------------------------------------------------------------------------------------
 
-const CONTROLS = `<div title="放大查看" class="right_menu_button fa-lg fa-solid fa-magnifying-glass mes_media_enlarge"></div>
-  <div title="删除" class="right_menu_button fa-lg fa-solid fa-trash-can mes_media_delete"></div>`;
-const GALLERY = `<div class="mes_img_swipes">
-  <div title="上一张" class="right_menu_button fa-lg fa-solid fa-chevron-left mes_img_swipe_left"></div>
+const CONTROLS = () => `<div title="${t('Enlarge')}" class="right_menu_button fa-lg fa-solid fa-magnifying-glass mes_media_enlarge"></div>
+  <div title="${t('Delete')}" class="right_menu_button fa-lg fa-solid fa-trash-can mes_media_delete"></div>`;
+const GALLERY = () => `<div class="mes_img_swipes">
+  <div title="${t('Previous')}" class="right_menu_button fa-lg fa-solid fa-chevron-left mes_img_swipe_left"></div>
   <div class="mes_img_swipe_counter"></div>
-  <div title="下一张" class="right_menu_button fa-lg fa-solid fa-chevron-right mes_img_swipe_right"></div>
+  <div title="${t('Next')}" class="right_menu_button fa-lg fa-solid fa-chevron-right mes_img_swipe_right"></div>
 </div>`;
 
 function mediaBlock(item: MediaAttachment, index: number, mes: any): HTMLElement {
@@ -118,20 +119,20 @@ function mediaBlock(item: MediaAttachment, index: number, mes: any): HTMLElement
   const type = item.type || MEDIA_TYPE.IMAGE;
   if (type === MEDIA_TYPE.VIDEO) {
     box.className = 'mes_media_container mes_video_container';
-    box.innerHTML = `<div class="mes_video_controls">${CONTROLS}</div><video class="mes_video" controls preload="metadata"></video>`;
+    box.innerHTML = `<div class="mes_video_controls">${CONTROLS()}</div><video class="mes_video" controls preload="metadata"></video>`;
     const video = box.querySelector('video')!;
     video.src = item.url;
     video.title = title;
     video.onerror = () => video.classList.add('error');
   } else if (type === MEDIA_TYPE.AUDIO) {
     box.className = 'mes_media_container mes_audio_container';
-    box.innerHTML = `<div class="mes_img_controls"><div title="删除" class="right_menu_button fa-lg fa-solid fa-trash-can mes_media_delete"></div></div><audio class="mes_audio" controls preload="metadata"></audio>`;
+    box.innerHTML = `<div class="mes_img_controls"><div title="${t('Delete')}" class="right_menu_button fa-lg fa-solid fa-trash-can mes_media_delete"></div></div><audio class="mes_audio" controls preload="metadata"></audio>`;
     const audio = box.querySelector('audio')!;
     audio.src = item.url;
     audio.title = title;
   } else {
     box.className = 'mes_media_container mes_img_container';
-    box.innerHTML = `<div class="mes_img_controls">${CONTROLS}</div><img class="mes_img" alt="">`;
+    box.innerHTML = `<div class="mes_img_controls">${CONTROLS()}</div><img class="mes_img" alt="">`;
     const img = box.querySelector('img')!;
     img.onload = () => img.classList.remove('error');
     img.onerror = () => img.classList.add('error');
@@ -162,7 +163,7 @@ export function renderMessageMedia(el: HTMLElement, mes: any): void {
     const index = getMediaIndex(mes);
     const block = mediaBlock(media[index], index, mes);
     block.classList.add('img_swipes');
-    block.insertAdjacentHTML('beforeend', GALLERY);
+    block.insertAdjacentHTML('beforeend', GALLERY());
     block.querySelector('.mes_img_swipe_counter')!.textContent = `${index + 1}/${media.length}`;
     blocks.push(block);
   } else media.forEach((item, i) => blocks.push(mediaBlock(item, i, mes)));
@@ -173,8 +174,8 @@ export function renderMessageMedia(el: HTMLElement, mes: any): void {
     box.className = 'mes_media_container mes_file_container';
     box.dataset.index = String(i);
     box.innerHTML = `<div class="fa-lg fa-solid fa-file-alt mes_file_icon"></div><div class="mes_file_name"></div><div class="mes_file_size"></div>
-      <div class="right_menu_button mes_file_open fa-solid fa-magnifying-glass" title="查看内容"></div>
-      <div class="right_menu_button mes_file_delete fa-solid fa-trash-can" title="移除文件"></div>`;
+      <div class="right_menu_button mes_file_open fa-solid fa-magnifying-glass" title="${t('View contents')}"></div>
+      <div class="right_menu_button mes_file_delete fa-solid fa-trash-can" title="${t('Remove the file')}"></div>`;
     const name = box.querySelector<HTMLElement>('.mes_file_name')!;
     name.textContent = name.title = file.name ?? file.url;
     box.querySelector<HTMLElement>('.mes_file_size')!.textContent = typeof file.size === 'number' ? humanSize(file.size) : '';
@@ -228,14 +229,14 @@ export async function deleteMessageMedia(mes: any, mediaIndex: number): Promise<
   const media: MediaAttachment[] | undefined = mes?.extra?.media;
   if (!Array.isArray(media) || mediaIndex < 0 || mediaIndex >= media.length) return false;
   let fromServer = true;
-  const result = await Popup.show.confirm('删除消息中的媒体？', '此操作无法撤销。', {
-    okButton: '删除这一项',
+  const result = await Popup.show.confirm(t('Delete the media in the message?'), t("This action can't be undone."), {
+    okButton: t('Delete this one'),
     cancelButton: false,
     customButtons: [
-      { text: '全部删除', appendAtEnd: true, result: POPUP_RESULT.CUSTOM1 },
-      { text: '取消', appendAtEnd: true, result: POPUP_RESULT.CANCELLED },
+      { text: t('Delete all'), appendAtEnd: true, result: POPUP_RESULT.CUSTOM1 },
+      { text: t('Cancel'), appendAtEnd: true, result: POPUP_RESULT.CANCELLED },
     ],
-    customInputs: [{ type: 'checkbox', label: '同时删除服务器上的文件', id: 'mt_delete_media_files', defaultState: true }],
+    customInputs: [{ type: 'checkbox', label: t('Also delete files from server'), id: 'mt_delete_media_files', defaultState: true }],
     onClose: popup => { fromServer = Boolean(popup.inputResults?.get('mt_delete_media_files') ?? false); },
   });
   if (!result || result === POPUP_RESULT.CANCELLED) return false;
@@ -276,7 +277,7 @@ export async function viewMessageFile(mes: any, fileIndex: number): Promise<void
   let text = file.text;
   if (text === undefined) {
     const res = await fetch(file.url);
-    text = res.ok ? await res.text() : `无法读取文件（HTTP ${res.status}）`;
+    text = res.ok ? await res.text() : t`Could not read the file (HTTP ${res.status})`;
   }
   await callGenericPopup(`<h3>${escapeHtml(file.name ?? '')}</h3><pre class="mt-file-view" style="white-space: pre-wrap; text-align: left;">${escapeHtml(text)}</pre>`, POPUP_TYPE.TEXT, '', { wide: true, large: true, allowVerticalScrolling: true });
 }
@@ -285,7 +286,7 @@ export async function viewMessageFile(mes: any, fileIndex: number): Promise<void
 export async function deleteMessageFile(mes: any, fileIndex: number): Promise<boolean> {
   const files: FileAttachment[] | undefined = mes?.extra?.files;
   if (!Array.isArray(files) || fileIndex < 0 || fileIndex >= files.length) return false;
-  if ((await callGenericPopup('确定删除这个文件？', POPUP_TYPE.CONFIRM)) !== POPUP_RESULT.AFFIRMATIVE) return false;
+  if ((await callGenericPopup(t('Delete this file?'), POPUP_TYPE.CONFIRM)) !== POPUP_RESULT.AFFIRMATIVE) return false;
   const [removed] = files.splice(fileIndex, 1);
   await deleteFromServer('/api/files/delete', removed?.url);
   return true;
@@ -334,7 +335,7 @@ export async function attachFiles(mes: any, files: File[], folder = st.character
       const { path } = await postJson('/api/files/upload', { name: `${prefix}.txt`, data: await base64Of(file) });
       if (!Array.isArray(mes.extra.files)) mes.extra.files = [];
       mes.extra.files.push({ url: path, size: file.size, name: file.name, created: Date.now() });
-    } else throw new Error(`暂不支持这种文件：${file.name}`);
+    } else throw new Error(t`This kind of file isn't supported yet: ${file.name}`);
   }
 }
 
@@ -389,7 +390,7 @@ export function renderPendingAttachments(form: HTMLElement): void {
     const row = document.createElement('div');
     row.className = 'file_attached';
     const icon = mediaTypeOf(file.type) === MEDIA_TYPE.IMAGE ? 'fa-image' : mediaTypeOf(file.type) ? 'fa-photo-film' : 'fa-file-alt';
-    row.innerHTML = `<i class="fa-solid ${icon}"></i><span class="file_name"></span><span class="file_size"></span><button type="button" class="menu_button mt-file-remove" title="移除"><i class="fa fa-times"></i></button>`;
+    row.innerHTML = `<i class="fa-solid ${icon}"></i><span class="file_name"></span><span class="file_size"></span><button type="button" class="menu_button mt-file-remove" title="${t('Remove')}"><i class="fa fa-times"></i></button>`;
     row.querySelector('.file_name')!.textContent = file.name;
     row.querySelector('.file_size')!.textContent = humanSize(file.size);
     row.querySelector('button')!.addEventListener('click', () => removePendingAttachment(i));

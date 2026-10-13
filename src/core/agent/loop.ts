@@ -7,7 +7,7 @@
  */
 import type { LLMMessage, LLMRequest, LLMStreamEvent, LLMToolCall } from '../llm/types';
 import type { AgentStep, AgentToolCall } from '../st/types';
-import { toolGuide, toLLMTools, type AgentTool, type ToolHost } from './tools';
+import { toolGuide, toLLMTools, toolResultBlocks, toolResultOf, type AgentTool, type ToolHost } from './tools';
 import { countMessagesTokens, countTokens } from '../tokens';
 
 /** `meta.source` tags the request in the usage ledger (chat, quiet, impersonate, script …). */
@@ -17,6 +17,8 @@ export type AgentEvent =
   | { type: 'text'; delta: string }
   | { type: 'reasoning'; delta: string }
   | { type: 'step'; index: number }
+  /** a tool call still being generated: its name and the arguments so far (parsed leniently), sent as they stream */
+  | { type: 'tool_delta'; index: number; id?: string; name: string; args: unknown }
   | { type: 'tool_start'; call: AgentToolCall }
   | { type: 'tool_end'; call: AgentToolCall }
   | { type: 'usage'; input?: number; output?: number; cached?: number; cacheWrite?: number };
@@ -31,6 +33,7 @@ export interface AgentRunOptions {
   host: ToolHost;
   stream: StreamFn;
   request: Omit<LLMRequest, 'messages' | 'tools'>;
+  /** model requests per run, the final answer included; 0 = no limit */
   maxSteps?: number;
   contextLimit?: number;
   signal?: AbortSignal;
@@ -56,6 +59,7 @@ export class LLMError extends Error {
   }
 }
 
+const MAX_EMPTY_RETRIES = 2;
 const TOOL_CALL_RE = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
 
 function parseTextToolCalls(text: string): { calls: LLMToolCall[]; clean: string } {
@@ -108,6 +112,10 @@ class TextGate {
     if (!this.hidden && this.buffer) this.emit(this.buffer);
     this.buffer = '';
   }
+  /** the `<tool_call>` block held back so far, without its tag */
+  get heldCall(): string | undefined {
+    return this.hidden ? this.buffer.slice('<tool_call>'.length).split('</tool_call>')[0].replace(/^\s*```(?:json)?|```\s*$/g, '') : undefined;
+  }
   get sawToolCall() {
     return this.hidden;
   }
@@ -129,16 +137,78 @@ function safeParseArgs(raw: string): unknown {
   }
 }
 
+/**
+ * JSON cut off mid-stream, read as far as it goes: an open string is closed where it stops, open
+ * objects and arrays are closed, and a dangling key or literal is dropped back to the last comma.
+ */
+export function parsePartialJSON(raw: string): unknown {
+  const s = raw.trim();
+  if (!s) return undefined;
+  try {
+    return JSON.parse(s);
+  } catch { /* complete it below */ }
+  // places a prefix may be cut: before a comma, or just after an opening bracket
+  const cuts: number[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === ',') cuts.push(i);
+    else if (ch === '{' || ch === '[') cuts.push(i + 1);
+  }
+  const close = (prefix: string): unknown => {
+    const stack: string[] = [];
+    let str = false;
+    let esc = false;
+    for (const ch of prefix) {
+      if (str) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') str = false;
+      } else if (ch === '"') str = true;
+      else if (ch === '{') stack.push('}');
+      else if (ch === '[') stack.push(']');
+      else if (ch === '}' || ch === ']') stack.pop();
+    }
+    let p = prefix;
+    // a string cut inside an escape: drop the unfinished escape
+    if (str) p = p.replace(/\\(?:u[0-9a-fA-F]{0,3})?$/, '') + '"';
+    p = p.replace(/[\s,]+$/, '');
+    try {
+      return JSON.parse(p + stack.reverse().join(''));
+    } catch {
+      return undefined;
+    }
+  };
+  for (const prefix of [s, ...cuts.reverse().slice(0, 8).map(i => s.slice(0, i))]) {
+    const v = close(prefix);
+    if (v !== undefined) return v;
+  }
+  return undefined;
+}
+
+/** `sourceId` of the text protocol's instructions, the first message of a text-mode request. */
+export const TOOL_GUIDE_ID = 'tool-guide';
+
 /** One step's request: the text protocol writes tool traffic into the messages, native tools ride along. */
 export function stepRequest(base: Omit<LLMRequest, 'messages' | 'tools'>, messages: LLMMessage[], available: AgentTool[], toolMode: AgentRunOptions['toolMode'], isLast = false): LLMRequest {
   const req: LLMRequest = { ...base, messages };
   if (toolMode === 'text') {
     req.messages = messages.map(m => {
-      if (m.role === 'tool') return { role: 'user' as const, content: `<tool_result id=${JSON.stringify(m.tool_call_id)}>\n${m.content}\n</tool_result>`, cache: m.cache };
+      if (m.role === 'tool') {
+        const content = `<tool_result id=${JSON.stringify(m.tool_call_id)}>\n${m.content}\n</tool_result>`;
+        const images = m.blocks?.filter(b => b.type === 'image_url');
+        return { role: 'user' as const, content, cache: m.cache, ...(images?.length ? { blocks: [{ type: 'text', text: content }, ...images] } : {}) };
+      }
       if (m.tool_calls?.length) return { role: 'assistant' as const, content: [m.content, ...m.tool_calls.map(c => `<tool_call>{"name":${JSON.stringify(c.name)},"arguments":${c.arguments}}</tool_call>`)].filter(Boolean).join('\n'), cache: m.cache };
       return m;
     });
-    if (available.length) req.messages = [{ role: 'system', content: toolGuide(available) }, ...req.messages];
+    if (available.length) req.messages = [{ role: 'system', content: toolGuide(available), sourceId: TOOL_GUIDE_ID }, ...req.messages];
   }
   if (toolMode === 'native' && available.length) {
     req.tools = toLLMTools(available);
@@ -148,7 +218,8 @@ export function stepRequest(base: Omit<LLMRequest, 'messages' | 'tools'>, messag
 }
 
 export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
-  const maxSteps = opts.maxSteps ?? 6;
+  // 0 (or less): no limit, the run ends when the model stops calling tools or is stopped
+  const maxSteps = (opts.maxSteps ?? 6) > 0 ? opts.maxSteps ?? 6 : Infinity;
   let toolMode = opts.toolMode;
   let messages = [...opts.messages];
   const steps: AgentStep[] = [];
@@ -157,6 +228,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
   const emit = opts.onEvent ?? (() => {});
   let available = opts.tools;
   let retryPrepared: Awaited<ReturnType<NonNullable<AgentRunOptions['prepareStep']>>> | undefined;
+  let emptyRetries = 0;
 
   for (let stepIndex = 0; stepIndex < maxSteps; stepIndex++) {
     if (opts.signal?.aborted) break;
@@ -176,6 +248,8 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
     let text = '';
     let reasoning = '';
     let signature = '';
+    let reasoningTokens = 0;
+    const images: string[] = [];
     const pending = new Map<number, { id?: string; name?: string; args: string }>();
     const gate = new TextGate(s => emit({ type: 'text', delta: s }));
     const controller = new AbortController();
@@ -190,6 +264,9 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
           text += ev.delta;
           if (toolMode === 'text') {
             gate.push(ev.delta);
+            const held = gate.heldCall;
+            const call = held === undefined ? undefined : parsePartialJSON(held) as { name?: unknown; arguments?: unknown; args?: unknown } | undefined;
+            if (call && typeof call.name === 'string' && call.name) emit({ type: 'tool_delta', index: 0, name: call.name, args: call.arguments ?? call.args ?? {} });
             if (gate.closed) {
               controller.abort();
               break;
@@ -200,17 +277,21 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
           emit({ type: 'reasoning', delta: ev.delta });
         } else if (ev.type === 'signature') {
           signature += ev.delta;
+        } else if (ev.type === 'image') {
+          images.push(ev.url);
         } else if (ev.type === 'tool_call') {
           const p = pending.get(ev.index) ?? { args: '' };
           if (ev.id) p.id = ev.id;
           if (ev.name) p.name = (p.name ?? '') + ev.name;
           if (ev.argsDelta) p.args += ev.argsDelta;
           pending.set(ev.index, p);
+          if (p.name) emit({ type: 'tool_delta', index: ev.index, id: p.id, name: p.name, args: parsePartialJSON(p.args) ?? {} });
         } else if (ev.type === 'usage') {
           usage.input = (usage.input ?? 0) + (ev.input ?? 0);
           usage.output = (usage.output ?? 0) + (ev.output ?? 0);
           usage.cached = (usage.cached ?? 0) + (ev.cached ?? 0);
           if (ev.cacheWrite) usage.cacheWrite = (usage.cacheWrite ?? 0) + ev.cacheWrite;
+          if (ev.reasoning) reasoningTokens += ev.reasoning;
           emit({ type: 'usage', input: ev.input, output: ev.output, cached: ev.cached, cacheWrite: ev.cacheWrite });
         } else if (ev.type === 'done') {
           finishReason = ev.finishReason;
@@ -239,7 +320,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
       opts.signal?.removeEventListener('abort', onAbort);
     }
     if (opts.signal?.aborted) {
-      const partial = { text, reasoning: reasoning || undefined, signature: signature || undefined };
+      const partial = { text, reasoning: reasoning || undefined, signature: signature || undefined, reasoningTokens: reasoningTokens || undefined, ...(images.length ? { images } : {}) };
       steps.push(partial);
       await opts.onStep?.(partial, stepIndex);
       break;
@@ -258,7 +339,15 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
       text = parsed.clean;
     }
 
-    const step: AgentStep = { text: text || undefined, reasoning: reasoning || undefined, signature: signature || undefined };
+    const step: AgentStep = { text: text || undefined, reasoning: reasoning || undefined, signature: signature || undefined, reasoningTokens: reasoningTokens || undefined, ...(images.length ? { images } : {}) };
+    if (!calls.length && !text.trim() && !images.length && steps.some(s => s.toolCalls?.length) && emptyRetries < MAX_EMPTY_RETRIES) {
+      // some models (Gemini) end the turn with an empty answer right after tool results: ask again
+      emptyRetries++;
+      retryPrepared = prepared;
+      stepIndex--;
+      continue;
+    }
+    emptyRetries = 0; // the limit is for empty answers in a row: a long run meets several apart
     if (!calls.length) {
       steps.push(step);
       await opts.onStep?.(step, stepIndex);
@@ -281,7 +370,9 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
         if (tool.formatMessage) await tool.formatMessage(rec.args);
         if (opts.signal?.aborted) { rec.status = 'cancelled'; throw new Error('Cancelled before execution'); }
         const value = await tool.run(rec.args, { ...opts.host, signal: opts.signal });
-        rec.result = typeof value === 'string' ? value : JSON.stringify(value ?? null);
+        const { text: resultText, images } = toolResultOf(value);
+        rec.result = resultText;
+        if (images.length) rec.images = images;
         rec.status = 'completed';
       } catch (err) {
         if (rec.status !== 'cancelled') rec.status = 'failed';
@@ -297,16 +388,20 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
     await opts.onStep?.(step, stepIndex);
     if (opts.signal?.aborted || records.some(r => r.stealth)) break;
 
+    // the next step extends a copy: the request just sent keeps what it sent (its record, a cache renewal)
+    messages = [...messages];
     if (toolMode === 'native') {
-      messages.push({ role: 'assistant', content: text, tool_calls: calls, ...(reasoning ? { reasoning } : {}), ...(signature ? { reasoningSignature: signature } : {}) });
-      for (const r of records) messages.push({ role: 'tool', content: r.result ?? '', tool_call_id: r.id, name: r.name });
+      messages.push({ role: 'assistant', content: text, tool_calls: calls, ...(reasoning ? { reasoning } : {}), ...(signature ? { reasoningSignature: signature, reasoningTokens: reasoningTokens || undefined } : {}) });
+      for (const r of records) {
+        const blocks = toolResultBlocks(r.result ?? '', r.images);
+        messages.push({ role: 'tool', content: r.result ?? '', tool_call_id: r.id, name: r.name, ...(blocks ? { blocks } : {}) });
+      }
     } else {
       const callText = calls.map(c => `<tool_call>{"name": ${JSON.stringify(c.name)}, "arguments": ${c.arguments}}</tool_call>`).join('\n');
       messages.push({ role: 'assistant', content: [text, callText].filter(Boolean).join('\n') });
-      messages.push({
-        role: 'user',
-        content: records.map(r => `<tool_result name="${r.name}">\n${r.result}\n</tool_result>`).join('\n') + '\nContinue your reply.',
-      });
+      const content = records.map(r => `<tool_result name="${r.name}">\n${r.result}\n</tool_result>`).join('\n') + '\nContinue your reply.';
+      const blocks = toolResultBlocks(content, records.flatMap(r => r.images ?? []));
+      messages.push({ role: 'user', content, ...(blocks ? { blocks } : {}) });
     }
   }
 

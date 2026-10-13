@@ -19,6 +19,7 @@ import { iframeLogs, type LogLevel } from '../st/th/logs';
 import { notify, previewWithoutChat, useApp } from '../store';
 import { currentWindowLayer, nextWindowLayer, useLocalStorage, useVersion } from './kit';
 import './th-tools.css';
+import { t } from '../i18n';
 
 // ---- shared helpers ---------------------------------------------------------------------------------------
 
@@ -55,7 +56,7 @@ export function SearchBar({ onChange, placeholder }: { onChange: (q: RegExp | nu
       {text ? (
         <i
           className="fa-solid fa-xmark th-search-clear"
-          title="清除"
+          title={t('Clear')}
           onClick={() => {
             setText('');
             commit.cancel();
@@ -135,17 +136,17 @@ export function ThToolWindows() {
   return (
     <>
       {openTools.has('prompt') ? (
-        <FloatingDialog storageId="prompt-viewer" title="提示词查看器" onClose={() => thTools.close('prompt')} onGuide={showPromptViewerHelp}>
+        <FloatingDialog storageId="prompt-viewer" title={t('Prompt viewer')} onClose={() => thTools.close('prompt')} onGuide={showPromptViewerHelp}>
           <PromptViewer />
         </FloatingDialog>
       ) : null}
       {openTools.has('variables') ? (
-        <FloatingDialog storageId="variable-manager" title="变量管理器" onClose={() => thTools.close('variables')}>
+        <FloatingDialog storageId="variable-manager" title={t('Variable manager')} onClose={() => thTools.close('variables')}>
           <VariableManager />
         </FloatingDialog>
       ) : null}
       {openTools.has('logger') ? (
-        <FloatingDialog storageId="logger" title="日志查看器" onClose={() => thTools.close('logger')}>
+        <FloatingDialog storageId="logger" title={t('Log viewer')} onClose={() => thTools.close('logger')}>
           <Logger />
         </FloatingDialog>
       ) : null}
@@ -342,12 +343,12 @@ export function FloatingDialog({ storageId, title, onClose, onGuide, children, c
           </div>
           <div className="th-dialog-buttons">
             {onGuide ? (
-              <div title="使用说明" onClick={onGuide}>
+              <div title={t('Help')} onClick={onGuide}>
                 <i className="fa-solid fa-question"></i>
               </div>
             ) : null}
             <div
-              title={collapsed ? '展开' : '折叠'}
+              title={collapsed ? t('Expand') : t('Collapse')}
               onClick={() => {
                 setCollapsed(!collapsed);
                 setTimeout(() => setRect(r => clampRect(r, headerHeight(), !collapsed)), 10);
@@ -355,7 +356,7 @@ export function FloatingDialog({ storageId, title, onClose, onGuide, children, c
             >
               <i className={`fa-solid ${collapsed ? 'fa-chevron-down' : 'fa-chevron-up'}`}></i>
             </div>
-            <div title="关闭" onClick={onClose}>
+            <div title={t('Close')} onClick={onClose}>
               <i className="fa-solid fa-close"></i>
             </div>
           </div>
@@ -374,28 +375,28 @@ export function FloatingDialog({ storageId, title, onClose, onGuide, children, c
 
 // ---- prompt viewer (PromptViewer.vue) ---------------------------------------------------------------------------
 
-const PROMPT_VIEWER_HELP = `提示词查看器<u>**始终显示最新提示词**</u>:
+const PROMPT_VIEWER_HELP = `The prompt viewer <u>**always shows the latest prompt**</u>:
 
-### 打开提示词查看器时
+### When the prompt viewer opens
 
-在打开提示词查看器时, 查看器会构建一次虚假的生成请求 (dry run), 相当于你在此时点击了输入框发送按钮 <i class="fa-solid fa-paper-plane"></i>, 但不真的发给 AI, 从而获得最新提示词发送情况.
+When it opens, the viewer builds a fake generation request (a dry run), as if you had clicked the send button <i class="fa-solid fa-paper-plane"></i> right then, but without really sending it to the AI, to get the latest prompt.
 
-### 点击刷新按钮 <i class="fa-solid fa-rotate-right"></i> 时
+### When you click the refresh button <i class="fa-solid fa-rotate-right"></i>
 
-每次点击刷新按钮时, 查看器也会像被打开时那样构建一次虚假的生成请求.
+Each click on the refresh button also builds a fake generation request, as when the viewer opens.
 
-### 实际发生生成请求时
+### When a generation request actually happens
 
-无论你是:
+Whether you:
 
-- 直接点击输入框发送按钮 <i class="fa-solid fa-paper-plane"></i>
-- 使用酒馆助手 \`generate\`、\`generateRaw\` 函数
-- 其他任何以酒馆方式发送提示词
+- click the send button <i class="fa-solid fa-paper-plane"></i>
+- use Tavern Helper's \`generate\` or \`generateRaw\` functions
+- send a prompt any other way the tavern does
 
-查看器都会监听到生成请求, 获得它的提示词发送情况.`;
+the viewer picks up the generation request and gets its prompt.`;
 
 function showPromptViewerHelp(): void {
-  void callGenericPopup(`<div class="th-markdown">${DOMPurify.sanitize(getConverter().makeHtml(PROMPT_VIEWER_HELP))}</div>`, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, okButton: '关闭' });
+  void callGenericPopup(`<div class="th-markdown">${DOMPurify.sanitize(getConverter().makeHtml(t(PROMPT_VIEWER_HELP)))}</div>`, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, okButton: t('Close') });
 }
 
 interface PromptItem {
@@ -489,7 +490,7 @@ function PromptContent({ content, query, matchedOnly }: { content: string; query
         if (folded)
           return (
             <div key={i} className="th-fold-button" onClick={() => setUnfolded({ ...unfolded, [i]: true })}>
-              展开 {(b.text.match(/\n/g)?.length ?? 0) + 1} 行隐藏内容 <i className="fa-solid fa-chevron-down"></i>
+              {t`Show ${(b.text.match(/\n/g)?.length ?? 0) + 1} hidden lines`} <i className="fa-solid fa-chevron-down"></i>
             </div>
           );
         return (
@@ -497,7 +498,7 @@ function PromptContent({ content, query, matchedOnly }: { content: string; query
             <div className="th-prompt-block">{b.matched || (query && matchedOnly) ? <Highlight text={b.text || ' '} query={query} /> : b.text || ' '}</div>
             {b.foldable ? (
               <div className="th-fold-button" onClick={() => setUnfolded({ ...unfolded, [i]: false })}>
-                收起内容 <i className="fa-solid fa-chevron-up"></i>
+                {t('Collapse')} <i className="fa-solid fa-chevron-up"></i>
               </div>
             ) : null}
           </Fragment>
@@ -514,11 +515,11 @@ function ImageGallery({ images }: { images: string[] }) {
       <div className="th-fold-button" onClick={() => setOpen(!open)}>
         {open ? (
           <>
-            收起图片 <i className="fa-solid fa-chevron-up"></i>
+            {t('Hide images')} <i className="fa-solid fa-chevron-up"></i>
           </>
         ) : (
           <>
-            显示图片({images.length}) <i className="fa-solid fa-chevron-down"></i>
+            {t`Show images (${images.length})`} <i className="fa-solid fa-chevron-down"></i>
           </>
         )}
       </div>
@@ -574,7 +575,7 @@ function PromptViewer() {
         collect(ready.messages);
       }
     } catch (err) {
-      notify('error', (err as Error).message, '提示词查看器');
+      notify('error', (err as Error).message, t('Prompt viewer'));
       setState('idle');
     }
   };
@@ -626,7 +627,7 @@ function PromptViewer() {
     setToolsOpen(Object.fromEntries(prompts.map(p => [p.id, open])));
     setExpandByDefault(open);
   };
-  const hint = { past_loading: '等待已有生成请求完成... (或用刷新按钮强制获取)', refreshing: '正在发送虚假生成请求, 从而获取最新提示词...', loading: '正在获取生成请求中的提示词...', idle: '' }[state];
+  const hint = { past_loading: t('Waiting for the current generation request to finish... (or force it with the refresh button)'), refreshing: t('Sending a fake generation request to get the latest prompt...'), loading: t('Getting the prompt of the generation request...'), idle: '' }[state];
   const copy = (text: string, message: string) => void copyText(text).then(() => notify('success', message));
 
   return (
@@ -634,28 +635,28 @@ function PromptViewer() {
       <div className="th-pv-head">
         <div className="th-pv-summary">
           <div className="flex-container flexFlowColumn flexNoGap">
-            <div className="th-pv-total">总token数: {filtered.reduce((n, p) => n + p.token, 0)}</div>
+            <div className="th-pv-total">{t`Total tokens: ${filtered.reduce((n, p) => n + p.token, 0)}`}</div>
             <div className="th-pv-count">
-              {filtered.length}/{prompts.length} 条消息
+              {t`${filtered.length}/${prompts.length} messages`}
             </div>
           </div>
           <div className="th-pv-actions">
-            <div className="fa-solid fa-expand" title="展开全部" onClick={() => toggleAll(true)} />
-            <div className="fa-solid fa-compress" title="收起全部" onClick={() => toggleAll(false)} />
+            <div className="fa-solid fa-expand" title={t('Expand all')} onClick={() => toggleAll(true)} />
+            <div className="fa-solid fa-compress" title={t('Collapse all')} onClick={() => toggleAll(false)} />
             <div
               className="fa-solid fa-copy"
-              title="复制全部"
+              title={t('Copy all')}
               onClick={() =>
                 copy(
                   prompts
                     .map(p => p.content)
                     .filter(Boolean)
                     .join('\n\n'),
-                  '已复制全部提示词到剪贴板',
+                  t('Copied the whole prompt to the clipboard'),
                 )
               }
             />
-            <div className={`fa-solid fa-rotate-right${state === 'refreshing' ? ' fa-spin' : ''}`} title="刷新" onClick={() => void refresh()} />
+            <div className={`fa-solid fa-rotate-right${state === 'refreshing' ? ' fa-spin' : ''}`} title={t('Refresh')} onClick={() => void refresh()} />
           </div>
         </div>
         <div className="th-tool-filter">
@@ -663,10 +664,10 @@ function PromptViewer() {
             <div className="th-filter-icon" onClick={() => setFilterOpen(!filterOpen)}>
               <i className="fa-solid fa-filter"></i>
             </div>
-            <SearchBar placeholder="搜索消息内容..." onChange={setQuery} />
+            <SearchBar placeholder={t('Search message content...')} onChange={setQuery} />
             <label className="th-matched-only">
               <input type="checkbox" checked={matchedOnly} onChange={e => setMatchedOnly(e.target.checked)} />
-              仅显示匹配
+              {t('Matches only')}
             </label>
           </div>
           {filterOpen ? (
@@ -681,8 +682,8 @@ function PromptViewer() {
           ) : null}
         </div>
         <div className="th-pv-meta">
-          <span>模型: {model ?? '—'}</span>
-          <span>预设: {st.presetName}</span>
+          <span>{t`Model: ${model ?? '—'}`}</span>
+          <span>{t`Preset: ${st.presetName}`}</span>
         </div>
       </div>
       {state !== 'idle' ? (
@@ -708,10 +709,10 @@ function PromptViewer() {
                 <div className="th-pv-item-actions">
                   <div
                     className="fa-solid fa-copy"
-                    title="复制"
+                    title={t('Copy')}
                     onClick={e => {
                       e.stopPropagation();
-                      copy(p.content, '已复制提示词到剪贴板');
+                      copy(p.content, t('Copied the prompt to the clipboard'));
                     }}
                   />
                   <div className={`fa-solid ${expanded[p.id] ? 'fa-circle-chevron-up' : 'fa-circle-chevron-down'}`}></div>
@@ -720,14 +721,14 @@ function PromptViewer() {
               {expanded[p.id] ? (
                 <>
                   <div className="th-divider" />
-                  <div className="th-pv-content" style={{ maxHeight: listHeight > 0 ? listHeight * 0.7 : '40vh' }} tabIndex={0} role="region" aria-label={`${p.role} 提示词内容`}>
+                  <div className="th-pv-content" style={{ maxHeight: listHeight > 0 ? listHeight * 0.7 : '40vh' }} tabIndex={0} role="region" aria-label={t`${p.role} prompt content`}>
                     <PromptContent content={p.content} query={query} matchedOnly={matchedOnly} />
                     {p.images.length ? <ImageGallery images={p.images} /> : null}
                     {p.tool_calls ? (
                       <div className="th-tool-calls">
                         <details open={!!toolsOpen[p.id]} onToggle={e => setToolsOpen({ ...toolsOpen, [p.id]: (e.target as HTMLDetailsElement).open })}>
                           <summary>
-                            <span className="fa-solid fa-wrench"></span> 工具调用 ({p.tool_calls.length})
+                            <span className="fa-solid fa-wrench"></span> {t`Tool calls (${p.tool_calls.length})`}
                           </summary>
                           {p.tool_calls.map((tool: any, i: number) => (
                             <div key={tool.id ?? i} className="th-tool-call">
@@ -745,7 +746,7 @@ function PromptViewer() {
               ) : null}
             </div>
           ))}
-          {!filtered.length ? <div className="th-empty">没有提示词</div> : null}
+          {!filtered.length ? <div className="th-empty">{t('No prompt')}</div> : null}
         </div>
       )}
     </div>
@@ -881,7 +882,7 @@ function VariableScope({ option, refreshKey }: { option: VariableOption; refresh
         try {
           replaceVariables(cloneDeep(v), option);
         } catch (err) {
-          notify('error', (err as Error).message, '保存变量失败');
+          notify('error', (err as Error).message, t('Could not save variables'));
         }
       }}
     />
@@ -903,14 +904,14 @@ function MessageItem({ messageId, collapsed, onToggle }: { messageId: number; co
   return (
     <div className="th-message-item">
       <button className="th-message-head" onClick={onToggle}>
-        <span>第 {messageId} 楼</span>
+        <span>{t`Message #${messageId}`}</span>
         <div className="flex-container alignItemsCenter">
           <i
             className="fa-solid fa-rotate th-small"
-            title={`重新渲染第 ${messageId} 楼`}
+            title={t`Re-render message #${messageId}`}
             onClick={e => {
               e.stopPropagation();
-              void refreshOneMessage(messageId).then(() => notify('success', `已重新渲染第 ${messageId} 楼`));
+              void refreshOneMessage(messageId).then(() => notify('success', t`Re-rendered message #${messageId}`));
             }}
           ></i>
           <i className={`fa-solid ${collapsed ? 'fa-chevron-down' : 'fa-chevron-up'}`}></i>
@@ -942,15 +943,15 @@ function MessageVariables() {
         <div className="th-floor-left">
           <button className="th-floor-sync" style={{ color: textColor }} onClick={() => setSyncBottom(!syncBottom)}>
             <i className={`fa-solid ${syncBottom ? 'fa-arrow-up-short-wide' : 'fa-arrow-down-short-wide'}`}></i>
-            <span>{syncBottom ? '追踪最新' : '正序显示'}</span>
+            <span>{syncBottom ? t('Follow latest') : t('In order')}</span>
           </button>
           <div className="th-floor-range">
             <input className="th-floor-input" type="number" min={0} max={length - 1} value={range.from} onChange={e => setRange({ ...range, from: Number(e.target.value) })} />
-            楼<span>~</span>
-            <input className="th-floor-input" type="number" min={0} max={length - 1} value={range.to} disabled={syncBottom} onChange={e => setRange({ ...range, to: Number(e.target.value) })} />楼
+            <span>~</span>
+            <input className="th-floor-input" type="number" min={0} max={length - 1} value={range.to} disabled={syncBottom} onChange={e => setRange({ ...range, to: Number(e.target.value) })} />
           </div>
         </div>
-        <div>最新楼层号: {length - 1}</div>
+        <div>{t`Latest message: #${length - 1}`}</div>
       </div>
       <div className="th-message-list">
         {length
@@ -977,27 +978,27 @@ function VariableManager() {
   useVersion();
   const session = useApp(s => s.session);
   const tabs: Array<{ key: string; name: string }> = [
-    { key: 'global', name: '全局' },
-    { key: 'preset', name: '预设' },
-    ...(session && st.character ? [{ key: 'character', name: '角色' }] : []),
-    { key: 'chat', name: '聊天' },
-    { key: 'message', name: '消息楼层' },
+    { key: 'global', name: t('Global') },
+    { key: 'preset', name: t('Preset') },
+    ...(session && st.character ? [{ key: 'character', name: t('Character') }] : []),
+    { key: 'chat', name: t('Chat') },
+    { key: 'message', name: t('Messages') },
   ];
   const [stored, setTab] = useLocalStorage('TH-VariableManager:active_tab', 'global');
-  const tab = tabs.some(t => t.key === stored) ? stored : 'global';
+  const tab = tabs.some(x => x.key === stored) ? stored : 'global';
   const noChat = (tab === 'chat' || tab === 'message') && !session;
   return (
     <div className="th-variable-manager">
       <div className="th-vm-tabs">
-        {tabs.map(t => (
-          <div key={t.key} className={`th-vm-tab${tab === t.key ? ' active' : ''}`} onClick={() => setTab(t.key)}>
-            <div className="th-vm-tab-text">{t.name}</div>
+        {tabs.map(x => (
+          <div key={x.key} className={`th-vm-tab${tab === x.key ? ' active' : ''}`} onClick={() => setTab(x.key)}>
+            <div className="th-vm-tab-text">{x.name}</div>
           </div>
         ))}
       </div>
       <div className="th-vm-content">
         {noChat ? (
-          <div className="th-empty">请先打开一个聊天</div>
+          <div className="th-empty">{t('Open a chat first')}</div>
         ) : tab === 'message' ? (
           <MessageVariables />
         ) : (
@@ -1010,11 +1011,11 @@ function VariableManager() {
 
 // ---- logger (Logger.vue) -------------------------------------------------------------------------------------------
 
-/** "TH-script--name--id" → "脚本 | name", "TH-message--3--0" → "消息 | 第3楼-第0个界面" */
+/** "TH-script--name--id" → "Script | name", "TH-message--3--0" → "Message | message #3, frame #0" */
 function iframeLabel(id: string): string {
   const match = id.match(/TH-(script|message)--(.*)--(.*)/);
   if (!match) return id;
-  return match[1] === 'script' ? `脚本 | ${match[2]}` : `消息 | 第${match[2]}楼-第${match[3]}个界面`;
+  return match[1] === 'script' ? t`Script | ${match[2]}` : t`Message | message #${match[2]}, frame #${match[3]}`;
 }
 
 function Logger() {
@@ -1033,7 +1034,7 @@ function Logger() {
   return (
     <div className="th-logger">
       <select className="text_pole" value={selected} onChange={e => setSelected(e.target.value)}>
-        <option value="all_iframes">所有日志</option>
+        <option value="all_iframes">{t('All logs')}</option>
         {iframeLogs
           .ids()
           .sort()
@@ -1045,11 +1046,11 @@ function Logger() {
       </select>
       <div className="th-tool-filter">
         <div className="flex-container flexnowrap alignItemsCenter">
-          <div className="th-filter-icon" title="过滤" onClick={() => setFilterOpen(!filterOpen)}>
+          <div className="th-filter-icon" title={t('Filter')} onClick={() => setFilterOpen(!filterOpen)}>
             <i className="fa-solid fa-filter"></i>
           </div>
-          <SearchBar placeholder="搜索日志内容..." onChange={setQuery} />
-          <div className="th-filter-icon th-plain" title="清除日志" onClick={() => iframeLogs.clear(all ? undefined : selected)}>
+          <SearchBar placeholder={t('Search logs...')} onChange={setQuery} />
+          <div className="th-filter-icon th-plain" title={t('Clear logs')} onClick={() => iframeLogs.clear(all ? undefined : selected)}>
             <i className="fa-solid fa-brush"></i>
           </div>
         </div>
@@ -1057,10 +1058,10 @@ function Logger() {
           <div className="th-filter-row">
             {(
               [
-                ['debug', '详细'],
-                ['info', '信息'],
-                ['warn', '警告'],
-                ['error', '错误'],
+                ['debug', t('Debug')],
+                ['info', t('Info')],
+                ['warn', t('Warning')],
+                ['error', t('Error')],
               ] as Array<[LogLevel, string]>
             ).map(([k, label]) => (
               <label key={k}>
@@ -1075,7 +1076,7 @@ function Logger() {
         {logs.map((l, i) => (
           <div key={i} className="th-log-item">
             <div className={l.level === 'warn' ? 'th-log-warn' : l.level === 'error' ? 'th-log-error' : 'th-log-normal'}>
-              {all ? `【${iframeLabel(l.iframe)}】:` : ''}
+              {all ? `[${iframeLabel(l.iframe)}]:` : ''}
               <Highlight text={l.message} query={query} />
             </div>
           </div>

@@ -19,7 +19,7 @@ import { cloneDeep, debounce } from 'lodash-es';
 import { fromSTMessage, toSTMessage } from './llm/content';
 import type { Character, ChatHeader, ChatMessage, Persona, Preset, RegexScript, WorldEntry, AgentStep, AgentToolCall, InjectedLore, Role } from './st/types';
 import { RegexPlacement } from './st/types';
-import { addSwipe, ensureSwipes, selectSwipe, swipeIndex, syncSwipe } from './st/chat';
+import { addSwipe, ensureSwipes, getMessageVariables, keepCurrentSwipe, selectSwipe, setMessageVariables, swipeIndex, syncSwipe } from './st/chat';
 import { applyRegexScripts, type RegexMacroHooks } from './regex';
 import { substituteMacros, escapeRegexMacro, type MacroEnv } from './macros/engine';
 import { EventBus, tavern_events } from './events';
@@ -32,7 +32,8 @@ import { postProcess, postProcessingAllowsTools, type PostProcessing } from './p
 import { runAgent, stepRequest, type AgentEvent, type StreamFn } from './agent/loop';
 import { toolGuide, type AgentTool, type ToolHost } from './agent/tools';
 import type { LLMMessage, LLMRequest } from './llm/types';
-import { messageContext, isActiveMessage } from './st/history';
+import { messageContext, isActiveMessage, replyRecords } from './st/history';
+import { CHAT_VARS, diffValues, recordChange } from './agent/changes';
 import { countMessagesTokens, countTokens, getTokenizerModel } from './tokens';
 
 export type { LayoutMode };
@@ -110,6 +111,8 @@ export interface SessionDeps {
   enterPromptContext?: (session: ChatSession) => () => void;
   /** Extensions' generation interceptors (ST manifest `generate_interceptor`), in loading order. */
   interceptors?: () => GenerationInterceptor[];
+  /** Store pictures a reply came with (data URLs) as the message's media; without it they stay inline. */
+  saveReplyImages?: (message: ChatMessage, urls: string[]) => Promise<void>;
 }
 
 /** ST interceptor signature: may edit `chat` (this prompt's copy of the messages); `abort()` cancels the generation. */
@@ -122,6 +125,8 @@ export interface StreamingState {
   reasoning: string;
   steps: AgentStep[];
   activeTool?: AgentToolCall;
+  /** tool calls of this step as the model writes them (streaming), then waiting for their turn to run (pending) */
+  drafts?: Array<{ index: number; id?: string; name: string; args: unknown; status: 'streaming' | 'pending' }>;
   type: GenerationType;
   /** text the reply continues (continue generation) */
   base: string;
@@ -205,6 +210,9 @@ export class ChatSession {
   generating = false;
   streaming: StreamingState | null = null;
   lastPrompt: PromptSnapshot | null = null;
+  /** The provider's count (`input`) of a prompt this chat sent, to calibrate local estimates against. */
+  promptUsage: { prompt: PromptSnapshot; model: string; input: number } | null = null;
+  private lastPromptModel = '';
   lastError: string | null = null;
   /** ST `extension_prompts` */
   extensionPrompts: Record<string, ExtensionPrompt> = {};
@@ -308,6 +316,14 @@ export class ChatSession {
   touch(): void {
     this.notify();
     if (!this.closed) this.persistDebounced();
+  }
+
+  /** A reply's pictures (data URLs) as its media; the app stores them as files (saveReplyImages). */
+  private async attachReplyImages(message: ChatMessage, urls: string[]): Promise<void> {
+    if (this.deps.saveReplyImages) return this.deps.saveReplyImages(message, urls);
+    message.extra ??= {};
+    message.extra.media = [...(Array.isArray(message.extra.media) ? message.extra.media : []), ...urls.map(url => ({ url, type: 'image', source: 'api' }))];
+    message.extra.inline_image = true;
   }
 
   async flush(): Promise<void> {
@@ -749,11 +765,14 @@ export class ChatSession {
       presence_penalty: r.presence_penalty,
       top_p: r.top_p,
       top_k: r.top_k,
+      // source-specific settings, present like ST's only where they are sent
+      ...Object.fromEntries((['min_p', 'top_a', 'repetition_penalty', 'middleout', 'use_sysprompt'] as const).filter(k => r[k] !== undefined).map(k => [k, r[k]])),
+      ...(r.web_search !== undefined ? { enable_web_search: r.web_search } : {}),
       max_tokens: r.max_tokens ?? this.config.maxTokens,
       stream: true,
-      logit_bias: {},
+      logit_bias: r.logit_bias ?? {},
       stop: r.stop ?? [],
-      chat_completion_source: this.config.api === 'anthropic' ? 'claude' : 'custom',
+      chat_completion_source: this.config.api === 'anthropic' ? 'claude' : this.config.api === 'gemini' ? 'makersuite' : 'custom',
       n: 1,
       user_name: this.config.userName,
       char_name: this.charName,
@@ -782,6 +801,13 @@ export class ChatSession {
         temperature: data.temperature,
         top_p: data.top_p,
         top_k: data.top_k,
+        min_p: data.min_p,
+        top_a: data.top_a,
+        repetition_penalty: data.repetition_penalty,
+        middleout: data.middleout,
+        use_sysprompt: data.use_sysprompt,
+        web_search: data.enable_web_search,
+        logit_bias: data.logit_bias && typeof data.logit_bias === 'object' && Object.keys(data.logit_bias).length ? data.logit_bias : undefined,
         json_schema: data.json_schema,
         response_format: data.response_format,
         tool_choice: data.tool_choice,
@@ -912,11 +938,9 @@ export class ChatSession {
       this.header.chat_metadata.tainted = true;
 
       // regenerate: like ST, the last reply is deleted and a fresh one generated
-      const last0 = this.messages[this.messages.length - 1];
-      if (type === 'regenerate' && last0 && !last0.is_user && this.messages.length > 1) {
-        this.messages.pop();
-        const id = last0.extra?.mytavern?.id;
-        if (id) this.messages.splice(0, this.messages.length, ...this.messages.filter(m => m.extra?.mytavern?.responseId !== id));
+      const replaced = new Set(type === 'regenerate' ? this.regenerateTarget() : []);
+      if (replaced.size) {
+        this.dropMessages(m => replaced.has(m));
         this.touch();
         this.ui?.reloaded();
         await this.events.emit(tavern_events.MESSAGE_DELETED, this.messages.length);
@@ -949,7 +973,9 @@ export class ChatSession {
         targetIndex = this.messages.length - 1;
         swipeId = addSwipe(last!, '', { api: this.config.api, model: this.config.model });
         messageContext(last!).id = swipedId!;
-        this.ui?.updated(targetIndex);
+        // the steps and tool floors of the swipe shown until now are hidden from here on
+        if (this.messages.some(m => m.extra?.mytavern?.intermediate && m.extra.mytavern.responseId === swipedId)) this.ui?.reloaded();
+        else this.ui?.updated(targetIndex);
       } else if (type === 'continue' && last && !last.is_user) {
         targetIndex = this.messages.length - 1;
         swipeId = swipeIndex(last);
@@ -1019,12 +1045,25 @@ export class ChatSession {
           s.text += e.delta;
           void this.events.emit(tavern_events.STREAM_TOKEN_RECEIVED, s.base + s.text);
         } else if (e.type === 'reasoning') s.reasoning += e.delta;
-        else if (e.type === 'tool_start') s.activeTool = e.call;
-        else if (e.type === 'tool_end') {
+        else if (e.type === 'usage') {
+          if (e.input && this.lastPrompt) this.promptUsage = { prompt: this.lastPrompt, model: this.lastPromptModel, input: e.input };
+        } else if (e.type === 'tool_delta') {
+          const drafts = s.drafts ??= [];
+          const at = drafts.findIndex(d => d.index === e.index);
+          const draft = { index: e.index, id: e.id, name: e.name, args: e.args, status: 'streaming' as const };
+          if (at < 0) drafts.push(draft); else drafts[at] = draft;
+        } else if (e.type === 'tool_start') {
+          s.activeTool = e.call;
+          // calls run in the order they were written: this one leaves the drafts, the rest wait
+          s.drafts = s.drafts?.slice(1).map(d => ({ ...d, status: 'pending' as const }));
+        } else if (e.type === 'tool_end') {
           s.activeTool = undefined;
           const step = s.steps[s.steps.length - 1] ?? (s.steps.push({}), s.steps[s.steps.length - 1]);
           (step.toolCalls ??= []).push(e.call);
-        } else if (e.type === 'step' && e.index > 0) s.steps.push({});
+        } else if (e.type === 'step') {
+          s.drafts = undefined;
+          if (e.index > 0) s.steps.push({});
+        }
         this.ui?.streaming(s.index);
         this.notify();
       };
@@ -1054,6 +1093,7 @@ export class ChatSession {
           if (rendered) meta.lore.push({ ...l, content: rendered.content });
         }
       };
+      const varsBefore = new WeakMap<AgentToolCall, unknown>();
       const result = await runAgent({
         tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
         messages: snapshot.messages, tools, toolMode: this.config.toolMode,
@@ -1061,6 +1101,14 @@ export class ChatSession {
         host: { signal }, stream: (req, sig) => this.deps.stream(req, sig, { source: 'chat' }), request: this.config.request,
         maxSteps: this.config.maxSteps, contextLimit: this.config.maxContext, signal, onEvent,
         onTool: async call => {
+          // the chat's variables the call changed (writes to books, presets and cards are recorded by the app)
+          const vars = () => this.header.chat_metadata.variables ?? {};
+          if (call.status === 'running') varsBefore.set(call, cloneDeep(vars()));
+          else if (varsBefore.has(call)) {
+            const values = diffValues(varsBefore.get(call), vars());
+            varsBefore.delete(call);
+            if (values.length) recordChange(call, { resource: CHAT_VARS, type: 'edit', values });
+          }
           currentTarget.mes = currentBase + (this.streaming?.text ?? '');
           const audit = messageContext(currentTarget).audit ??= [];
           const at = audit.findIndex(c => c.id === call.id);
@@ -1092,6 +1140,7 @@ export class ChatSession {
           if (count + (ready.request.max_tokens ?? this.config.maxTokens) > this.config.maxContext) throw new Error('Final prompt and tools exceed the context budget');
           commitLore(currentSnapshot, ready.messages);
           this.lastPrompt = { ...currentSnapshot, messages: sent };
+          this.lastPromptModel = ready.request.model ?? '';
           await this.flush();
           releasePreparation?.(); releasePreparation = undefined;
           return { messages: sent, tools: available, request: ready.request };
@@ -1102,21 +1151,28 @@ export class ChatSession {
           currentTarget.extra ??= {};
           currentTarget.extra.reasoning = step.reasoning;
           if (step.signature) currentTarget.extra.reasoning_signature = step.signature;
+          // pictures the model made go with the step's message, as ST saves them (the message's media)
+          if (step.images?.length) await this.attachReplyImages(currentTarget, step.images);
           const calls = step.toolCalls ?? [];
           if (!calls.length) { syncSwipe(currentTarget); this.touch(); return; }
           delete messageContext(currentTarget).audit; // transferred to the tool record below
           // Each completed model/tool step is durable before requesting the next step.
-          const hasText = !!currentTarget.mes;
+          const hasText = !!currentTarget.mes || !!step.images?.length;
+          // The reply's other swipes (a swipe, or continuing a swiped reply) move on to its final message:
+          // a step keeps only its own text, so the candidates have a single owner.
+          const carried = (currentTarget.swipes?.length ?? 0) > 1
+            ? { swipes: currentTarget.swipes, swipe_info: currentTarget.swipe_info, swipe_id: currentTarget.swipe_id, variables: cloneDeep(currentTarget.variables) }
+            : undefined;
           if (hasText) {
             Object.assign(messageContext(currentTarget), { id: crypto.randomUUID(), responseId, operationId, intermediate: true });
-            syncSwipe(currentTarget);
+            if (carried) keepCurrentSwipe(currentTarget); else syncSwipe(currentTarget);
             await this.events.emit(tavern_events.MESSAGE_RECEIVED, targetIndex, type);
             this.ui?.updated(targetIndex);
             await this.events.emit(tavern_events.CHARACTER_MESSAGE_RENDERED, targetIndex, type);
           } else { this.messages.splice(targetIndex, 1); this.ui?.removed(targetIndex, 1); }
           const ordinary = calls.filter(c => !c.stealth);
           if (ordinary.length && !calls.some(c => c.stealth)) {
-            const invocations = ordinary.map(c => ({ id: c.id, name: c.name, parameters: JSON.stringify(c.args), result: c.result ?? 'Error: result unavailable', error: !!c.error, reasoning: step.reasoning, signature: step.signature }));
+            const invocations = ordinary.map(c => ({ id: c.id, name: c.name, parameters: JSON.stringify(c.args), result: c.result ?? 'Error: result unavailable', ...(c.images?.length ? { images: c.images } : {}), error: !!c.error, reasoning: step.reasoning, signature: step.signature, reasoningTokens: step.reasoningTokens }));
             const record: ChatMessage = { name: 'SillyTavern System', is_user: false, is_system: true, mes: ordinary.map(c => `${c.name}: ${c.result ?? c.error ?? ''}`).join('\n'),
               extra: { isSmallSys: true, api: this.config.api, model: this.config.model, tool_invocations: invocations,
                 mytavern: { schemaVersion: 1, id: crypto.randomUUID(), responseId, operationId, intermediate: true, audit: calls } } };
@@ -1125,13 +1181,19 @@ export class ChatSession {
             this.ui?.added(this.messages.length - 1);
             await this.events.emit(tavern_events.TOOL_CALLS_RENDERED, invocations);
           }
+          const last = this.messages.at(-1);
+          const latest = last?.extra?.tool_invocations && last.variables ? last : currentTarget;
           const next: ChatMessage = { name: this.charName, is_user: false, mes: '', send_date: started,
             ...(this.config.messageAvatar ? { original_avatar: this.config.messageAvatar, force_avatar: `/thumbnail?type=avatar&file=${encodeURIComponent(this.config.messageAvatar)}` } : {}),
-            variables: cloneDeep(this.messages.at(-1)?.extra?.tool_invocations && this.messages.at(-1)?.variables ? this.messages.at(-1)!.variables : currentTarget.variables),
+            variables: cloneDeep(latest.variables),
             extra: { ...cloneDeep(currentTarget.extra), api: this.config.api, model: this.config.model, mytavern: { schemaVersion: 1, id: responseId, responseId, operationId, audit: calls.some(c => c.stealth) ? calls : undefined } } };
-          // Keep the response candidate's swipe arrays at its final narrative message.
-          if (type === 'swipe') {
-            next.swipes = currentTarget.swipes; next.swipe_info = currentTarget.swipe_info; next.swipe_id = currentTarget.swipe_id;
+          // the thinking belonged to the step just recorded, not to the next one
+          delete next.extra!.reasoning; delete next.extra!.reasoning_signature; delete next.extra!.reasoning_duration;
+          if (carried) {
+            // every swipe's variables come along; the shown one's are the latest
+            Object.assign(next, carried);
+            const vars = getMessageVariables(latest);
+            if (vars) setMessageVariables(next, cloneDeep(vars));
           }
           this.messages.push(next); currentTarget = next; targetIndex = this.messages.length - 1; currentBase = '';
           this.ui?.added(targetIndex);
@@ -1145,7 +1207,8 @@ export class ChatSession {
       const text = final?.mes ?? '';
       if (final) {
         final.extra ??= {};
-        if (!text) { final.is_system = true; final.name = 'SillyTavern System'; }
+        // An empty reply (stopped, or ended by a stealth tool) is hidden, unless it holds other swipes to go back to.
+        if (!text && !final.extra.inline_image && (final.swipes?.length ?? 0) <= 1) { final.is_system = true; final.name = 'SillyTavern System'; }
         final.extra.agent = { layout: 'conversation', usage: result.usage, lore: snapshot.plan.lore.activated.map(loreId) };
         final.gen_started = started; final.gen_finished = new Date().toISOString();
         syncSwipe(final);
@@ -1184,7 +1247,6 @@ export class ChatSession {
           } else { this.messages.splice(targetIndex, 1); this.ui?.removed(targetIndex, 1); }
         } else if (type === 'swipe') {
           this.deleteSwipe(targetIndex, swipeId, false);
-          this.ui?.updated(targetIndex);
         } else if (type === 'continue') {
           target.mes = continueOriginal;
           this.ui?.updated(targetIndex);
@@ -1221,24 +1283,29 @@ export class ChatSession {
 
   // ---- swipes / edits ------------------------------------------------------------------------
 
+  /** Whether swiping goes past the last swipe and generates a new one (only for the last reply, not the greeting, like ST). */
+  swipeGenerates(index: number, direction: 'left' | 'right'): boolean {
+    const msg = this.messages[index];
+    return direction === 'right' && !!msg && !msg.is_user && !this.generating && index === this.messages.length - 1 && index !== 0
+      && swipeIndex(msg) >= (msg.swipes?.length ?? 1) - 1;
+  }
+
   async swipe(index: number, direction: 'left' | 'right'): Promise<void> {
     const msg = this.messages[index];
     if (!msg || msg.is_user || this.generating) return;
     ensureSwipes(msg);
     const cur = swipeIndex(msg);
+    if (this.swipeGenerates(index, direction)) {
+      await this.events.emit(tavern_events.MESSAGE_SWIPED, index);
+      await this.generate('swipe');
+      return;
+    }
     if (direction === 'left') {
       if (cur === 0) return;
       selectSwipe(msg, cur - 1);
     } else if (cur < msg.swipes!.length - 1) {
       selectSwipe(msg, cur + 1);
-    } else {
-      // past the last swipe: generate a new one (only for the last message, like ST)
-      if (index !== this.messages.length - 1) return;
-      if (index === 0) return;
-      await this.events.emit(tavern_events.MESSAGE_SWIPED, index);
-      await this.generate('swipe');
-      return;
-    }
+    } else return;
     this.touch();
     this.ui?.reloaded();
     await this.events.emit(tavern_events.MESSAGE_SWIPED, index);
@@ -1256,9 +1323,13 @@ export class ChatSession {
     await this.events.emit(tavern_events.MESSAGE_SWIPED, index);
   }
 
+  /** Delete a swipe; with `emit` false, ST's events are left to the caller (the view is still updated). */
   deleteSwipe(index: number, swipeId: number, emit = true): void {
     const msg = this.messages[index];
     if (!msg?.swipes || msg.swipes.length <= 1) return;
+    syncSwipe(msg);
+    const shown = msg.extra?.mytavern?.operationId;
+    const deleted = msg.swipe_info?.[swipeId]?.extra?.mytavern;
     msg.swipes.splice(swipeId, 1);
     msg.swipe_info?.splice(swipeId, 1);
     if (Array.isArray(msg.variables)) msg.variables.splice(swipeId, 1);
@@ -1266,12 +1337,18 @@ export class ChatSession {
     msg.swipe_id = next;
     msg.mes = msg.swipes[next];
     if (msg.swipe_info?.[next]?.extra) msg.extra = cloneDeep(msg.swipe_info[next].extra);
+    // the steps and tool floors of the deleted reply candidate go with it
+    const records = new Set(deleted?.operationId ? replyRecords(this.messages, deleted.id, op => op === deleted.operationId) : []);
+    const dropped = this.dropMessages(m => records.has(m));
+    const at = this.messages.indexOf(msg);
     this.touch();
+    // another candidate's steps are shown now
+    if (dropped || msg.extra?.mytavern?.operationId !== shown) this.ui?.reloaded();
+    else this.ui?.updated(at);
     if (emit) {
-      this.ui?.updated(index);
       void (async () => {
-        await this.events.emit(tavern_events.MESSAGE_SWIPE_DELETED, { messageId: index, swipeId, newSwipeId: next });
-        await this.events.emit(tavern_events.MESSAGE_UPDATED, index);
+        await this.events.emit(tavern_events.MESSAGE_SWIPE_DELETED, { messageId: at, swipeId, newSwipeId: next });
+        await this.events.emit(tavern_events.MESSAGE_UPDATED, at);
       })();
     }
   }
@@ -1303,10 +1380,61 @@ export class ChatSession {
   async deleteMessages(from: number, count = 1): Promise<void> {
     if (from < 0 || from >= this.messages.length) return;
     const n = Math.min(count, this.messages.length - from);
-    this.messages.splice(from, n);
+    const removed = new Set(this.removedBy(from, n));
+    this.dropMessages(m => removed.has(m));
     this.touch();
-    this.ui?.removed(from, n);
+    if (removed.size > n) this.ui?.reloaded();
+    else this.ui?.removed(from, n);
     await this.events.emit(tavern_events.MESSAGE_DELETED, this.messages.length);
+  }
+
+  /**
+   * The messages deleteMessages(from, count) removes. A deleted reply takes along the steps and tool
+   * floors of its other swipes: with the reply gone, nothing tells them from the shown swipe's, and
+   * all of them would count as active.
+   */
+  removedBy(from: number, count = 1): ChatMessage[] {
+    if (from < 0 || from >= this.messages.length) return [];
+    const range = this.messages.slice(from, from + Math.max(0, count));
+    const others = range.flatMap(m => {
+      const meta = m.extra?.mytavern;
+      return meta && !meta.intermediate ? replyRecords(this.messages, meta.id, op => op !== meta.operationId) : [];
+    });
+    return [...new Set([...range, ...others])];
+  }
+
+  /** The messages regenerating replaces: the last reply, every step and swipe of it. */
+  regenerateTarget(): ChatMessage[] {
+    const last = this.messages.at(-1);
+    if (!last || last.is_user || this.messages.length <= 1) return [];
+    const id = last.extra?.mytavern?.id;
+    return [last, ...(id ? this.messages.filter(m => m !== last && m.extra?.mytavern?.responseId === id) : [])];
+  }
+
+  /** The swipe of reply `index` shown: the message with its steps and tool floors. */
+  shownSwipe(index: number): ChatMessage[] {
+    const msg = this.messages[index];
+    const meta = msg?.extra?.mytavern;
+    if (!msg) return [];
+    return [msg, ...(meta && !meta.intermediate ? replyRecords(this.messages, meta.id, op => op === meta.operationId) : [])];
+  }
+
+  /** The tool call running now: what it writes to world books, presets and cards is recorded on it. */
+  get activeToolCall(): AgentToolCall | undefined {
+    return this.streaming?.activeTool;
+  }
+
+  /** Aborts when the generation running now stops. */
+  get generationSignal(): AbortSignal | undefined {
+    return this.abort?.signal ?? undefined;
+  }
+
+  /** Remove the messages that match, keeping the rest in order; returns how many went. */
+  private dropMessages(test: (m: ChatMessage) => boolean): number {
+    const kept = this.messages.filter(m => !test(m));
+    const dropped = this.messages.length - kept.length;
+    if (dropped) this.messages.splice(0, this.messages.length, ...kept);
+    return dropped;
   }
 
   async moveMessage(index: number, direction: -1 | 1): Promise<void> {
@@ -1351,5 +1479,6 @@ export function createGreetingMessage(character: Character, substitute: (s: stri
     msg.swipe_id = 0;
     msg.swipe_info = swipes.map(() => ({ send_date: now, extra: {} }));
   }
+  messageContext(msg);
   return msg;
 }

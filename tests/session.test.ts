@@ -7,6 +7,7 @@ import { getMessageVariables } from '../src/core/st/chat';
 import type { LLMRequest, LLMStreamEvent } from '../src/core/llm/types';
 import type { Character, ChatMessage, Preset } from '../src/core/st/types';
 import { branchMessages } from '../src/core/st/history';
+import { changesOf, recordChange, valueHash } from '../src/core/agent/changes';
 
 const preset: Preset = {
   prompts: [
@@ -232,6 +233,109 @@ describe('conversation lifecycle', () => {
     await session.send('dragon');
     await session.generate('regenerate');
     expect((await session.preview()).messages.some(m => m.role === 'tool')).toBe(false);
+  });
+
+  const say = (text: string): LLMStreamEvent[] => [{ type: 'text', delta: text }, { type: 'done' }];
+  const textThenCall = (text: string, name: string, id: string): LLMStreamEvent[] => [{ type: 'text', delta: text }, ...call(name, id)];
+  const toolIds = async (session: ChatSession) => (await session.preview()).messages.filter(m => m.role === 'tool').map(m => m.tool_call_id);
+
+  it('a swipe whose first step writes text keeps the swipes on the final message alone', async () => {
+    const { stream } = scriptedStream([textThenCall('Look A', 'lore_read', 'old'), say('Final A'), textThenCall('Look B', 'roll_dice', 'new'), say('Final B')]);
+    const { session } = makeSession(stream);
+    await session.send('dragon');
+    await session.generate('swipe');
+    const reply = session.messages.at(-1)!;
+    const step = session.messages.findIndex(m => m.mes === 'Look B');
+    expect(session.messages[step].swipes).toEqual(['Look B']);
+    expect(reply.swipes).toEqual(['Final A', 'Final B']);
+    await session.editMessage(step, 'Look B, edited');
+    expect(reply.swipes).toEqual(['Final A', 'Final B']);
+    await session.setSwipe(session.messages.length - 1, 0);
+    expect(await toolIds(session)).toEqual(['old']);
+  });
+
+  it('deleting a swipe of an agent reply deletes that swipe\'s steps and tool floors', async () => {
+    const { stream } = scriptedStream([call('lore_read', 'old'), say('Final A'), textThenCall('Look B', 'roll_dice', 'new'), say('Final B')]);
+    const { session } = makeSession(stream);
+    await session.send('dragon');
+    await session.generate('swipe');
+    session.deleteSwipe(session.messages.length - 1, 1);
+    expect(session.messages.map(m => m.mes)).toEqual(['Halt!', 'dragon', expect.stringContaining('lore_read'), 'Final A']);
+    expect(await toolIds(session)).toEqual(['old']);
+  });
+
+  it('deleting the final message of a swiped agent reply drops the steps of its other swipes', async () => {
+    const { stream } = scriptedStream([call('lore_read', 'old'), say('Final A'), call('roll_dice', 'new'), say('Final B')]);
+    const { session } = makeSession(stream);
+    await session.send('dragon');
+    await session.generate('swipe');
+    await session.deleteMessages(session.messages.length - 1, 1);
+    expect(session.messages).toHaveLength(3);
+    expect(await toolIds(session)).toEqual(['new']);
+  });
+
+  it('records of a reply with no final message count only for its latest swipe', async () => {
+    const { stream } = scriptedStream([call('lore_read', 'old'), say('Final A'), call('roll_dice', 'new'), say('Final B')]);
+    const { session } = makeSession(stream);
+    await session.send('dragon');
+    await session.generate('swipe');
+    // as a script deleting the message directly, or between two steps of a swipe
+    session.messages.pop();
+    expect(await toolIds(session)).toEqual(['new']);
+  });
+
+  it('keeps what a tool call changes on the call, and names the messages each operation leaves behind', async () => {
+    let session!: ChatSession;
+    const { stream } = scriptedStream([call('write', 'w1'), say('Final A'), call('write', 'w2'), say('Final B')]);
+    ({ session } = makeSession(stream, { extraTools: () => [{ name: 'write', description: '', parameters: {}, run: () => {
+      const vars = (session.header.chat_metadata.variables ??= {});
+      vars.todo = [...(vars.todo ?? []), 'step'];
+      // as the app records a write to a world book
+      recordChange(session.activeToolCall!, { resource: { kind: 'world', name: 'W' }, type: 'edit', values: [] });
+      return 'ok';
+    } }] }));
+    await session.send('go');
+    const calls = session.messages.find(m => m.extra?.tool_invocations)?.extra?.mytavern?.audit;
+    expect(calls?.[0].changes?.map(c => c.resource.kind)).toEqual(['world', 'chatvars']);
+    expect(calls?.[0].changes?.[1].values).toEqual([{ path: ['todo'], had: false, after: valueHash(['step']) }]);
+    expect(session.activeToolCall).toBeUndefined();
+    await session.generate('swipe');
+    const reply = session.messages.length - 1;
+    // a new swipe replaces the shown one's; regenerating drops every swipe's
+    expect(changesOf(session.shownSwipe(reply)).map(c => c.resource.kind)).toEqual(['world', 'chatvars']);
+    expect(changesOf(session.regenerateTarget(), { swipes: true })).toHaveLength(4);
+    // deleting the reply keeps the shown swipe's tool floor and drops the other swipe's
+    expect(session.removedBy(reply, 1)).toHaveLength(2);
+    expect(changesOf(session.removedBy(reply, 1), { swipes: true }).map(c => c.at)).toEqual(changesOf(session.messages.slice(2, 3)).map(c => c.at));
+  });
+
+  it('continuing a swiped reply into tool calls keeps its swipes on the final message', async () => {
+    const { stream } = scriptedStream([say('First'), say('Second'), textThenCall(' more', 'roll_dice', 'c'), say('Tail')]);
+    const { session } = makeSession(stream);
+    await session.send('dragon');
+    await session.generate('swipe');
+    await session.generate('continue');
+    const reply = session.messages.at(-1)!;
+    expect(reply.swipes).toEqual(['First', 'Tail']);
+    expect(session.messages.find(m => m.mes === 'Second more')?.swipes).toEqual(['Second more']);
+    await session.setSwipe(session.messages.length - 1, 0);
+    expect(reply.mes).toBe('First');
+    const preview = await session.preview();
+    expect(preview.messages.some(m => m.role === 'tool' || String(m.content).includes('Second more'))).toBe(false);
+  });
+
+  it('a swipe stopped after its tool calls stays a reply that can be swiped back', async () => {
+    let session: ChatSession;
+    const { stream } = scriptedStream([answer, call('stop')]);
+    ({ session } = makeSession(stream, { extraTools: () => [{ name: 'stop', description: '', parameters: {}, run: () => { session.stop(); return 'stopped'; } }] }));
+    await session.send('dragon');
+    await session.generate('swipe');
+    const reply = session.messages.at(-1)!;
+    expect(reply.is_system).toBeFalsy();
+    expect(reply.swipes).toHaveLength(2);
+    await session.swipe(session.messages.length - 1, 'left');
+    expect(reply.mes).toBe('Answer');
+    expect(reply.is_system).toBeFalsy();
   });
 
   it('editing old user content never regenerates or deletes later messages; branches copy attachments', async () => {
@@ -486,7 +590,7 @@ describe('shared in-chat lifecycles', () => {
     expect(requests[1].messages.some(m => m.content.includes('LORE activate'))).toBe(false);
   });
 
-  it.each(['turn', 'persistent'] as const)('applies %s lifecycle to green entries independently of stored position and identity', async lifecycle => {
+  it.each(['turn', 'persistent'] as const)('applies %s lifecycle and identity to green entries independently of stored position and depth', async lifecycle => {
     const { stream, requests } = scriptedStream([call, answer]);
     const { session, events } = makeSession(stream);
     session.books.push({ name: 'GreenLifecycle', source: 'chat', entries: [normalizeWorldEntry({ uid: 0,
@@ -497,7 +601,7 @@ describe('shared in-chat lifecycles', () => {
       for (const m of green(data)) if (!m.frozen) m.content += ' rendered';
     });
     await session.send('activate first');
-    expect(green(requests[0]).map(m => [m.role, m.content])).toEqual([['system', '1GREEN activate first rendered']]);
+    expect(green(requests[0]).map(m => [m.role, m.content])).toEqual([['assistant', '1GREEN activate first rendered']]);
     expect(requests[0].messages.indexOf(green(requests[0])[0])).toBeGreaterThan(requests[0].messages.findIndex(m => m.content === 'activate first'));
     expect(green(requests[1]).map(m => m.content)).toEqual(['1GREEN activate first rendered']);
     expect(green(requests[1]).every(m => m.frozen)).toBe(true);

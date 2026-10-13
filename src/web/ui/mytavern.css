@@ -54,88 +54,40 @@ body.mt-delete-mode #chat .mes.selected {
   opacity: 0.75;
 }
 
-/* agent process: a pill like ST's reasoning header, the calls as a timeline when opened */
-.mt_process {
-  margin-right: var(--mes-right-spacing, 0);
+/* agent process: shared colors of the three styles */
+.mes {
+  --mt-line: color-mix(in srgb, var(--SmartThemeBodyColor) 14%, transparent);
+  --mt-fill: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, transparent);
+  --mt-muted: color-mix(in srgb, var(--SmartThemeBodyColor) 55%, transparent);
+  --mt-green: #5cbf7e;
+  --mt-red: var(--fullred, #d9534f);
+  --mt-amber: #e2a64a;
+}
+.mt_cc,
+.mt_process,
+.mt_st {
   text-align: initial;
 }
-.mt_process_header {
+.mt_cc summary,
+.mt_process summary,
+.mt_st summary {
   list-style: none;
   cursor: pointer;
   user-select: none;
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5em;
-  max-width: 100%;
-  margin: 0.25em 2px;
-  padding: 5px 14px;
-  padding-right: calc(0.7em + 18px);
-  border-radius: 5px;
-  background-color: var(--grey30, rgba(128, 128, 128, 0.3));
-  font-size: calc(var(--mainFontSize) * 0.9);
 }
-.mt_process_header::-webkit-details-marker {
+.mt_cc summary::-webkit-details-marker,
+.mt_process summary::-webkit-details-marker,
+.mt_st summary::-webkit-details-marker {
   display: none;
 }
-.mt_process_title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.mt_process_shimmer {
+  background: linear-gradient(90deg, var(--mt-muted, currentColor) 40%, var(--SmartThemeBodyColor) 50%, var(--mt-muted, currentColor) 60%) 0 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: mt-process-shimmer 2s linear infinite;
 }
-.mt_process_failed {
-  color: var(--warning, #e0a030);
-  white-space: nowrap;
-}
-.mt_process_arrow {
-  position: absolute;
-  top: 50%;
-  right: 9px;
-  transform: translateY(-50%);
-  font-size: calc(var(--mainFontSize) * 0.7);
-}
-.mt_process:not([open]) .mt_process_arrow {
-  transform: translateY(-50%) rotate(180deg);
-}
-.mt_process_steps {
-  margin: 4px 0 6px 14px;
-  padding-left: 10px;
-  border-left: 2px solid var(--SmartThemeBorderColor);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.mt_process_call > summary {
-  list-style: none;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 0.5em;
-  min-width: 0;
-  font-size: calc(var(--mainFontSize) * 0.85);
-}
-.mt_process_call > summary::-webkit-details-marker {
-  display: none;
-}
-.mt_process_name {
-  white-space: nowrap;
-}
-.mt_process_args {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  opacity: 0.6;
-}
-.mt_process_io {
-  margin: 2px 0 6px 1.75em;
-  font-size: calc(var(--mainFontSize) * 0.8);
-}
-.mt_process_io small {
-  opacity: 0.6;
-}
+@keyframes mt-process-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 .mt_process_reasoning {
   font-size: calc(var(--mainFontSize) * 0.85);
   opacity: 0.85;
@@ -145,81 +97,620 @@ body.mt-delete-mode #chat .mes.selected {
 .mt_process_reasoning > :last-child {
   margin-bottom: 0;
 }
-.mt_process_io pre {
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 240px;
-  overflow: auto;
-  margin: 2px 0 4px;
+
+/* ---- 逐行, like Claude Code: a timeline with a dot per thinking, call and text, IN / OUT boxes ---- */
+.mes {
+  /* code text: monospace for Latin, the chat font for CJK (a generic monospace CJK fallback spaces it out) */
+  --mt-mono: Consolas, 'Noto Sans Mono', 'Courier New', var(--mainFontFamily, sans-serif);
+  /* the centre of the avatar column, from the left edge of .mes_block's content */
+  --mt-rail-x: calc(var(--avatar-base-width, 50px) / -2 - 10px);
 }
-/* line by line: a terminal-like transcript, one line per thinking/call with the result under it */
 .mt_cc {
-  font-family: var(--monoFontFamily, monospace);
-  font-size: calc(var(--mainFontSize) * 0.85);
-  text-align: initial;
-  margin: 0.25em 0;
   display: flex;
   flex-direction: column;
-  gap: 0.35em;
+  font-size: calc(var(--mainFontSize) * 0.9);
+  font-weight: 400;
 }
-.mt_cc_item > summary {
-  list-style: none;
-  cursor: pointer;
-  display: grid;
-  grid-template-columns: 1.4em minmax(0, 1fr);
+.mt_cc_item {
+  position: relative;
+  padding: 0.8em 0 0.8em 1.6em;
 }
-.mt_cc_item > summary::-webkit-details-marker {
+/* on its own (stealth calls above a reply): a short rail of its own */
+.mt_cc_item::before {
+  content: '';
+  position: absolute;
+  left: 0.35em;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background-color: var(--mt-line);
+}
+.mt_cc_item::after {
+  content: '';
+  position: absolute;
+  left: calc(0.35em - 3.5px);
+  top: calc(0.8em + 0.75em - 3.5px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--mt-muted);
+}
+.mt_cc_item[data-status='completed']::after { background-color: var(--mt-green); }
+.mt_cc_item[data-status='failed']::after { background-color: var(--mt-red); }
+.mt_cc_item[data-status='cancelled']::after,
+.mt_cc_item[data-status='denied']::after { background-color: var(--mt-amber); }
+.mt_cc_item[data-status='running']::after,
+.mt_cc_item[data-status='streaming']::after { animation: mt-cc-blink 1s steps(2, start) infinite; }
+@keyframes mt-cc-blink { to { visibility: hidden; } }
+
+/* an agent round, like a Claude Code turn: the avatar and name on top, then one dot per thinking, tool call
+   and text in the avatar column, joined by a rail from the first dot to the last (marked by the renderer) */
+.mes[data-mt-render='lines'].mt_round {
+  --mt-dot-y: calc(0.8em + 0.75em);
+}
+.mes[data-mt-render='lines'].mt_round:not(.mt_head) .mesAvatarWrapper {
+  display: none !important;
+}
+.mes[data-mt-render='lines'].mt_round.mt_head .mesAvatarWrapper {
+  display: block !important;
+  position: absolute;
+  top: 10px;
+  left: 10px;
+}
+.mes[data-mt-render='lines'].mt_round .mes_block {
+  padding-left: calc(var(--avatar-base-width, 50px) + 10px);
+}
+/* the name beside the avatar, the round's content under both */
+.mes[data-mt-render='lines'].mt_round.mt_head .ch_name {
+  min-height: var(--avatar-base-height, 50px);
+  align-items: center;
+}
+.mes[data-mt-render='lines'].mt_round .mt_agent {
+  margin: 0;
+  gap: 0;
+}
+/* thinking: a quiet line like "Thought for 1s", opening into the thoughts */
+.mes[data-mt-render='lines'].mt_round .mes_reasoning_details {
+  --mt-dot-y: calc(0.7em + 0.7em);
+}
+.mes[data-mt-render='lines'].mt_round .mes_reasoning_header {
+  margin: 0;
+  padding: 0.7em 0;
+  background: none;
+  color: var(--mt-muted);
+  font-weight: 400;
+}
+.mes[data-mt-render='lines'].mt_round .mes_reasoning_header:hover,
+.mes[data-mt-render='lines'].mt_round .mes_reasoning_details[open] .mes_reasoning_header {
+  color: var(--SmartThemeBodyColor);
+}
+.mes[data-mt-render='lines'].mt_round .mes_reasoning_arrow {
   display: none;
 }
-.mt_cc_mark {
-  grid-column: 1;
+.mes[data-mt-render='lines'].mt_round .mes_reasoning {
+  margin-bottom: 0.4em;
+  padding: 0;
+  border-left: none;
+  font-style: italic;
+  opacity: 0.85;
 }
-.mt_cc_line,
-.mt_cc_result {
-  grid-column: 2;
+.mes[data-mt-render='lines'].mt_round .mes_text {
+  --mt-dot-y: calc(0.7em + 0.8em);
+  padding-top: 0.7em;
+  padding-bottom: 0.7em;
+}
+.mes[data-mt-render='lines'].mt_round .mt_dot {
+  position: relative;
+}
+.mes[data-mt-render='lines'].mt_round .mt_cc_item.mt_dot {
+  padding-left: 0;
+}
+.mes[data-mt-render='lines'].mt_round .mt_dot::before,
+.mes[data-mt-render='lines'].mt_round .mt_dot::after {
+  content: '';
+  position: absolute;
+}
+.mes[data-mt-render='lines'].mt_round .mt_dot::before {
+  left: calc(var(--mt-rail-x) - 0.5px);
+  top: 0;
+  bottom: 0;
+  height: auto;
+  width: 1px;
+  background-color: var(--mt-line);
+}
+.mes[data-mt-render='lines'].mt_round .mt_dot.mt_first::before {
+  top: var(--mt-dot-y);
+}
+.mes[data-mt-render='lines'].mt_round .mt_dot.mt_last::before {
+  bottom: auto;
+  height: var(--mt-dot-y);
+}
+.mes[data-mt-render='lines'].mt_round .mt_dot.mt_first.mt_last::before {
+  display: none;
+}
+.mes[data-mt-render='lines'].mt_round .mt_dot::after {
+  left: calc(var(--mt-rail-x) - 3.5px);
+  top: calc(var(--mt-dot-y) - 3.5px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.mes[data-mt-render='lines'].mt_round .mes_text.mt_dot::after {
+  background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 70%, transparent);
+}
+.mes[data-mt-render='lines'].mt_round .mes_reasoning_details.mt_dot::after {
+  background-color: var(--mt-muted);
+}
+
+.mt_cc_head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7em;
+  min-width: 0;
+  font-size: 0.9em;
+  /* the line box stays 1.5em of the item, so the dot still sits on it */
+  line-height: calc(1.5 / 0.9);
+}
+.mt_cc_head > b {
+  flex: none;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 88%, transparent);
+}
+.mt_cc_args {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mt-mono);
+  font-size: 0.92em;
+  color: var(--mt-muted);
+}
+.mt_cc_tag {
+  flex: none;
+  font-size: 0.85em;
+}
+.mt_cc_thinking > summary {
+  color: var(--mt-muted);
+}
+.mt_cc_thinking > summary:hover,
+.mt_cc_thinking[open] > summary {
+  color: var(--SmartThemeBodyColor);
+}
+.mt_cc_reasoning {
+  margin-top: 0.3em;
+  font-style: italic;
+}
+.mt_cc_io {
+  margin-top: 0.45em;
+  border: 1px solid var(--mt-line);
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: pointer;
+  font-family: var(--mt-mono);
+  font-size: 0.8em;
+  font-weight: 400;
+  line-height: 1.55;
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 80%, transparent);
+  background-color: color-mix(in srgb, var(--SmartThemeBlurTintColor, #000) 40%, transparent);
+}
+.mt_cc_row {
+  display: grid;
+  grid-template-columns: 3.4em minmax(0, 1fr);
+}
+.mt_cc_row + .mt_cc_row {
+  border-top: 1px solid var(--mt-line);
+}
+.mt_cc_label {
+  padding: 0.45em 0 0.45em 0.8em;
+  font-size: 0.8em;
+  letter-spacing: 0.05em;
+  color: var(--mt-muted);
+}
+.mt_cc .mt_cc_row pre {
+  margin: 0;
+  padding: 0.4em 0.8em 0.4em 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: initial;
+  font: inherit;
+}
+.mt_cc .mt_cc_out pre {
+  margin: 0.35em 0.4em 0.35em 0;
+  padding: 0.3em 0.6em;
+  border-radius: 4px;
+  background-color: var(--mt-fill);
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 62%, transparent);
+}
+.mt_cc_item[data-status='failed'] .mt_cc_out pre {
+  color: var(--mt-red);
+}
+/* long text: a few lines with a fade, the whole of it once opened */
+.mt_cc_in[data-long] pre { max-height: calc(1.55em * 3 + 0.8em); }
+.mt_cc_out[data-long] pre { max-height: calc(1.55em * 4 + 0.6em); }
+/* pictures a tool returned (tool-pictures.ts) */
+.mt_tool_pictures { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
+.mt_tool_pictures img { display: block; max-width: min(240px, 100%); max-height: 180px; border-radius: 6px; border: 1px solid var(--SmartThemeBorderColor, rgba(127, 127, 127, .4)); object-fit: contain; }
+.mt_cc_row[data-long] pre {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+/* still being written: the cut shows the newest lines, fading out at the top */
+.mt_cc_row[data-long][data-tail] pre {
+  -webkit-mask-image: linear-gradient(to top, #000 55%, transparent);
+  mask-image: linear-gradient(to top, #000 55%, transparent);
+}
+.mt_cc_io.mt_open .mt_cc_row[data-long] pre {
+  max-height: 60vh;
+  overflow: auto;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/* ---- 折叠块, like Claude desktop: a quiet line per step that opens into a card of calls ---- */
+.mt_process {
+  margin-right: var(--mes-right-spacing, 0);
+}
+.mt_process_header {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  max-width: 100%;
+  padding: 3px 0;
+  color: var(--mt-muted);
+  transition: color 0.15s;
+}
+.mt_process_header:hover,
+.mt_process[open] > .mt_process_header {
+  color: var(--SmartThemeBodyColor);
+}
+.mt_process_title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mt_cc_item[open] .mt_cc_line {
-  white-space: normal;
-  word-break: break-word;
+.mt_process_title .mt_process_args {
+  margin-left: 0.5em;
 }
-.mt_cc_result {
-  opacity: 0.6;
+.mt_process_failed {
+  flex: none;
+  color: var(--mt-red);
+  white-space: nowrap;
 }
-.mt_cc_item[data-status='completed'] .mt_cc_mark { color: #5cbf7e; }
-.mt_cc_item[data-status='failed'] .mt_cc_mark,
-.mt_cc_item[data-status='failed'] .mt_cc_result { color: var(--fullred, #d9534f); opacity: 1; }
-.mt_cc_item[data-status='cancelled'] .mt_cc_mark { color: #e2a64a; }
-.mt_cc_item[data-status='running'] .mt_cc_mark { animation: mt-cc-blink 1s steps(2, start) infinite; }
-.mt_cc_thinking .mt_cc_mark,
-.mt_cc_thinking .mt_cc_line { opacity: 0.6; font-style: italic; }
-@keyframes mt-cc-blink { to { visibility: hidden; } }
-.mt_cc_body {
-  margin: 2px 0 4px 1.4em;
-  padding-left: 0.8em;
-  border-left: 1px solid var(--SmartThemeBorderColor);
+.mt_process .mt_process_arrow {
+  flex: none;
+  font-size: 0.7em;
+  color: inherit;
+  opacity: 0.7;
+  transition: transform 0.15s;
 }
-.mt_cc_body pre {
+.mt_process[open] > summary > .mt_process_arrow,
+.mt_process_call[open] > summary > .mt_process_arrow {
+  transform: rotate(90deg);
+}
+.mt_process_steps {
+  margin: 4px 0 10px;
+  border: 1px solid var(--mt-line);
+  border-radius: 12px;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--SmartThemeBlurTintColor, #000) 30%, transparent);
+}
+.mt_process_call + .mt_process_call {
+  border-top: 1px solid var(--mt-line);
+}
+.mt_process_call > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  min-width: 0;
+  padding: 0.5em 0.9em;
+  color: var(--mt-muted);
+  transition: color 0.15s, background-color 0.15s;
+}
+.mt_process_call > summary:hover,
+.mt_process_call[open] > summary {
+  color: var(--SmartThemeBodyColor);
+  background-color: var(--mt-fill);
+}
+.mt_process_name {
+  flex: none;
+  white-space: nowrap;
+}
+.mt_process_args {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.7;
+}
+.mt_process_call > summary > .mt_process_arrow {
+  margin-left: auto;
+}
+.mt_process_spin {
+  font-size: 0.8em;
+}
+.mt_process_io {
+  padding: 0.3em 0.9em 0.9em;
+  font-family: var(--mt-mono);
+  font-size: calc(var(--mainFontSize) * 0.8);
+  line-height: 1.5;
+}
+.mt_process_single > .mt_process_io {
+  padding: 0.8em 0.9em;
+}
+.mt_process .mt_process_in,
+.mt_process .mt_process_out {
+  margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 240px;
+  text-align: initial;
+  font: inherit;
   overflow: auto;
-  margin: 2px 0 4px;
 }
-.mt_cc_body.mt_process_reasoning {
-  font-family: var(--mainFontFamily, inherit);
+.mt_process .mt_process_in {
+  max-height: 200px;
+  padding: 0.6em 0.8em;
+  border: 1px solid var(--mt-line);
+  border-radius: 8px;
+  background-color: var(--mt-fill);
+}
+.mt_process_prompt {
+  color: var(--SmartThemeQuoteColor);
+}
+.mt_process_prompt::before {
+  content: '$ ';
+  color: var(--mt-muted);
+}
+.mt_process .mt_process_out {
+  max-height: 280px;
+  margin-top: 0.7em;
+  padding: 0 0.2em;
+  border: none;
+  background: none;
+}
+.mt_process_thinking > .mt_process_reasoning {
+  padding: 0.3em 0.9em 0.9em;
+}
+/* a reply's own thinking (ST's reasoning block) in the same look: a quiet line opening into a card */
+.mes[data-mt-render='block'] .mes_reasoning_header {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  margin: 0;
+  padding: 3px 0;
+  border-radius: 0;
+  background: none;
+  color: var(--mt-muted);
+  font-size: calc(var(--mainFontSize) * 0.85);
+  font-weight: 400;
+  transition: color 0.15s;
+}
+.mes[data-mt-render='block'] .mes_reasoning_header:hover,
+.mes[data-mt-render='block'] .mes_reasoning_details[open] .mes_reasoning_header {
+  color: var(--SmartThemeBodyColor);
+}
+.mes[data-mt-render='block'] .mes_reasoning_details .mes_reasoning_arrow {
+  position: static;
+  flex: none;
+  opacity: 0.7;
+  transform: rotate(180deg);
+  transition: transform 0.15s;
+}
+.mes[data-mt-render='block'] .mes_reasoning_details:not([open]) .mes_reasoning_arrow {
+  transform: rotate(90deg);
+}
+.mes[data-mt-render='block'] .mes_reasoning_details[data-state='thinking'] .mes_reasoning_header_title {
+  background: linear-gradient(90deg, var(--mt-muted) 40%, var(--SmartThemeBodyColor) 50%, var(--mt-muted) 60%) 0 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: mt-process-shimmer 2s linear infinite;
+}
+.mes[data-mt-render='block'] .mes_reasoning {
+  margin: 4px 0 10px;
+  padding: 0.6em 0.9em;
+  max-height: 320px;
+  border: 1px solid var(--mt-line);
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--SmartThemeBlurTintColor, #000) 30%, transparent);
+  font-size: calc(var(--mainFontSize) * 0.85);
+}
+
+/* ---- SillyTavern 式: a bar like ST's reasoning header, a quote-ruled list of calls under it ---- */
+.mt_st {
+  margin-right: var(--mes-right-spacing, 0);
+}
+.mt_st_header {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  margin: 0.5em 2px;
+  padding: 7px 14px;
+  padding-right: calc(0.7em + 14px);
+  border-radius: 5px;
+  background-color: var(--grey30, rgb(75, 75, 75));
+  font-size: calc(var(--mainFontSize) * 0.9);
+}
+.mt_st_header > .fa-fw {
+  color: var(--SmartThemeQuoteColor);
+}
+.mt_st_title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mt_st_failed {
+  flex: none;
+  color: var(--mt-red);
+}
+.mt_st .mt_st_arrow {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  transform: translateY(-50%);
+  font-size: calc(var(--mainFontSize) * 0.7);
+  color: inherit;
+}
+.mt_st:not([open]) .mt_st_arrow {
+  transform: translateY(-50%) rotate(180deg);
+}
+.mt_st_list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 2px 0.5em;
+  padding: 5px 5px 5px 14px;
+  border-left: 2px solid var(--SmartThemeQuoteColor);
+  border-radius: 2px;
+}
+.mt_st_call > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: calc(var(--mainFontSize) * 0.88);
+}
+.mt_st_call > summary:hover,
+.mt_st_call[open] > summary {
+  background-color: var(--black30a, rgba(0, 0, 0, 0.3));
+}
+.mt_st .mt_st_icon {
+  flex: none;
+  font-size: 0.85em;
+  color: var(--mt-muted);
+}
+.mt_st_call[data-status='completed'] .mt_st_icon { color: var(--mt-green); }
+.mt_st_call[data-status='failed'] .mt_st_icon { color: var(--mt-red); }
+.mt_st_call[data-status='cancelled'] .mt_st_icon,
+.mt_st_call[data-status='denied'] .mt_st_icon { color: var(--mt-amber); }
+.mt_st_thinking .fa-fw { color: var(--SmartThemeEmColor); }
+.mt_st_name {
+  flex: none;
+  padding: 0 8px;
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 5px;
+  background-color: var(--black30a, rgba(0, 0, 0, 0.3));
+  font-family: var(--mt-mono);
+  font-size: 0.9em;
+  color: var(--SmartThemeQuoteColor);
+}
+.mt_st_thinking .mt_st_name {
+  font-family: inherit;
+  color: var(--SmartThemeEmColor);
+}
+.mt_st_args {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-style: italic;
+  color: var(--SmartThemeEmColor);
 }
-/* a tool floor is only its process block, left-aligned like the reply it belongs to */
-.mes.toolCall.smallSysMes .mes_text:has(> .mt_process, > .mt_cc) {
+.mt_st_body {
+  margin: 2px 6px 6px calc(6px + 1.85em);
+  font-size: calc(var(--mainFontSize) * 0.85);
+}
+.mt_st_body > small {
+  display: block;
+  margin-top: 4px;
+  color: var(--SmartThemeEmColor);
+}
+.mt_st .mt_st_body pre {
+  margin: 2px 0 4px;
   text-align: initial;
 }
-.mes.toolCall.smallSysMes:has(.mt_process, .mt_cc) {
+.mt_st .mt_st_body pre code {
+  display: block;
+  max-height: 260px;
+  overflow: auto;
+  padding: 0.6em 0.8em;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* a tool floor is only its process block, lined up with the text of the reply it belongs to */
+.mes.toolCall.smallSysMes .mes_text:has(> .mt_process, > .mt_cc, > .mt_st) {
+  text-align: initial;
+}
+.mes.toolCall.smallSysMes:has(.mt_process, .mt_cc, .mt_st) {
+  padding: 0 10px !important;
+  margin-top: 0;
+  margin-bottom: 0;
+  border: none;
+  font-size: inherit;
+}
+.mes.toolCall.smallSysMes:not(.mt_head):has(.mt_process, .mt_cc, .mt_st) .mesAvatarWrapper {
+  display: none !important;
+}
+.mes.toolCall.smallSysMes:not(.mt_head):has(.mt_process, .mt_cc, .mt_st) .mes_block {
+  padding-left: calc(var(--avatar-base-width, 50px) + 10px);
+}
+/* the first tool floor of a round carries the character's avatar and name, like a reply */
+.mes.toolCall.smallSysMes.mt_head:has(.mt_process, .mt_cc, .mt_st) {
+  padding-top: 10px !important;
+}
+.mes.toolCall.smallSysMes.mt_head .mesAvatarWrapper {
+  display: block;
+}
+/* …as the character, not as a system message (no dimmed avatar, no "not sent to AI" ghost) */
+.mes.toolCall.mt_head .avatar {
+  opacity: 1;
+  filter: none;
+}
+.mes.toolCall.mt_head .mes_ghost {
+  display: none;
+}
+.mes.toolCall.smallSysMes.mt_head:not(:has(.edit_textarea)) .ch_name {
+  display: flex;
+}
+/* a tool floor's edit bar only moves or deletes it: no thinking to add, no copy (its call ids would repeat) */
+.mes.toolCall .mes_edit_add_reasoning,
+.mes.toolCall .mes_edit_copy {
+  display: none;
+}
+/* later text of the same agent reply continues under the first one, without avatar and name */
+.mes.mt_cont {
   padding-top: 0 !important;
-  padding-bottom: 0 !important;
+  margin-top: 0;
+  border-top: none;
+}
+/* keeps the avatar column's width so the text lines up, but not its height */
+.mes.mt_cont .mesAvatarWrapper > * {
+  visibility: hidden;
+  height: 0 !important;
+  min-height: 0;
+  overflow: hidden;
+}
+.mes.mt_cont .mes_block {
+  position: relative;
+}
+/* its buttons float at the top right and show on hover, instead of an empty name row */
+.mes.mt_cont .ch_name {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity var(--animation-duration, 125ms);
+}
+.mes.mt_cont .ch_name > .flex1 {
+  display: none;
+}
+.mes.mt_cont:hover .ch_name,
+.mes.mt_cont .ch_name:focus-within {
+  opacity: 1;
 }
 
 /* script buttons look like ST's quick reply bar (Tavern Helper puts them there) */
@@ -732,6 +1223,229 @@ input.mt-num {
   width: 100%;
 }
 
+/* prompt manager list: ST's promptmanager.css row styles, scoped so the unused prompts share them */
+.mt-pm {
+  width: 100%;
+  min-width: 0;
+}
+.mt-pm .caution {
+  color: var(--fullred);
+}
+/*
+ * Header, toolbar and unused prompts stay pinned while the order scrolls under them. The offset cancels ST's
+ * .scrollableInner top padding (0.5em), which would otherwise leave a strip above the bar where rows show through.
+ */
+.mt-pm-top {
+  position: sticky;
+  top: -0.5em;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+  padding-bottom: 0.5em;
+  border-bottom: 1px solid var(--SmartThemeBorderColor);
+  box-shadow: 0 8px 8px -8px rgba(0, 0, 0, 0.6);
+  background-color: var(--SmartThemeBlurTintColor);
+  backdrop-filter: blur(calc(var(--SmartThemeBlurStrength) * 2));
+}
+.mt-pm-header {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 0.5em;
+  padding: 0 0.25em;
+  color: var(--white50a);
+}
+.mt-pm-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25em;
+  padding: 0 0.25em;
+}
+.mt-pm-toolbar .menu_button {
+  height: 26px;
+  margin: 0;
+  font-size: 12px;
+}
+.mt-pm-toolbar .menu_button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.mt-pm-pool-drawer {
+  padding: 0 0.25em;
+}
+.mt-pm-pool-toggle small {
+  opacity: 0.7;
+  font-weight: normal;
+}
+/* a row dragged out of the order onto the collapsed header */
+.mt-pm-pool-toggle.mt-pm-pool-target {
+  border-radius: 5px;
+  background-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 25%, transparent);
+}
+.mt-pm-pool {
+  max-height: 40vh;
+  margin-top: 0.25em;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.mt-pm-pool > .mt-pm-list {
+  min-height: 2.5em;
+  margin: 0;
+}
+.mt-pm-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  list-style: none;
+}
+#completion_prompt_manager_list.mt-pm-list {
+  min-height: 300px;
+  /* spacing below the pinned bar belongs to the list: a margin on the bar would let rows show through */
+  margin-top: 0.5em;
+}
+.mt-pm-list > li {
+  display: grid;
+  grid-template-columns: 4fr 100px 45px;
+  width: 100%;
+  margin-bottom: 0.5em;
+}
+.mt-pm-list > .completion_prompt_manager_list_head {
+  margin-bottom: 0;
+  padding: 0.25em 0.5em 0;
+}
+.mt-pm-list > .completion_prompt_manager_list_separator {
+  margin-bottom: 0.25em;
+}
+.mt-pm-list > .completion_prompt_manager_list_separator hr {
+  grid-column-start: 1;
+  grid-column-end: 4;
+  width: 100%;
+  min-height: 1px;
+  margin: 0.25em 0;
+  background-image: linear-gradient(90deg, var(--transparent), var(--SmartThemeBorderColor), var(--transparent));
+}
+.mt-pm-list > li .prompt_manager_prompt_tokens {
+  font-size: calc(var(--mainFontSize) * 0.9);
+  text-align: right;
+}
+.mt-pm-list > li.completion_prompt_manager_prompt {
+  position: relative;
+  align-items: center;
+  padding: 0.5em 0.5em 0.5em 20px;
+  border: 1px solid var(--SmartThemeBorderColor);
+  outline: none;
+}
+.mt-pm-list > li.completion_prompt_manager_prompt.completion_prompt_manager_prompt_disabled {
+  border: 1px solid var(--white20a);
+}
+.mt-pm-list > li.completion_prompt_manager_prompt.mt-pm-selected,
+.mt-pm-list > li.completion_prompt_manager_prompt:focus-visible {
+  border-color: var(--SmartThemeQuoteColor);
+}
+.mt-pm-list .drag-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 5px;
+  touch-action: none;
+}
+.mt-pm-list .completion_prompt_manager_prompt_name {
+  white-space: nowrap;
+  overflow: hidden;
+}
+.mt-pm-list .completion_prompt_manager_prompt_name .fa-solid {
+  color: var(--white50a);
+}
+.mt-pm-list .completion_prompt_manager_prompt_name .fa-solid[data-role] {
+  vertical-align: unset;
+  margin-left: 3px;
+}
+.mt-pm-list .completion_prompt_manager_prompt_name .prompt-manager-inspect-action {
+  color: var(--SmartThemeBodyColor);
+  cursor: pointer;
+}
+.mt-pm-list .completion_prompt_manager_prompt_name .prompt-manager-inspect-action:hover {
+  text-decoration: underline;
+}
+.mt-pm-list .completion_prompt_manager_prompt_disabled .completion_prompt_manager_prompt_name,
+.mt-pm-list .completion_prompt_manager_prompt_disabled .completion_prompt_manager_prompt_name .prompt-manager-inspect-action {
+  color: var(--white30a);
+}
+.mt-pm-list .completion_prompt_manager_important a {
+  font-weight: 600;
+}
+.mt-pm-list .prompt_manager_prompt_controls {
+  display: flex;
+  justify-content: space-between;
+  font-size: calc(var(--mainFontSize) * 1.2);
+  text-align: right;
+}
+.mt-pm-list .prompt_manager_prompt_controls > span {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 0.25em;
+  opacity: 0.4;
+  filter: drop-shadow(0px 0px 2px black);
+  transition: var(--animation-duration-2x) ease-in-out;
+  cursor: pointer;
+}
+.mt-pm-list .prompt_manager_prompt_controls > span:hover {
+  opacity: 1;
+}
+/* delete / remove / insert show on the row under the pointer, the selected row or a focused one */
+.mt-pm-list .prompt_manager_prompt_controls > .mt-pm-hover {
+  visibility: hidden;
+}
+.mt-pm-list > li:hover .mt-pm-hover,
+.mt-pm-list > li:focus-within .mt-pm-hover,
+.mt-pm-list > li.mt-pm-selected .mt-pm-hover {
+  visibility: visible;
+}
+.mt-pm-list .completion_prompt_manager_prompt:not(.completion_prompt_manager_prompt_disabled) .prompt-manager-toggle-action {
+  color: var(--SmartThemeQuoteColor);
+}
+/* drag like ST's sortable list: the row follows the pointer, a gap opens where it lands */
+/* the dragged row stays (invisible) in place; a copy on <body> follows the pointer */
+.mt-pm-list > li.mt-pm-end {
+  display: block;
+  margin: 0;
+}
+/* opacity, not visibility: Chrome drops the pointer capture of a hidden element */
+.mt-pm-list > li.completion_prompt_manager_prompt.mt-pm-helper {
+  position: absolute;
+  /* pinned to the list edges: at its static offset with width 100% it would overflow and add a scrollbar */
+  top: 0;
+  left: 0;
+  right: 0;
+  width: auto;
+  opacity: 0;
+}
+.mt-pm-list.mt-pm-ghost {
+  position: fixed;
+  z-index: 30000;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
+}
+.mt-pm-list.mt-pm-ghost > li.completion_prompt_manager_prompt {
+  margin: 0;
+  background-color: var(--SmartThemeBlurTintColor);
+  backdrop-filter: blur(var(--SmartThemeBlurStrength));
+}
+.mt-pm-dragging,
+.mt-pm-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
 /* prompt manager editor (ST #completion_prompt_manager_popup) */
 #completion_prompt_manager_popup.mt-pm-popup {
   display: block;
@@ -744,11 +1458,19 @@ input.mt-num {
   min-height: 40vh;
   resize: vertical;
 }
+/* close on the left, reset / save on the right; a little larger than a plain menu button */
 #completion_prompt_manager_popup.mt-pm-popup .completion_prompt_manager_popup_entry_form_footer {
   display: flex;
-  justify-content: flex-end;
-  gap: 5px;
-  margin-top: 5px;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+#completion_prompt_manager_popup.mt-pm-popup .completion_prompt_manager_popup_entry_form_footer .menu_button {
+  min-width: 36px;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 12px;
+  font-size: 1.15em;
 }
 
 /* API connections */
@@ -1052,7 +1774,7 @@ input.mt-num {
   align-items: center;
   min-width: 0;
 }
-.mt-agent-tool summary > span:first-of-type:not(.mt-agent-badge) { flex: 1; opacity: 0.85; }
+.mt-agent-tool summary > code { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mt-agent-tool summary > input[type='checkbox'] { margin: 0; flex: none; }
 .mt-agent-tool-off > summary > :not(input) { opacity: 0.45; }
 .mt-agent-tool-off code { text-decoration: line-through; }
@@ -1077,4 +1799,70 @@ input.mt-num {
   word-break: break-word;
   margin: 2px 0 6px;
   font-size: calc(var(--mainFontSize) * 0.8);
+}
+
+/* what the open chat always allows tool calls */
+.mt-agent-rules { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.mt-agent-rules .mt-agent-badge { margin-left: 0; max-width: 100%; display: inline-flex; gap: 4px; align-items: center; white-space: normal; }
+
+/* a tool call asking for a permission, above the message box (st/permissions.ts), like Claude Code's prompt */
+.mt-approval {
+  --mt-approval-accent: var(--SmartThemeQuoteColor, #3b82c4);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 10px;
+  background: var(--SmartThemeBlurTintColor);
+  backdrop-filter: blur(var(--SmartThemeBlurStrength, 0));
+  color: var(--SmartThemeBodyColor);
+  text-align: left;
+}
+.mt-approval-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.mt-approval-head b { min-width: 0; overflow-wrap: anywhere; }
+.mt-approval-args {
+  max-height: 30vh;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--black30a, rgba(0, 0, 0, 0.3));
+  padding: 4px 8px;
+}
+.mt-approval-args pre {
+  margin: 0 0 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: calc(var(--mainFontSize) * 0.8);
+}
+.mt-approval-arg > small { opacity: 0.7; }
+.mt-approval-options { display: flex; flex-direction: column; gap: 4px; }
+.mt-approval-option {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 8px;
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 6px;
+  cursor: pointer;
+  outline: none;
+}
+.mt-approval-option[aria-selected='true'] {
+  background: var(--mt-approval-accent);
+  border-color: var(--mt-approval-accent);
+  font-weight: bold;
+}
+.mt-approval-key { opacity: 0.7; font-variant-numeric: tabular-nums; }
+.mt-approval .mt-approval-reason { margin: 0; width: 100%; }
+
+/* the rollback dialog: what the tool calls changed, as lists */
+.mt-rollback {
+  text-align: left;
+}
+.mt-rollback p {
+  margin: 0.6em 0 0.2em;
+}
+.mt-rollback ul {
+  margin: 0;
+  padding-left: 1.4em;
 }

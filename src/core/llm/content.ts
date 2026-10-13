@@ -7,10 +7,17 @@
 import { cloneDeep } from 'lodash-es';
 import type { LLMMessage } from './types';
 
+/** ST's parts of inline media (openai.js Message.addImage / addVideo / addAudio). */
+function mediaPart(i: NonNullable<LLMMessage['images']>[number]): Record<string, unknown> {
+  if (i.type === 'video') return { type: 'video_url', video_url: { url: i.url, detail: i.detail ?? 'auto' } };
+  if (i.type === 'audio') return { type: 'audio_url', audio_url: { url: i.url } };
+  return { type: 'image_url', image_url: { url: i.url, detail: i.detail ?? 'auto' } };
+}
+
 /** The ST view of a message: pictures turn `content` into parts. */
 export function toSTMessage(m: LLMMessage): any {
   const parts = m.blocks ?? (m.images?.length
-    ? [{ type: 'text', text: m.content }, ...m.images.map(i => ({ type: 'image_url', image_url: { url: i.url, detail: i.detail ?? 'auto' } }))]
+    ? [{ type: 'text', text: m.content }, ...m.images.map(mediaPart)]
     : null);
   if (!parts) return m;
   const { blocks: _blocks, images: _images, ...rest } = m;

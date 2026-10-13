@@ -293,7 +293,7 @@ function AssistantMessages() {
             <div className="flex-container justifyCenter">
               <button id="mt-start-temp-chat" className="menu_button menu_button_icon inline-flex" onClick={() => void openTemporaryChat().catch(err => notify('error', err.message))}>
                 <i className="fa-solid fa-comment-dots"></i>
-                <span>临时聊天</span>
+                <span>{t('Temporary Chat')}</span>
               </button>
               <button className="menu_button menu_button_icon drawer-opener inline-flex" onClick={open('rm_api_block')}>
                 <i className="fa-solid fa-plug"></i>
@@ -321,8 +321,8 @@ export function TemporaryChatStatus() {
   return createPortal(
     <div className="mt-temp-chat-status" role="status">
       <i className="fa-solid fa-comment-dots" aria-hidden="true"></i>
-      <span><strong>临时聊天</strong> · 与 Assistant 对话，不自动保存；离开或刷新后清空。</span>
-      <button className="menu_button" onClick={() => window.dispatchEvent(new CustomEvent('mt-open', { detail: 'chats' }))}>导出 / 导入</button>
+      <span><strong>{t('Temporary Chat')}</strong> · {t('A chat with the Assistant that isn\'t saved; cleared when you leave or reload.')}</span>
+      <button className="menu_button" onClick={() => window.dispatchEvent(new CustomEvent('mt-open', { detail: 'chats' }))}>{t('Export / import')}</button>
     </div>,
     document.getElementById('mt-chat-status')!,
   );

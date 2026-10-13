@@ -12,13 +12,15 @@ import { loadConfig } from './config';
 import { TokenizerService } from './tokenizers';
 import { getTokenizerModel } from '../core/tokens';
 import { PathError, contentTypeFor, safeJoin, sanitizeFileName } from './stdata';
+import { NotText, listWorkspace, moveWorkspaceFile, readWorkspaceBytes, readWorkspaceFile, removeWorkspaceFile, runCommand, writeWorkspaceFile } from './shell';
 import { Library } from './library';
 import { SettingsStore, normalizeProfiles, type AppSettings } from './settings';
-import { readCardFromPng } from './png';
+import { readCardFromPng, writeCardToPng } from './png';
 import { normalizeCard } from '../core/st/card';
 import { streamOpenAI, listOpenAIModels } from './llm/openai';
 import { streamAnthropic, listAnthropicModels } from './llm/anthropic';
-import { COMPLETION_SOURCES, inlineProfile, normalizeEndpoint, sourceOf, type InlineConnection } from '../core/llm/connections';
+import { streamGemini, listGeminiModels } from './llm/gemini';
+import { COMPLETION_SOURCES, inlineProfile, normalizeEndpoint, openRouterRouting, sourceOf, type InlineConnection } from '../core/llm/connections';
 import { streamMock } from './llm/mock';
 import type { ConnectionProfile, LLMRequest, LLMStreamEvent } from '../core/llm/types';
 import type { Character, ChatHeader, ChatMessage } from '../core/st/types';
@@ -35,6 +37,7 @@ import { GenerationLog } from './log';
 import { registerVectorRoutes } from './vectors';
 import { ExtensionError, deleteExtension, discoverExtensions, extensionVersion, findLibBundle, installExtension, stModuleShim, updateExtension } from './extensions';
 import { SpriteStore, spriteRoutes } from './sprites';
+import { startBackupPruning } from './backups';
 
 const config = loadConfig();
 const backupRoot = path.join(config.dataDir, 'backups');
@@ -44,6 +47,7 @@ const settings = new SettingsStore(config.dataDir);
 await settings.load(library.source);
 setUserCacheRules(settings.data.cacheRules);
 const chatBackupDir = path.join(backupRoot, 'chats');
+startBackupPruning(backupRoot);
 const extensionsDir = path.join(config.dataDir, 'extensions');
 const usageLedger = new UsageLedger(path.join(config.dataDir, 'usage'));
 const pricing = new PricingStore(config.dataDir);
@@ -304,6 +308,10 @@ app.post('/api/backends/chat-completions/status', async c => {
   const { url, key } = await resolveSTEndpoint(body);
   if (!url) return c.json({ error: true, data: [] });
   try {
+    if (body?.chat_completion_source === 'makersuite') {
+      const models = await listGeminiModels({ id: '', name: '', provider: 'gemini', source: 'makersuite', baseUrl: url, model: '' }, key);
+      return c.json({ data: models.map(id => ({ id })) });
+    }
     const res = await fetch(`${url}/models`, { headers: key ? { Authorization: `Bearer ${key}` } : {} });
     if (!res.ok) return c.json({ error: true, message: `${res.status}`, data: [] });
     const j: any = await res.json();
@@ -316,11 +324,12 @@ app.post('/api/backends/chat-completions/status', async c => {
 app.post('/api/backends/chat-completions/generate', async c => {
   const body = await c.req.json<any>();
   const selected = findProfile(), source = body.chat_completion_source ?? (selected && sourceOf(selected).id);
-  if (source === 'mock' || source === 'claude') {
+  if (source === 'mock' || source === 'claude' || source === 'makersuite') {
     const controller = new AbortController(); c.req.raw.signal.addEventListener('abort', () => controller.abort());
-    const endpoint = source === 'claude' ? await resolveSTEndpoint(body) : { url: '', key: null };
-    const profile: ConnectionProfile = { ...(selected ?? {}), id: selected?.id ?? '', name: 'Custom request', provider: source === 'mock' ? 'mock' : 'anthropic', source, baseUrl: endpoint.url, model: body.model ?? selected?.model ?? '' };
-    const request: LLMRequest = { ...body, model: profile.model, messages: (body.messages ?? []).map((m: any) => ({ ...m, content: typeof m.content === 'string' ? m.content : '', ...(Array.isArray(m.content) ? { blocks: m.content } : {}), tool_calls: m.tool_calls?.map((t: any) => ({ id: t.id, name: t.function?.name ?? t.name, arguments: t.function?.arguments ?? t.arguments })) })), tools: body.tools?.map((t: any) => t.function ?? t) };
+    const endpoint = source === 'mock' ? { url: '', key: null } : await resolveSTEndpoint(body);
+    const provider = source === 'mock' ? 'mock' : source === 'claude' ? 'anthropic' : 'gemini';
+    const profile: ConnectionProfile = { ...(selected ?? {}), id: selected?.id ?? '', name: 'Custom request', provider, source, baseUrl: endpoint.url, model: body.model ?? selected?.model ?? '' };
+    const request: LLMRequest = { ...body, model: profile.model, web_search: !!body.enable_web_search, use_sysprompt: body.use_sysprompt !== false, request_images: !!body.request_images, messages: (body.messages ?? []).map((m: any) => ({ ...m, content: typeof m.content === 'string' ? m.content : '', ...(Array.isArray(m.content) ? { blocks: m.content } : {}), tool_calls: m.tool_calls?.map((t: any) => ({ id: t.id, name: t.function?.name ?? t.name, arguments: t.function?.arguments ?? t.arguments })) })), tools: body.tools?.map((t: any) => t.function ?? t) };
     const events = () => recorded(streamFor(profile, endpoint.key, request, controller.signal), profile, request, { source: 'st-api' }, controller.signal);
     if (body.stream) return streamSSE(c, async stream => {
       stream.onAbort(() => controller.abort());
@@ -346,6 +355,17 @@ app.post('/api/backends/chat-completions/generate', async c => {
   for (const k of passthrough) if (body[k] !== undefined) out[k] = body[k];
   if (body.max_completion_tokens && !out.max_tokens) out.max_tokens = body.max_completion_tokens;
   if (body.json_schema) out.response_format = { type: 'json_schema', json_schema: body.json_schema };
+  if (source === 'openrouter') {
+    // ST chat-completions.js: OpenRouter's samplers, transforms and routing
+    for (const k of ['min_p', 'top_a', 'repetition_penalty']) if (body[k] !== undefined) out[k] = body[k];
+    if (body.middleout === 'on') out.transforms = ['middle-out'];
+    else if (body.middleout === 'off') out.transforms = [];
+    if (body.enable_web_search) out.plugins = [{ id: 'web' }];
+    Object.assign(out, openRouterRouting({
+      openrouterUseFallback: !!body.use_fallback, openrouterAllowFallbacks: body.allow_fallbacks ?? true,
+      openrouterProviders: Array.isArray(body.provider) ? body.provider : [], openrouterQuantizations: Array.isArray(body.quantizations) ? body.quantizations : [],
+    }));
+  }
   const controller = new AbortController();
   c.req.raw.signal.addEventListener('abort', () => controller.abort());
   const log = genLog?.start({ source: 'st-api', provider: 'passthrough', model: String(out.model ?? ''), messages: Array.isArray(out.messages) ? out.messages : [], tools: out.tools as unknown[] | undefined });
@@ -511,6 +531,66 @@ app.post('/api/chats/export', async c => {
   return c.json({ message: 'ok', result: raw });
 });
 
+// ---- commands and the workspace (shell.ts) -------------------------------------
+
+const workspaceDir = path.join(config.dataDir, 'workspace');
+
+app.post('/api/shell', async c => {
+  if (!config.allowShell) return c.json({ error: 'Running commands is off. To allow it, set "allowShell": true in config.json and restart myTavern.' }, 403);
+  const body = await c.req.json().catch(() => ({}));
+  const command = String(body?.command ?? '');
+  if (!command.trim()) return c.json({ error: 'command is required' }, 400);
+  await fsp.mkdir(workspaceDir, { recursive: true });
+  const root = process.cwd();
+  // forward slashes: bash reads "D:\myTavern" in an unquoted word or a heredoc as "D:myTavern"
+  const slash = (p: string) => p.replace(/\\/g, '/');
+  const result = await runCommand(command, {
+    cwd: workspaceDir,
+    timeout: Number(body?.timeout) || undefined,
+    signal: c.req.raw.signal,
+    shellPath: config.shellPath,
+    env: {
+      MYTAVERN_ROOT: slash(root),
+      MYTAVERN_DATA: slash(path.resolve(config.dataDir)),
+      MYTAVERN_LIBRARY: slash(path.resolve(config.dataDir, 'library')),
+      MYTAVERN_WORKSPACE: slash(path.resolve(workspaceDir)),
+      MYTAVERN_URL: new URL(c.req.url).origin,
+      MYTAVERN_AUTH: config.auth ? `${config.auth.username}:${config.auth.password}` : '',
+      PATH: [path.join(root, 'scripts', 'bin'), path.join(root, 'node_modules', '.bin'), process.env.PATH ?? process.env.Path ?? ''].join(path.delimiter),
+      LANG: process.env.LANG || 'C.UTF-8',
+    },
+  });
+  return c.json(result);
+});
+
+app.get('/api/workspace', async c => c.json({ dir: workspaceDir, files: await listWorkspace(workspaceDir) }));
+app.get('/api/workspace/file', async c => {
+  try {
+    const text = await readWorkspaceFile(workspaceDir, c.req.query('path') ?? '');
+    return text === null ? c.json({ error: 'not found' }, 404) : c.text(text);
+  } catch (err) {
+    if (err instanceof NotText) return c.json({ error: err.message }, 415);
+    throw err;
+  }
+});
+// the file as it is, with its type: pictures for tools that show them to the model
+app.get('/api/workspace/raw', async c => {
+  const rel = c.req.query('path') ?? '';
+  const buf = await readWorkspaceBytes(workspaceDir, rel);
+  if (!buf) return c.json({ error: 'not found' }, 404);
+  return c.body(new Uint8Array(buf), 200, { 'Content-Type': contentTypeFor(rel), 'Cache-Control': 'no-cache' });
+});
+app.put('/api/workspace/file', async c => {
+  await writeWorkspaceFile(workspaceDir, c.req.query('path') ?? '', await c.req.text());
+  return c.json({ ok: true });
+});
+app.delete('/api/workspace/file', async c => c.json({ ok: await removeWorkspaceFile(workspaceDir, c.req.query('path') ?? '') }));
+app.post('/api/workspace/move', async c => {
+  const body = await c.req.json().catch(() => ({}));
+  await moveWorkspaceFile(workspaceDir, String(body?.from ?? ''), String(body?.to ?? ''));
+  return c.json({ ok: true });
+});
+
 // ---- bootstrap ---------------------------------------------------------------
 
 app.get('/api/bootstrap', async c => {
@@ -637,11 +717,13 @@ app.get('/api/characters/:avatar/export', async c => {
   const avatar = c.req.param('avatar');
   const format = c.req.query('format') ?? 'png';
   const name = encodeURIComponent(avatar.replace(/\.png$/i, ''));
+  // the card carries its linked world book as it is now, even if the book changed after the card was saved
+  const raw = await library.readRawCard(avatar);
+  await library.embedWorldBook(raw?.data);
   if (format === 'json') {
-    const raw = await library.readRawCard(avatar);
     return c.body(JSON.stringify(raw, null, 4), 200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename*=UTF-8''${name}.json` });
   }
-  const buf = await fsp.readFile(library.avatarPath(avatar));
+  const buf = new Uint8Array(writeCardToPng(await fsp.readFile(library.avatarPath(avatar)), raw));
   return c.body(buf, 200, { 'Content-Type': 'image/png', 'Content-Disposition': `attachment; filename*=UTF-8''${name}.png` });
 });
 
@@ -892,10 +974,18 @@ function findProfile(id?: string): (ConnectionProfile & { keyRef?: string }) | u
   return p ? { ...p, baseUrl: normalizeEndpoint(p.baseUrl), model: p.model.trim() } : undefined;
 }
 
+function listModels(profile: ConnectionProfile, key: string | null, signal: AbortSignal): Promise<string[]> {
+  if (profile.provider === 'anthropic') return listAnthropicModels(profile, key, signal);
+  if (profile.provider === 'gemini') return listGeminiModels(profile, key, signal);
+  return listOpenAIModels(profile, key, signal);
+}
+
 function streamFor(profile: ConnectionProfile, key: string | null, req: LLMRequest, signal: AbortSignal): AsyncGenerator<LLMStreamEvent> {
   switch (profile.provider) {
     case 'anthropic':
       return streamAnthropic(profile, key, req, signal);
+    case 'gemini':
+      return streamGemini(profile, key, req, signal);
     case 'mock':
       return streamMock(req, signal);
     default:
@@ -1001,31 +1091,95 @@ async function localImage(url: string): Promise<string | null> {
     return `data:${contentTypeFor(full)};base64,${(await fsp.readFile(full)).toString('base64')}`;
   } catch { return null; }
 }
-async function prepareImages(profile: ConnectionProfile, req: LLMRequest): Promise<LLMRequest> {
-  const isImage = (b: Record<string, any>) => b?.type === 'image_url';
-  if (!req.messages.some(m => m.blocks?.some(isImage))) return req;
+/** Inline media parts (ST's), the models.dev modality that reads them, and the sources ST sends each to. */
+const MEDIA_PARTS = {
+  image_url: { modality: 'image', noun: 'picture(s)', sources: null },
+  video_url: { modality: 'video', noun: 'video(s)', sources: ['makersuite', 'openrouter', 'zai'] },
+  audio_url: { modality: 'audio', noun: 'audio clip(s)', sources: ['makersuite', 'openrouter', 'openai', 'custom'] },
+} as const;
+type MediaPart = keyof typeof MEDIA_PARTS;
+const isMedia = (b: Record<string, any>): b is Record<string, any> & { type: MediaPart } => !!b && b.type in MEDIA_PARTS;
+
+/**
+ * A message's pictures, video and audio as the API takes them: local files inlined as data URLs; media the
+ * connection (ST's sources per kind) or the model (models.dev modalities) cannot take left out, with a note.
+ */
+async function prepareMedia(profile: ConnectionProfile, req: LLMRequest): Promise<LLMRequest> {
+  if (!req.messages.some(m => m.blocks?.some(isMedia))) return req;
   const model = req.model || profile.model;
   const { service, host } = identifyConnection(profile, model);
+  const source = sourceOf(profile).id;
   const catalog = await pricing.catalogModels().catch(() => []);
   const entry = priceProviders(service, host).map(p => lookupCatalog(model, catalog, p)).find(Boolean) ?? lookupCatalog(model, catalog);
-  const vision = !entry?.inputModalities || entry.inputModalities.includes('image');
-  if (!vision) console.log(`[llm] ${model} does not read images (models.dev); sending the text of messages with pictures`);
+  const reason = (type: MediaPart): string | null => {
+    const kind = MEDIA_PARTS[type];
+    if (kind.sources && !(kind.sources as readonly string[]).includes(source)) return `this connection cannot send ${kind.modality}`;
+    if (entry?.inputModalities && !entry.inputModalities.includes(kind.modality)) return `this model cannot read ${kind.modality}`;
+    return null;
+  };
+  for (const type of Object.keys(MEDIA_PARTS) as MediaPart[]) {
+    const why = req.messages.some(m => m.blocks?.some(b => b?.type === type)) ? reason(type) : null;
+    if (why) console.log(`[llm] ${model}: ${why}; sending the text of messages with it`);
+  }
   const messages = await Promise.all(req.messages.map(async m => {
-    if (!m.blocks?.some(isImage)) return m;
+    if (!m.blocks?.some(isMedia)) return m;
     const blocks: Array<Record<string, any>> = [];
+    const notes: string[] = [];
+    const left = new Map<MediaPart, { count: number; why: string }>();
+    const leaveOut = (type: MediaPart, why: string) => left.set(type, { count: (left.get(type)?.count ?? 0) + 1, why });
     for (const b of m.blocks) {
-      if (!isImage(b)) { blocks.push(b); continue; }
-      if (!vision) continue;
-      const url = String(b.image_url?.url ?? '');
+      if (!isMedia(b)) { blocks.push(b); continue; }
+      const why = reason(b.type);
+      if (why) { leaveOut(b.type, why); continue; }
+      const url = String(b[b.type]?.url ?? '');
       if (/^data:/i.test(url)) { blocks.push(b); continue; }
       const inline = await localImage(url);
-      if (inline) blocks.push({ ...b, image_url: { ...b.image_url, url: inline } });
+      if (inline) blocks.push({ ...b, [b.type]: { ...b[b.type], url: inline } });
       else if (/^https?:\/\//i.test(url) && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(url)) blocks.push(b);
-      else console.warn(`[llm] picture not found, left out: ${url}`);
+      else { console.warn(`[llm] media file not found, left out: ${url}`); leaveOut(b.type, 'the file was not found'); }
     }
-    return blocks.some(isImage) ? { ...m, blocks } : { ...m, blocks: undefined };
+    // the model reads the text alone: say what it is missing, so it does not take a picture as seen
+    for (const [type, { count, why }] of left) notes.push(`[${count} ${MEDIA_PARTS[type].noun} left out: ${why}]`);
+    const note = notes.length ? `\n${notes.join('\n')}` : '';
+    if (blocks.some(isMedia)) return note ? { ...m, content: m.content + note, blocks: [...blocks, { type: 'text', text: note.trim() }] } : { ...m, blocks };
+    return { ...m, content: m.content + note, blocks: undefined };
   }));
   return { ...req, messages };
+}
+
+const biasCache = new Map<string, Record<string, number>>();
+/** ST /api/backends/chat-completions/bias: the bias entries as token ids of the model's tokenizer (none for Claude). */
+async function withLogitBias(profile: ConnectionProfile, req: LLMRequest): Promise<LLMRequest> {
+  if (!req.bias_entries?.length) return req;
+  const { bias_entries: entries, ...rest } = req;
+  const tokenizer = getTokenizerModel(req.model || profile.model, sourceOf(profile).id);
+  if (tokenizer === 'claude') return rest;
+  const cacheKey = JSON.stringify([tokenizer, entries]);
+  let bias = biasCache.get(cacheKey);
+  if (!bias) {
+    bias = {};
+    for (const entry of entries) {
+      try {
+        for (const id of await biasTokens(entry.text, tokenizer)) bias[id] = entry.value;
+      } catch {
+        console.warn(`[llm] tokenizer failed to encode the logit bias entry: ${entry.text}`);
+      }
+    }
+    if (biasCache.size > 50) biasCache.clear();
+    biasCache.set(cacheKey, bias);
+  }
+  return { ...rest, logit_bias: { ...bias, ...(req.logit_bias ?? {}) } };
+}
+/** ST getEntryTokens: token ids written as a JSON array, else the text's tokens. */
+async function biasTokens(text: string, tokenizer: string): Promise<number[]> {
+  const trimmed = text.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    try {
+      const ids = JSON.parse(trimmed);
+      if (Array.isArray(ids) && ids.every(x => typeof x === 'number')) return ids;
+    } catch { /* text after all */ }
+  }
+  return tokenizerService.encode(text, tokenizer);
 }
 
 app.post('/api/llm/stream', async c => {
@@ -1040,7 +1194,7 @@ app.post('/api/llm/stream', async c => {
   return streamSSE(c, async stream => {
     stream.onAbort(() => controller.abort());
     try {
-      const request = await prepareImages(profile, body.request);
+      const request = await withLogitBias(profile, await prepareMedia(profile, body.request));
       for await (const ev of recorded(streamFor(profile, key, request, controller.signal), profile, body.request, body.meta, controller.signal)) {
         await stream.writeSSE({ data: JSON.stringify(ev) });
       }
@@ -1058,7 +1212,7 @@ app.post('/api/llm/models', async c => {
   if (profile.provider === 'mock') return c.json(['mock']);
   try {
     const key = String(connection.key ?? '').trim() || null;
-    return c.json(profile.provider === 'anthropic' ? await listAnthropicModels(profile, key, c.req.raw.signal) : await listOpenAIModels(profile, key, c.req.raw.signal));
+    return c.json(await listModels(profile, key, c.req.raw.signal));
   } catch (err) {
     return c.json({ error: (err as Error).message }, 502);
   }
@@ -1070,9 +1224,62 @@ app.get('/api/llm/models', async c => {
   if (profile.provider === 'mock') return c.json(['mock']);
   try {
     const key = await settings.resolveKey(profile);
-    return c.json(profile.provider === 'anthropic'
-      ? await listAnthropicModels(profile, key, c.req.raw.signal)
-      : await listOpenAIModels(profile, key, c.req.raw.signal));
+    return c.json(await listModels(profile, key, c.req.raw.signal));
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 502);
+  }
+});
+
+// ---- OpenRouter (ST /api/openrouter) --------------------------------------------------------------
+
+const OPENROUTER_API = 'https://openrouter.ai/api/v1';
+let openRouterModels: { at: number; list: unknown[] } | null = null;
+
+/** The public model list with names, context and prices (ST's model_openrouter_select), cached for an hour. */
+app.get('/api/llm/openrouter/models', async c => {
+  if (!openRouterModels || Date.now() - openRouterModels.at > 3600_000) {
+    try {
+      const res = await fetch(`${OPENROUTER_API}/models`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      const j: any = await res.json();
+      if (!Array.isArray(j?.data)) throw new Error('Invalid model list response');
+      openRouterModels = { at: Date.now(), list: j.data.filter((m: any) => typeof m?.id === 'string').map((m: any) => ({
+        id: m.id, name: typeof m.name === 'string' ? m.name : m.id, context_length: m.context_length,
+        pricing: { prompt: m.pricing?.prompt, completion: m.pricing?.completion },
+      })) };
+    } catch (err) {
+      if (!openRouterModels) return c.json({ error: (err as Error).message }, 502);
+    }
+  }
+  return c.json(openRouterModels!.list);
+});
+
+/** Providers serving a model (ST /api/openrouter/models/providers); [] when unknown. */
+app.get('/api/llm/openrouter/providers', async c => {
+  const model = c.req.query('model') ?? '';
+  if (!model.includes('/')) return c.json([]);
+  try {
+    const res = await fetch(`${OPENROUTER_API}/models/${model.split('/').map(encodeURIComponent).join('/')}/endpoints`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
+    if (!res.ok) return c.json([]);
+    const j: any = await res.json();
+    return c.json((j?.data?.endpoints ?? []).map((e: any) => e?.provider_name).filter((n: unknown) => typeof n === 'string'));
+  } catch {
+    return c.json([]);
+  }
+});
+
+/** Remaining credits of the connection's key (ST /api/openrouter/credits). */
+app.get('/api/llm/openrouter/credits', async c => {
+  const profile = findProfile(c.req.query('profileId'));
+  if (!profile) return c.json({ error: 'unknown connection profile' }, 400);
+  const key = await settings.resolveKey(profile);
+  if (!key) return c.json({ error: 'OpenRouter API key not found' }, 400);
+  try {
+    const res = await fetch(`${OPENROUTER_API}/credits`, { headers: { Accept: 'application/json', Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(30000) });
+    if (!res.ok) return c.json({ error: `${res.status} ${res.statusText}` }, 502);
+    const j: any = await res.json();
+    const total = Number(j?.data?.total_credits ?? 0), usage = Number(j?.data?.total_usage ?? 0);
+    return c.json({ remaining: total - usage, total_credits: total, total_usage: usage });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 502);
   }

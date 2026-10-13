@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolRegistry } from '../src/core/agent/registry';
-import { runAgent } from '../src/core/agent/loop';
+import { parsePartialJSON, runAgent, stepRequest } from '../src/core/agent/loop';
+import { toolResultBlocks, toolResultOf } from '../src/core/agent/tools';
 import { toolHistory } from '../src/core/st/history';
-import { buildOpenAIBody } from '../src/server/llm/openai';
+import { buildOpenAIBody, streamOpenAI } from '../src/server/llm/openai';
 import { buildAnthropicBody } from '../src/server/llm/anthropic';
 import type { ConnectionProfile, LLMRequest, LLMStreamEvent } from '../src/core/llm/types';
 
@@ -56,6 +57,70 @@ describe('ST tool registry and protocol', () => {
     expect(toolHistory({ name: 'A', is_user: false, mes: '', extra: { agent: { steps: result.steps } } })).toEqual([]);
   });
 
+  it('leaves the messages of a sent request as they were sent', async () => {
+    const sent: Array<{ req: LLMRequest; length: number }> = [];
+    let prepared = 0;
+    await runAgent({ messages: [], tools: [{ name: 'echo', description: '', parameters: {}, run: () => 'ok' }],
+      toolMode: 'native', host: {}, request: {},
+      // a step prepared from the chat, as a session does: the loop's next step extends it
+      prepareStep: async () => ({ messages: prepared++ ? [] : [{ role: 'user', content: 'Hi' }], tools: [{ name: 'echo', description: '', parameters: {}, run: () => 'ok' }], request: {} }),
+      stream: async function* (req): AsyncGenerator<LLMStreamEvent> {
+        sent.push({ req, length: req.messages.length });
+        if (sent.length === 1) yield { type: 'tool_call', index: 0, id: 'e', name: 'echo', argsDelta: '{}' };
+        yield { type: 'done' };
+      } });
+    for (const { req, length } of sent) expect(req.messages).toHaveLength(length);
+  });
+
+  it('asks again when the model answers a tool result with nothing, but not forever', async () => {
+    const run = (empties: number) => {
+      let requests = 0;
+      return runAgent({ messages: [], tools: [{ name: 'echo', description: '', parameters: {}, run: () => 'ok' }],
+        toolMode: 'native', host: {}, request: {}, stream: async function* (): AsyncGenerator<LLMStreamEvent> {
+          requests++;
+          if (requests === 1) yield { type: 'tool_call', index: 0, id: 'e', name: 'echo', argsDelta: '{}' };
+          else if (requests === 2 + empties) yield { type: 'text', delta: 'Done' };
+          yield { type: 'done', finishReason: requests === 1 ? 'tool_calls' : 'stop' };
+        } }).then(result => ({ result, requests }));
+    };
+    const retried = await run(2);
+    expect(retried.requests).toBe(4);
+    expect(retried.result.text).toBe('Done');
+    expect(retried.result.steps).toHaveLength(2);
+    const gaveUp = await run(5);
+    expect(gaveUp.requests).toBe(4);
+    expect(gaveUp.result.text).toBe('');
+  });
+
+  it('allows empty answers again after the model got going, so a long run is not cut short', async () => {
+    let requests = 0;
+    // tool call, empty, empty, tool call, empty, empty, tool call, empty, answer
+    const script = ['call', '', '', 'call', '', '', 'call', '', 'Done'];
+    const result = await runAgent({ messages: [], tools: [{ name: 'echo', description: '', parameters: {}, run: () => 'ok' }], maxSteps: 10,
+      toolMode: 'native', host: {}, request: {}, stream: async function* (): AsyncGenerator<LLMStreamEvent> {
+        const next = script[requests++];
+        if (next === 'call') yield { type: 'tool_call', index: 0, id: `e${requests}`, name: 'echo', argsDelta: '{}' };
+        else if (next) yield { type: 'text', delta: next };
+        yield { type: 'done', finishReason: next === 'call' ? 'tool_calls' : 'stop' };
+      } });
+    expect(requests).toBe(script.length);
+    expect(result.text).toBe('Done');
+  });
+
+  it('keeps offering tools without a step limit (maxSteps 0)', async () => {
+    let requests = 0;
+    const result = await runAgent({ messages: [], tools: [{ name: 'echo', description: '', parameters: {}, run: () => 'ok' }], maxSteps: 0,
+      toolMode: 'native', host: {}, request: {}, stream: async function* (req): AsyncGenerator<LLMStreamEvent> {
+        requests++;
+        expect(req.tools?.length).toBe(1);
+        if (requests <= 80) yield { type: 'tool_call', index: 0, id: `e${requests}`, name: 'echo', argsDelta: '{}' };
+        else yield { type: 'text', delta: 'Done' };
+        yield { type: 'done', finishReason: requests <= 80 ? 'tool_calls' : 'stop' };
+      } });
+    expect(requests).toBe(81);
+    expect(result.text).toBe('Done');
+  });
+
   it('encodes native history as text on fallback without rerunning preparation', async () => {
     let prepares = 0;
     const requests: LLMRequest[] = [];
@@ -74,6 +139,41 @@ describe('ST tool registry and protocol', () => {
     expect(requests[1].messages.some(m => m.role === 'tool' || m.tool_calls)).toBe(false);
     expect(requests[1].messages.some(m => m.content.includes('old result'))).toBe(true);
     expect(requests[1].messages.some(m => m.content.includes('<tool_call>'))).toBe(true);
+  });
+
+  it('reads JSON cut off mid-stream', () => {
+    expect(parsePartialJSON('{"path": "a.txt", "content": "line 1\\nli')).toEqual({ path: 'a.txt', content: 'line 1\nli' });
+    expect(parsePartialJSON('{"path": "a.txt", "cont')).toEqual({ path: 'a.txt' });
+    expect(parsePartialJSON('{"path": "a.txt", "content":')).toEqual({ path: 'a.txt' });
+    expect(parsePartialJSON('{"a": tr')).toEqual({});
+    expect(parsePartialJSON('{"list": [1, 2, {"x": "y\\')).toEqual({ list: [1, 2, { x: 'y' }] });
+    expect(parsePartialJSON('{"q": "\\u00')).toEqual({ q: '' });
+    expect(parsePartialJSON('')).toBeUndefined();
+  });
+
+  it('reports tool calls while they stream, in both protocols', async () => {
+    const tools = [{ name: 'write', description: '', parameters: {}, run: () => 'ok' }];
+    const native: any[] = [];
+    let n = 0;
+    await runAgent({ messages: [], tools, toolMode: 'native', host: {}, request: {}, onEvent: e => { if (e.type === 'tool_delta') native.push(e.args); },
+      stream: async function* (): AsyncGenerator<LLMStreamEvent> {
+        if (n++) { yield { type: 'text', delta: 'Done' }; return; }
+        yield { type: 'tool_call', index: 0, id: 'c', name: 'write', argsDelta: '{"path":"a",' };
+        yield { type: 'tool_call', index: 0, argsDelta: '"content":"he' };
+        yield { type: 'tool_call', index: 0, argsDelta: 'llo"}' };
+      } });
+    expect(native).toEqual([{ path: 'a' }, { path: 'a', content: 'he' }, { path: 'a', content: 'hello' }]);
+
+    const text: any[] = [];
+    n = 0;
+    await runAgent({ messages: [], tools, toolMode: 'text', host: {}, request: {}, onEvent: e => { if (e.type === 'tool_delta') text.push([e.name, e.args]); },
+      stream: async function* (): AsyncGenerator<LLMStreamEvent> {
+        if (n++) { yield { type: 'text', delta: 'Done' }; return; }
+        yield { type: 'text', delta: 'Writing <tool_call>{"name": "write", "arguments": {"content": "he' };
+        yield { type: 'text', delta: 'llo"}}</tool_call>' };
+      } });
+    expect(text.at(0)).toEqual(['write', { content: 'he' }]);
+    expect(text.at(-1)).toEqual(['write', { content: 'hello' }]);
   });
 
   it('recovers legacy tool traces and exposes interrupted outcomes without executing them', () => {
@@ -108,5 +208,93 @@ describe('provider encoding', () => {
     expect(body.messages[1].content[1].type).toBe('tool_use');
     expect(body.messages[2].content[0].tool_use_id).toBe('c');
     expect(body.output_config.format).toEqual({ type: 'json_schema', schema: { type: 'object' } });
+  });
+
+  describe('OpenRouter reasoning', () => {
+    const openrouter = { id: 'or', provider: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4.5' } as ConnectionProfile;
+    const details = [{ type: 'reasoning.text', text: 'Thinking', signature: 'sig', format: 'anthropic-claude-v1', index: 0 }];
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('asks for reasoning through the reasoning object and hands reasoning_details back on tool turns', () => {
+      const body: any = buildOpenAIBody(openrouter, { reasoning_effort: 'max', messages: [
+        { role: 'assistant', content: '', reasoning: 'Thinking', reasoningSignature: JSON.stringify(details), tool_calls: [{ id: 'c', name: 'read', arguments: '{}' }] },
+      ] });
+      expect(body.reasoning).toEqual({ effort: 'xhigh' });
+      expect(body.reasoning_effort).toBeUndefined();
+      expect(body.messages[0].reasoning_details).toEqual(details);
+      expect(body.messages[0].reasoning_content).toBeUndefined();
+      expect(buildOpenAIBody(profile, { ...request, reasoning_effort: 'high' })).toMatchObject({ reasoning_effort: 'high', messages: [{}, { reasoning_content: 'Thinking' }, {}] });
+      expect(buildAnthropicBody(profile, { messages: [{ role: 'assistant', content: 'x', reasoning: 'T', reasoningSignature: JSON.stringify(details) }] }).messages).toSatisfy((m: any[]) => m.every(x => x.content.every((b: any) => b.type !== 'thinking')));
+    });
+
+    it('joins streamed reasoning_details into one signature event', async () => {
+      const chunks = [
+        { choices: [{ delta: { reasoning: 'Think', reasoning_details: [{ type: 'reasoning.text', text: 'Think', format: 'anthropic-claude-v1', index: 0 }] } }] },
+        { choices: [{ delta: { reasoning: 'ing', reasoning_details: [{ type: 'reasoning.text', text: 'ing', index: 0 }] } }] },
+        { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: '', signature: 'sig', index: 0 }] } }] },
+        { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'read', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] },
+      ];
+      const sse = chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
+      vi.stubGlobal('fetch', async () => new Response(sse, { headers: { 'content-type': 'text/event-stream' } }));
+      const events: LLMStreamEvent[] = [];
+      for await (const ev of streamOpenAI(openrouter, 'k', { messages: [{ role: 'user', content: 'hi' }] }, new AbortController().signal)) events.push(ev);
+      expect(events.filter(e => e.type === 'reasoning').map(e => (e as any).delta).join('')).toBe('Thinking');
+      const signature = events.find(e => e.type === 'signature') as any;
+      expect(JSON.parse(signature.delta)).toEqual(details);
+    });
+  });
+});
+
+describe('pictures in tool results', () => {
+  const png = 'data:image/png;base64,YQ==';
+  const parts = [{ type: 'text', text: 'Screenshot' }, { type: 'image_url', image_url: { url: png } }];
+
+  it('splits content parts into text and pictures; other values stay text', () => {
+    expect(toolResultOf(parts)).toEqual({ text: 'Screenshot', images: [png] });
+    expect(toolResultOf({ a: 1 })).toEqual({ text: '{"a":1}', images: [] });
+    expect(toolResultOf([1, 2])).toEqual({ text: '[1,2]', images: [] });
+    expect(toolResultBlocks('x')).toBeUndefined();
+  });
+
+  it('records the pictures of a call and sends them with its result, now and from the chat', async () => {
+    const sent: LLMRequest[] = [];
+    const result = await runAgent({ messages: [{ role: 'user', content: 'Look' }], tools: [{ name: 'shot', description: '', parameters: {}, run: () => parts }],
+      toolMode: 'native', host: {}, request: {},
+      stream: async function* (req): AsyncGenerator<LLMStreamEvent> {
+        sent.push(req);
+        if (sent.length === 1) yield { type: 'tool_call', index: 0, id: 's', name: 'shot', argsDelta: '{}' };
+        yield { type: 'done' };
+      } });
+    const call = result.steps[0].toolCalls![0];
+    expect([call.result, call.images]).toEqual(['Screenshot', [png]]);
+    expect(sent[1].messages.at(-1)).toMatchObject({ role: 'tool', content: 'Screenshot', blocks: [{ type: 'text' }, { type: 'image_url', image_url: { url: png } }] });
+    // saved as a tool_invocations record, replayed from the chat
+    const replay = toolHistory({ name: 'A', is_user: false, mes: '', extra: { tool_invocations: [{ id: 's', name: 'shot', parameters: '{}', result: 'Screenshot', images: [png] }] } });
+    expect(replay[1].blocks?.[1]).toEqual({ type: 'image_url', image_url: { url: png } });
+    // the text protocol carries them on the user message of the results
+    const text = stepRequest({}, replay, [], 'text');
+    expect(text.messages[1]).toMatchObject({ role: 'user', blocks: [{ type: 'text' }, { type: 'image_url' }] });
+  });
+
+  const profile = { id: 'test', type: 'openai', baseUrl: 'https://example.test', model: 'test' } as unknown as ConnectionProfile;
+  const request: LLMRequest = { messages: [
+    { role: 'user', content: 'Look' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'a', name: 'shot', arguments: '{}' }, { id: 'b', name: 'list', arguments: '{}' }] },
+    { role: 'tool', tool_call_id: 'a', content: 'Screenshot', blocks: toolResultBlocks('Screenshot', [png]) },
+    { role: 'tool', tool_call_id: 'b', content: 'files' },
+    { role: 'assistant', content: 'Seen' },
+  ] };
+
+  it('Anthropic: the picture inside the tool_result', () => {
+    const body: any = buildAnthropicBody(profile, request);
+    expect(body.messages[2].content[0]).toEqual({ type: 'tool_result', tool_use_id: 'a', content: [{ type: 'text', text: 'Screenshot' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } }] });
+    expect(body.messages[2].content[1]).toEqual({ type: 'tool_result', tool_use_id: 'b', content: 'files' });
+  });
+
+  it('Chat Completions: text tool messages, the pictures in a user message after the step\'s results', () => {
+    const body: any = buildOpenAIBody(profile, request);
+    expect(body.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'user', 'assistant']);
+    expect(body.messages[2].content).toBe('Screenshot');
+    expect(body.messages[4].content[1]).toEqual({ type: 'image_url', image_url: { url: png } });
   });
 });

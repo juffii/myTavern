@@ -32,12 +32,12 @@ export class SpriteStore {
 
   private async folder(base: string, name: string): Promise<string> {
     const parts = name.split('/');
-    if (!parts.length || parts.length > 8 || parts.some(p => sanitizeFileName(p) !== p || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) throw new PathError('无效的表情文件夹');
+    if (!parts.length || parts.length > 8 || parts.some(p => sanitizeFileName(p) !== p || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) throw new PathError('Invalid expression folder');
     let dir = path.resolve(base);
     for (const part of parts) {
       dir = safeJoin(dir, part);
       const stat = await fs.lstat(dir).catch(err => { if (err.code === 'ENOENT') return null; throw err; });
-      if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new PathError('表情路径必须是普通文件夹');
+      if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new PathError('The expression path must be a plain folder');
     }
     return dir;
   }
@@ -71,21 +71,21 @@ export class SpriteStore {
   }
 
   async image(name: string, file: string): Promise<Buffer> {
-    if (!IMAGE.test(file)) throw new PathError('不支持的图片格式');
+    if (!IMAGE.test(file)) throw new PathError('Unsupported image format');
     const full = safeJoin(await this.readDir(name), file);
-    if (!(await fs.lstat(full)).isFile()) throw new PathError('无效的图片文件');
+    if (!(await fs.lstat(full)).isFile()) throw new PathError('Invalid image file');
     return fs.readFile(full);
   }
 
   async upload(name: string, file: string, bytes: Uint8Array): Promise<void> {
-    if (!IMAGE.test(file) || sanitizeFileName(file) !== file || !spriteLabel(file) || bytes.length > MAX_IMAGE) throw new PathError('图片名称、格式或大小无效（上限 20 MB）');
-    try { await sharp(bytes, { limitInputPixels: 40_000_000 }).metadata(); } catch { throw new PathError('无法读取图片'); }
+    if (!IMAGE.test(file) || sanitizeFileName(file) !== file || !spriteLabel(file) || bytes.length > MAX_IMAGE) throw new PathError('Invalid image name, format or size (20 MB at most)');
+    try { await sharp(bytes, { limitInputPixels: 40_000_000 }).metadata(); } catch { throw new PathError('Could not read the image'); }
     return this.mutate(name, async () => {
       const dir = await this.adopt(name);
       // Write before removing the previous format, so a failed write preserves the old sprite.
       const full = safeJoin(dir, file);
       const stat = await fs.lstat(full).catch(err => { if (err.code === 'ENOENT') return null; throw err; });
-      if (stat && !stat.isFile()) throw new PathError('无效的图片文件');
+      if (stat && !stat.isFile()) throw new PathError('Invalid image file');
       await fs.writeFile(full, bytes);
       for (const old of await this.files(dir)) if (old !== file && spriteStem(old) === spriteStem(file)) await fs.unlink(safeJoin(dir, old));
     });
@@ -106,15 +106,15 @@ export class SpriteStore {
       files = unzipSync(bytes, { filter: entry => {
         if (!IMAGE.test(entry.name) || /[\\/]/.test(entry.name)) return false;
         size += entry.originalSize; count++;
-        if (entry.originalSize > MAX_IMAGE || size > MAX_PACK || count > 300) throw new Error('表情包过大');
+        if (entry.originalSize > MAX_IMAGE || size > MAX_PACK || count > 300) throw new Error('The sprite pack is too large');
         return true;
       } });
-    } catch { throw new PathError('无法读取 ZIP，或解压后超过 100 MB / 300 张图片'); }
-    if (!Object.keys(files).length) throw new PathError('ZIP 须在根目录包含 PNG、JPEG、WebP、GIF 或 AVIF 图片');
+    } catch { throw new PathError('Could not read the ZIP, or it unpacks to over 100 MB / 300 images'); }
+    if (!Object.keys(files).length) throw new PathError('The ZIP must have PNG, JPEG, WebP, GIF or AVIF images at its root');
     // Validate every entry before changing the set.
     for (const [file, data] of Object.entries(files)) {
-      if (sanitizeFileName(file) !== file || !spriteLabel(file)) throw new PathError('ZIP 包含无效文件名');
-      try { await sharp(data, { limitInputPixels: 40_000_000 }).metadata(); } catch { throw new PathError(`无效图片：${file}`); }
+      if (sanitizeFileName(file) !== file || !spriteLabel(file)) throw new PathError('The ZIP has invalid file names');
+      try { await sharp(data, { limitInputPixels: 40_000_000 }).metadata(); } catch { throw new PathError(`Invalid image: ${file}`); }
     }
     for (const [file, data] of Object.entries(files)) await this.upload(name, file, data);
     return Object.keys(files).length;
@@ -123,14 +123,14 @@ export class SpriteStore {
 
 export function spriteRoutes(store: SpriteStore): Hono {
   const app = new Hono();
-  app.use('*', bodyLimit({ maxSize: MAX_PACK, onError: c => c.json({ error: '上传超过 100 MB' }, 413) }));
+  app.use('*', bodyLimit({ maxSize: MAX_PACK, onError: c => c.json({ error: 'The upload is over 100 MB' }, 413) }));
   app.get('/get', async c => c.json(await store.list(c.req.query('name') ?? '')));
   app.get('/image', async c => c.body(new Uint8Array(await store.image(c.req.query('name') ?? '', c.req.query('file') ?? '')), 200, { 'Content-Type': /\.avif$/i.test(c.req.query('file') ?? '') ? 'image/avif' : contentTypeFor(c.req.query('file') ?? ''), 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' }));
   app.post('/delete', async c => { const b = await c.req.json(); await store.remove(String(b.name ?? ''), String(b.spriteName || b.label || '')); return c.json({ ok: true }); });
   for (const endpoint of ['upload', 'upload-zip']) app.post(`/${endpoint}`, async c => {
     const b = await c.req.parseBody();
     const file = b.avatar ?? b.file;
-    if (!file || typeof file === 'string' || Array.isArray(file)) throw new PathError('请选择图片或 ZIP 文件');
+    if (!file || typeof file === 'string' || Array.isArray(file)) throw new PathError('Choose an image or ZIP file');
     const bytes = new Uint8Array(await file.arrayBuffer());
     const name = String(b.name ?? '');
     if (endpoint === 'upload-zip') return c.json({ ok: true, count: await store.importZip(name, bytes) });

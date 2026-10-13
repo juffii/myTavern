@@ -45,7 +45,7 @@ export function importRegexScripts(data: unknown, existingIds: Iterable<string> 
       || typeof raw.scriptName !== 'string' || typeof raw.findRegex !== 'string'
       || (raw.replaceString !== undefined && typeof raw.replaceString !== 'string')
       || (raw.placement !== undefined && !Array.isArray(raw.placement))) {
-      throw new Error(`第 ${i + 1} 项不是有效的 SillyTavern 正则脚本`);
+      throw new Error(`Item ${i + 1} is not a valid SillyTavern regex script`);
     }
     const id = typeof raw.id === 'string' && raw.id && !used.has(raw.id) ? raw.id : crypto.randomUUID();
     used.add(id);

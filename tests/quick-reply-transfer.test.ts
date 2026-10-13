@@ -51,7 +51,7 @@ describe('Single QR import and transfer', () => {
     expect(failed.sets.map(set => set.qrList.length)).toEqual([1, 1]);
     const changed = fixture(), save = changed.host.saveSet;
     changed.host.saveSet = async set => { await save(set); if (set.qrList.length === 2) changed.sets[0].qrList[0].message = 'newer'; };
-    await expect(transferQuickReply(changed.host, 'Source', 'Target', 8)).rejects.toThrow('发生变化');
+    await expect(transferQuickReply(changed.host, 'Source', 'Target', 8)).rejects.toThrow('changed during');
     expect(changed.sets[0].qrList[0].message).toBe('newer'); expect(changed.sets[1].qrList).toHaveLength(1);
   });
   it('reports rollback failure without removing the source or a newly edited destination copy', async () => {
@@ -60,7 +60,7 @@ describe('Single QR import and transfer', () => {
       if (set.name === 'Source') { sets[1].qrList[1].message = 'new copy edit'; throw new Error('failed'); }
       await save(set);
     };
-    await expect(transferQuickReply(host, 'Source', 'Target', 8)).rejects.toThrow('源回复已保留');
+    await expect(transferQuickReply(host, 'Source', 'Target', 8)).rejects.toThrow('the source reply was kept');
     expect(sets[0].qrList).toHaveLength(1); expect(sets[1].qrList[1].message).toBe('new copy edit');
   });
   it('does not remove the source when a concurrent target change supersedes the save response', async () => {
@@ -69,7 +69,7 @@ describe('Single QR import and transfer', () => {
       await save(set);
       if (set.qrList.length === 2) sets[1].qrList[1].message = 'concurrent edit';
     };
-    await expect(transferQuickReply(host, 'Source', 'Target', 8)).rejects.toThrow('源回复已保留');
+    await expect(transferQuickReply(host, 'Source', 'Target', 8)).rejects.toThrow('the source reply was kept');
     expect(sets[0].qrList).toHaveLength(1); expect(sets[1].qrList[1].message).toBe('concurrent edit');
   });
 });

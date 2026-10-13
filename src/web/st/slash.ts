@@ -25,6 +25,8 @@ import { installBuiltinSlashCommands } from './slash-builtins';
 import { runGenerationCommand } from './generation-command';
 import { extensionEnabled } from './extensions';
 import { ScriptExecutionController, ScriptStopped, type ScriptFrame, type ScriptLocation } from '@core/slash-debug';
+import { t } from '../i18n';
+import { checkAccess } from '../api';
 
 // ---- parsing -------------------------------------------------------------------------------
 
@@ -469,7 +471,7 @@ async function execute(script: string, scope: Scope, pipe: Value, closure?: Clos
     const key = commands.has(cmd.name) ? cmd.name : aliases.get(cmd.name) ?? '';
     const fn = commands.get(key);
     try {
-      if (!fn) throw new Error(`未知的斜杠命令: /${cmd.name}`);
+      if (!fn) throw new Error(t`Unknown slash command: /${cmd.name}`);
       if (cmd.unnamed.length === 0 && index > 0 && cmd.injectPipe) { cmd.unnamed = [ctx.pipe]; cmd.unnamedRaw = '{{pipe}}'; cmd.pipeInjected = true; }
       await resolveCommand(ctx, cmd);
       ctx.resolved = true;
@@ -554,13 +556,42 @@ export async function executeSlashCommands(text: string, opts: ScriptExecutionOp
 /** ST executeSlashCommandsWithOptions */
 export const executeSlashCommandsWithOptions = (text: string, opts: ScriptExecutionOptions = {}) => executeSlashCommands(text, opts);
 
+/** The commands a script runs, by their own names (not aliases), closures included; none if it does not parse. */
+export function scriptCommandNames(text: string): string[] {
+  let syntax: SyntaxClosure;
+  try { syntax = createSyntaxParser(globalScope).parse(String(text ?? ''), false); } catch { return []; }
+  const names = new Set<string>();
+  const walk = (closure: SyntaxClosure) => {
+    for (const cmd of closure.executorList) {
+      if (cmd.name) names.add(aliases.get(cmd.name) ?? cmd.name);
+      for (const arg of [...cmd.namedArgumentList, ...cmd.unnamedArgumentList]) if (arg.value instanceof SyntaxClosure) walk(arg.value);
+    }
+  };
+  walk(syntax);
+  return [...names];
+}
+
+/**
+ * A script sent by a script or extension (Tavern Helper triggerSlash, ST executeSlashCommands): while
+ * an AI tool call runs, each command in it needs the user's permission first (st/permissions.ts);
+ * one denied is an error, and nothing runs.
+ */
+export async function executeGuardedSlashCommands(text: string, opts: ScriptExecutionOptions = {}): Promise<ExecResult> {
+  try {
+    for (const name of scriptCommandNames(text)) await checkAccess({ kind: 'command', name }, 'run', String(text));
+  } catch (e) {
+    return Object.assign(new SlashCommandClosureResult(), { isError: true, interrupt: true, errorMessage: (e as Error).message });
+  }
+  return executeSlashCommands(text, opts);
+}
+
 const globalScope = new Scope();
 
 // ---- commands ----------------------------------------------------------------------------------
 
 const session = () => {
   const s = st.session;
-  if (!s) throw new Error('未打开聊天');
+  if (!s) throw new Error(t('No chat is open'));
   return s;
 };
 const toast = (kind: string, text: string, title?: string) => (window as any).toastr?.[kind]?.(text, title);
@@ -1092,7 +1123,7 @@ register('buttons', async (ctx, cmd) => {
   }
   const scroll = document.createElement('div'); scroll.className = 'scrollable-buttons-container'; scroll.append(wrap); box.append(scroll);
   const { Popup } = await import('./popup');
-  const popup = new Popup(box, POPUP_TYPE.TEXT, '', { okButton: multiple ? '确定' : '取消', allowVerticalScrolling: true });
+  const popup = new Popup(box, POPUP_TYPE.TEXT, '', { okButton: multiple ? t('OK') : t('Cancel'), allowVerticalScrolling: true });
   const result = await popup.show();
   return multiple ? JSON.stringify(result === POPUP_RESULT.AFFIRMATIVE ? [...toggled].map(index => list[index].text) : []) : typeof result === 'number' ? list[result - 2]?.text ?? '' : '';
 });
@@ -1162,7 +1193,7 @@ register(['go', 'char'], async (ctx, cmd) => {
   if (!name) return st.character?.name ?? '';
   const { findCharacter } = await import('./th/character');
   const character = findCharacter(name);
-  if (!character) throw new Error(`角色卡 '${name}' 不存在`);
+  if (!character) throw new Error(t`The character card '${name}' doesn't exist`);
   await st.openChat(character.avatar, character.chat || undefined);
   return character.name;
 });
@@ -1173,7 +1204,7 @@ register(['char-find', 'findchar'], (ctx, cmd) => {
   const tags = rawTags === undefined ? [] : (Array.isArray(rawTags) ? rawTags : [rawTags]).map(toStr);
   const candidates = st.characters.filter(character => [character.name, character.avatar].some(value => normalize(value) === name) && tags.every(tag => entityTags(character.avatar).includes(tag)));
   const selected = !isFalse(ctx.arg(cmd, 'preferCurrent', 'true')) ? candidates.find(character => character.avatar === st.character?.avatar) : undefined;
-  if (candidates.length > 1 && !isTrue(ctx.arg(cmd, 'quiet'))) toast('warning', '找到多个匹配角色，使用第一个匹配项');
+  if (candidates.length > 1 && !isTrue(ctx.arg(cmd, 'quiet'))) toast('warning', t('Several characters match; using the first'));
   return (selected ?? candidates[0])?.avatar ?? '';
 }, { namedArgumentList: [{ name: 'tag', acceptsMultiple: true }] as any });
 register(['char-get', 'char-data'], async (ctx, cmd) => {
@@ -1190,7 +1221,7 @@ register(['char-get', 'char-data'], async (ctx, cmd) => {
 
 function promptTargets(ctx: Ctx, cmd: Command): string[] {
   const preset = st.preset;
-  if (!preset) throw new Error('未加载预设');
+  if (!preset) throw new Error(t('No preset is loaded'));
   const list = (name: string): string[] => {
     const value = cmd.resolvedNamed?.[name] ?? cmd.named[name];
     if (value === undefined) return [];
@@ -1246,14 +1277,14 @@ register('chat-render', async (ctx, cmd) => {
 });
 register('is-mobile', () => String(/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent)));
 register('clipboard-get', async () => {
-  try { return await navigator.clipboard.readText(); } catch { toast('warning', '无法读取剪贴板'); return ''; }
+  try { return await navigator.clipboard.readText(); } catch { toast('warning', t('Could not read the clipboard')); return ''; }
 });
 register('clipboard-set', async (ctx, cmd) => { await navigator.clipboard.writeText(plainText(ctx, cmd)); return ''; });
 
 // world info
 register('getchatbook', async (ctx, cmd) => {
   const { getChatLorebook, getOrCreateChatLorebook } = await import('./th/worldbook');
-  if (!st.session) { toast('warning', '打开聊天后才能获取聊天世界书'); return ''; }
+  if (!st.session) { toast('warning', t('Open a chat to get its chat lorebook')); return ''; }
   // ST: the bound book; otherwise create one (named by `name`, which must be free) unless create=false
   const bound = getChatLorebook();
   if (bound || /^(off|false|0)$/i.test(ctx.arg(cmd, 'create').trim())) return bound ?? '';
@@ -1293,11 +1324,11 @@ register(['setentryfield'], async (ctx, cmd) => {
   const value = ctx.text(cmd).replace(/\\([{}|])/g, '$1');
   const book = await loadWorldInfo(file);
   const e: any = book?.entries[ctx.arg(cmd, 'uid')];
-  if (!book) { toast('warning', '需要有效的世界书名称'); return ''; }
-  if (!e) { toast('warning', '需要有效的条目 UID'); return ''; }
+  if (!book) { toast('warning', t('A valid lorebook name is required')); return ''; }
+  if (!e) { toast('warning', t('A valid entry UID is required')); return ''; }
   const template: Record<string, unknown> = newWorldEntry(0);
   const filterField = ['characterFilterNames', 'characterFilterTags', 'characterFilterExclude'].includes(field);
-  if (!filterField && (!(field in template) || ['uid', 'displayIndex', 'characterFilter'].includes(field))) { toast('warning', `无效的条目字段：${field}`); return ''; }
+  if (!filterField && (!(field in template) || ['uid', 'displayIndex', 'characterFilter'].includes(field))) { toast('warning', t`Invalid entry field: ${field}`); return ''; }
   if (filterField) {
     const filter = e.characterFilter ??= { isExclude: false, names: [], tags: [] };
     if (field === 'characterFilterExclude') filter.isExclude = /^(on|true|1)$/i.test(value.trim());

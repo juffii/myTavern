@@ -13,6 +13,7 @@ import { api } from '../../api';
 import { uuidv4 } from '../util';
 import { getPreset } from './preset';
 import { snakeCase } from 'lodash-es';
+import { t } from '../../i18n';
 
 const controllers = new Map<string, AbortController>();
 const pending = new Map<string, Promise<void>>();
@@ -38,7 +39,7 @@ export async function getModelList(customApi: { apiurl: string; key?: string }):
 export function stopGenerationById(id: string): boolean {
   const c = controllers.get(id);
   if (!c) return false;
-  c.abort(`生成 ID '${id}' 已停止`);
+  c.abort(t`Generation ID '${id}' stopped`);
   controllers.delete(id);
   void eventSource.emit(event_types.GENERATION_STOPPED, id);
   return true;
@@ -46,7 +47,7 @@ export function stopGenerationById(id: string): boolean {
 
 export function stopAllGeneration(): boolean {
   for (const [id, c] of controllers) {
-    c.abort(`生成 ID '${id}' 已停止`);
+    c.abort(t`Generation ID '${id}' stopped`);
     void eventSource.emit(event_types.GENERATION_STOPPED, id);
   }
   controllers.clear();
@@ -113,10 +114,10 @@ async function* customApiStream(body: Record<string, unknown>, signal: AbortSign
 
 async function run(p: Params): Promise<any> {
   const owner = st.session;
-  if (!owner) throw new Error('未打开聊天, 无法生成');
+  if (!owner) throw new Error(t('No chat is open, so nothing can be generated'));
   const session = owner.createRequestContext();
   const id = p.generation_id || uuidv4();
-  if (controllers.has(id)) throw new Error(`ID为 '${id}' 的请求正在进行中，无法启动用同一 ID 的生成任务`);
+  if (controllers.has(id)) throw new Error(t`A request with ID '${id}' is in progress; can't start a generation with the same ID`);
   const controller = new AbortController();
   controllers.set(id, controller);
   let finish!: () => void;

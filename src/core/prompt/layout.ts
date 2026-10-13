@@ -5,7 +5,7 @@ import type { PlanInjection, PlanMessage, PromptPlan, RenderedBlock, SectionKind
 import type { HistoryEntry, InjectedLore, Role } from '../st/types';
 import { WIPosition } from '../st/types';
 import type { ScannedEntry } from '../worldinfo/scan';
-import { lifecycleOf } from './lifecycle';
+import { lifecycleOf, roleFromNumber } from './lifecycle';
 
 /** Old values remain readable; both now use the same ST-compatible non-WI layout. */
 export type LayoutMode = 'tail' | 'classic' | 'conversation';
@@ -83,7 +83,7 @@ function historyMessages(h: PlanMessage, names: number): Msg[] {
   if (h.content || h.isUser) out.push({ role: h.role, content: names === 2 && h.role !== 'system' ? `${h.name}: ${h.content}` : h.content,
     ...(names === 1 && h.name ? { name: h.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) } : {}),
     reasoning: h.reasoning, identifier: `chatHistory-${h.index}`, sourceId: h.sourceId,
-    ...(h.images?.length ? { images: h.images } : {}),
+    ...(h.images?.length ? { images: h.images } : {}), ...(h.frozen ? { frozen: true } : {}),
     label: h.isUser ? 'User message' : 'Character message', kind: 'history' });
   out.push(...loreMessages(h.attachedLore ?? []));
   return out;
@@ -106,7 +106,7 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
   for (const e of plan.lore.conditional) {
     const id = loreId(e);
     if (previous.has(id)) continue;
-    const l: InjectedLore = { id, title: loreTitle(e), content: e.promptContent ?? e.content, role: 'system', via: 'scan',
+    const l: InjectedLore = { id, title: loreTitle(e), content: e.promptContent ?? e.content, role: roleFromNumber(e.role), via: 'scan',
       lifecycle: lifecycleOf(e), sourceId: `lore-${id}:${latest?.sourceId ?? latest?.index ?? 'pending'}` };
     previous.set(id, l);
     if (latest) { latest.attachedLore!.push(l); newLore.push(l); }

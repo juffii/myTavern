@@ -1455,6 +1455,46 @@ td.mt-ctx-ellipsis {
 .mt-ctx-settings-nav > button > i {
   opacity: 0.85;
 }
+.mt-ctx-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ctx-grid);
+}
+.mt-ctx-preset-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+}
+.mt-ctx-preset-label {
+  padding: 0 2px;
+  font-size: calc(var(--mainFontSize) * 0.8);
+  font-weight: 600;
+  opacity: 0.55;
+}
+.mt-ctx-preset-row {
+  display: flex;
+  align-items: center;
+}
+.mt-ctx-preset-row > select {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0 2px 0 0;
+}
+.mt-ctx-preset-row > .mt-ctx-icon {
+  padding: 3px 4px;
+}
+.mt-ctx-preset-dirty {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ctx-warning) 22%, transparent);
+  color: var(--ctx-warning);
+  font-size: calc(var(--mainFontSize) * 0.82);
+  font-weight: 600;
+}
 .mt-ctx-settings-nav > .mt-ctx-settings-reset {
   margin-top: 14px;
   font-size: calc(var(--mainFontSize) * 0.88);
@@ -2034,7 +2074,20 @@ td.mt-ctx-ellipsis {
   .mt-ctx-settings-nav {
     position: static;
     flex-direction: row;
-    overflow-x: auto;
+    flex-wrap: wrap;
+  }
+  .mt-ctx-preset {
+    flex: 0 0 100%;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    padding-top: 8px;
+  }
+  /* one line: 预设, the tag, the select and the buttons */
+  .mt-ctx-preset-head,
+  .mt-ctx-preset-row {
+    display: contents;
   }
   .mt-ctx-settings-nav > button {
     flex: 0 0 auto;

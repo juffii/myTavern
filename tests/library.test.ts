@@ -95,4 +95,15 @@ describe('library over SillyTavern', () => {
     expect(await again.listWorlds()).toEqual(['Eldoria 2']);
     expect(await again.listPresets()).toEqual([]);
   });
+
+  it('keeps the chats deleted with a character under chats-deleted', async () => {
+    const { library, root, unchanged } = await fixture();
+    const header = { user_name: 'User', character_name: 'Seraphina', chat_metadata: {} } as any;
+    for (const file of ['one', 'two']) await library.writeChat('Seraphina.png', file, header, [{ name: 'User', is_user: true, mes: file } as any]);
+    await library.deleteCharacter('Seraphina.png', true);
+    expect(fs.existsSync(library.chatDir('Seraphina.png'))).toBe(false);
+    const kept = path.join(root, 'app', 'backups', 'chats-deleted', 'Seraphina');
+    expect(fs.readdirSync(kept).map(f => f.replace(/\.\d{4}-\d{2}-\d{2}-\d{2}\.jsonl$/, '')).sort()).toEqual(['one', 'two']);
+    unchanged();
+  });
 });

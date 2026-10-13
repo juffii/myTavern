@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import { accessOfRequest, addGrant, allowedByMode, CHAT_MESSAGES, deniedMessage, describeAccess, isGranted, pendingMessage, SHELL, type Grant } from '../src/core/agent/permissions';
+
+const book = { kind: 'world', name: 'Dragons' } as const;
+
+describe('chat permissions', () => {
+  it('lets changing a book, preset or card include reading it, and nothing else include anything', () => {
+    const grants: Grant[] = [{ ...book, access: 'write' }, { ...CHAT_MESSAGES, access: 'write' }, { kind: 'command', name: 'setvar', access: 'run' }];
+    expect(isGranted(grants, book, 'read')).toBe(true);
+    expect(isGranted(grants, book, 'write')).toBe(true);
+    expect(isGranted(grants, { kind: 'world', name: 'Other' }, 'read')).toBe(false);
+    expect(isGranted(grants, { kind: 'preset', name: 'Dragons' }, 'read')).toBe(false);
+    // changing messages is not deleting them
+    expect(isGranted(grants, CHAT_MESSAGES, 'delete')).toBe(false);
+    expect(isGranted(grants, { kind: 'command', name: 'setvar' }, 'run')).toBe(true);
+    expect(isGranted(grants, { kind: 'command', name: 'del' }, 'run')).toBe(false);
+    expect(isGranted(undefined, book, 'read')).toBe(false);
+  });
+
+  it('adds a grant once, a wider one replacing the narrower', () => {
+    const read = addGrant([], book, 'read');
+    expect(read).toEqual([{ ...book, access: 'read' }]);
+    expect(addGrant(read, book, 'read')).toBe(read);
+    const write = addGrant(read, book, 'write');
+    expect(write).toEqual([{ ...book, access: 'write' }]);
+    expect(addGrant(write, book, 'read')).toBe(write);
+    // both kept: neither includes the other
+    expect(addGrant(addGrant([], CHAT_MESSAGES, 'write'), CHAT_MESSAGES, 'delete')).toHaveLength(2);
+  });
+
+  it('tells the model what was denied and what the user said', () => {
+    expect(deniedMessage(book, 'write', ' Use the other book ')).toBe('The user did not allow this tool to change the lorebook "Dragons". The user said: Use the other book');
+    expect(deniedMessage({ kind: 'character', name: '' }, 'write')).toBe('The user did not allow this tool to create a character card.');
+    expect(deniedMessage({ kind: 'command', name: 'del' }, 'run')).toContain('run the slash command /del');
+    expect(deniedMessage(CHAT_MESSAGES, 'delete')).toContain('delete messages of this chat');
+    expect(pendingMessage({ kind: 'preset', name: 'P' }, 'read')).toContain('call the tool again');
+  });
+
+  it('finds the book, preset or card a request to the server reads or writes', () => {
+    expect(accessOfRequest('GET', '/api/worlds/Dragons%20Lore')).toEqual({ target: { kind: 'world', name: 'Dragons Lore' }, access: 'read' });
+    expect(accessOfRequest('PUT', '/api/worlds/Dragons')).toEqual({ target: book, access: 'write' });
+    expect(accessOfRequest('POST', '/api/worlds/Dragons/rename')).toEqual({ target: book, access: 'write' });
+    expect(accessOfRequest('DELETE', '/api/presets/P')).toEqual({ target: { kind: 'preset', name: 'P' }, access: 'write' });
+    expect(accessOfRequest('get', '/api/characters/A.png?x=1')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'read' });
+    expect(accessOfRequest('GET', '/api/characters/A.png/export')?.access).toBe('read');
+    expect(accessOfRequest('PUT', '/api/characters/A.png/image')?.access).toBe('write');
+    // new cards have no name yet
+    for (const path of ['/api/characters', '/api/characters/import', '/api/characters/A.png/duplicate']) {
+      expect(accessOfRequest('POST', path)).toEqual({ target: { kind: 'character', name: '' }, access: 'write' });
+    }
+    // SillyTavern's endpoints name it in the body
+    expect(accessOfRequest('POST', '/api/worldinfo/get', '{"name":"Dragons"}')).toEqual({ target: book, access: 'read' });
+    expect(accessOfRequest('POST', '/api/worldinfo/edit', '{"name":"Dragons","data":{}}')).toEqual({ target: book, access: 'write' });
+    expect(accessOfRequest('POST', '/api/characters/get', '{"avatar_url":"A.png"}')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'read' });
+    // lists of names, pictures, chats and other paths are not asked about
+    for (const [method, path] of [['GET', '/api/worlds'], ['POST', '/api/characters/all'], ['POST', '/api/worldinfo/list'], ['GET', '/api/characters/A.png/image'], ['GET', '/api/characters/A.png/chats'], ['GET', '/api/settings'], ['GET', '/characters/A.png'], ['GET', '/api/worlds/%E0%A4%A']]) {
+      expect(accessOfRequest(method, path)).toBeUndefined();
+    }
+  });
+
+  it('asks before commands on this computer in every mode but bypass; one grant covers every command', () => {
+    expect(allowedByMode('ask', book)).toBe(false);
+    expect(allowedByMode('allow', book)).toBe(true);
+    expect(allowedByMode('allow', SHELL)).toBe(false);
+    expect(allowedByMode('bypass', SHELL)).toBe(true);
+    expect(allowedByMode(undefined, book)).toBe(false);
+    expect(accessOfRequest('POST', '/api/shell')).toEqual({ target: SHELL, access: 'run' });
+    expect(isGranted([{ ...SHELL, access: 'run' }], SHELL, 'run')).toBe(true);
+    expect(describeAccess(SHELL, 'run')).toBe('run commands on this computer');
+  });
+});

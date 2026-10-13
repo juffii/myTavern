@@ -123,8 +123,7 @@ export class Library extends STData {
 
   override async deleteCharacter(avatar: string, deleteChats: boolean): Promise<void> {
     await this.removeLayered('characters', avatar, () => super.deleteCharacter(avatar, deleteChats));
-    const chats = this.chatDir(avatar);
-    if (deleteChats && fs.existsSync(chats)) await fsp.rm(chats, { recursive: true, force: true });
+    if (deleteChats) await this.deleteChats(avatar);
   }
 
   // ---- world info ------------------------------------------------------------

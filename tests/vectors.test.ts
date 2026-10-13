@@ -71,6 +71,22 @@ describe('VectorIndexes', () => {
     // a fresh instance reads the file
     expect(await new VectorIndexes(path.join(tmp, 'unit')).hashes(folder)).toEqual([2, 3]);
   });
+
+  it('keeps a purge: a read under way neither caches nor saves the old index again', async () => {
+    const root = path.join(tmp, 'purge');
+    const seed = new VectorIndexes(root);
+    await seed.insert(seed.folder('custom', 'chat', 'm'), [{ metadata: { hash: 1, text: 'old', index: 0 }, vector: [1, 0] }]);
+    // nothing cached yet: the first read goes to the file, and is still on its way when the purge starts
+    const idx = new VectorIndexes(root);
+    const folder = idx.folder('custom', 'chat', 'm');
+    const reading = idx.hashes(folder);
+    const purge = idx.remove([path.join(root, 'custom', 'chat')]);
+    const inserting = idx.insert(folder, [{ metadata: { hash: 2, text: 'new', index: 1 }, vector: [0, 1] }]);
+    await Promise.all([purge, inserting]);
+    expect(await reading).toEqual([1]);
+    expect(await idx.hashes(folder)).toEqual([2]);
+    expect(await new VectorIndexes(root).hashes(folder)).toEqual([2]);
+  });
 });
 
 describe('/api/vector', () => {

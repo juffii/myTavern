@@ -4,6 +4,7 @@
  * `SillyTavern.callGenericPopup` / `new SillyTavern.Popup(…)`.
  */
 import { uuidv4 } from './util';
+import { t } from '../i18n';
 
 export const POPUP_TYPE = { TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLAY: 4, CROP: 5 } as const;
 
@@ -70,7 +71,15 @@ export interface PopupOptions {
   cropImage?: string | null;
 }
 
-const T = { save: '保存', yes: '是', no: '否', cancel: '取消', crop: '裁剪', ok: '确定' };
+/** Button labels, by SillyTavern's locale keys. */
+const T = {
+  get save() { return t('popup-button-save', 'Save'); },
+  get yes() { return t('popup-button-yes', 'Yes'); },
+  get no() { return t('popup-button-no', 'No'); },
+  get cancel() { return t('Cancel'); },
+  get crop() { return t('popup-button-crop', 'Crop'); },
+  get ok() { return t('Ok'); },
+};
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -166,7 +175,7 @@ export class Popup {
     this.body.append(this.content, cropWrap, this.mainInput, this.inputControls, this.buttonControls);
     this.closeButton = el('div', 'popup-button-close right_menu_button fa-solid fa-circle-xmark');
     this.closeButton.dataset.result = '0';
-    this.closeButton.title = '关闭';
+    this.closeButton.title = t('Close');
     this.dlg.append(this.body, this.closeButton);
     this.dlg.setAttribute('data-id', this.id);
 

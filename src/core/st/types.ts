@@ -249,6 +249,10 @@ export interface Preset {
   continue_nudge_prompt?: string;
   impersonation_prompt?: string;
   assistant_prefill?: string;
+  /** ST: the prefill of impersonation */
+  assistant_impersonation?: string;
+  /** ST: false = system messages go as user messages (Claude, Google) */
+  use_sysprompt?: boolean;
   continue_prefill?: boolean;
   squash_system_messages?: boolean;
   names_behavior?: number;
@@ -352,9 +356,67 @@ export interface AgentToolCall {
   name: string;
   args: unknown;
   result?: string;
+  /** pictures the tool returned with its result (links to files the server keeps, or data URLs) */
+  images?: string[];
   error?: string;
   stealth?: boolean;
   status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+  /** what the call changed in world books, presets, cards and the chat's variables, kept to undo it */
+  changes?: ResourceChange[];
+  /** what the user was asked to allow while it ran, with the answers (core/agent/permissions.ts) */
+  access?: AccessRecord[];
+}
+
+/**
+ * What the AI's tool calls are asked about (core/agent/permissions.ts): world books, presets and
+ * character cards by name (a card without one: creating new cards), slash commands by name, the
+ * messages of the chat (name ''), and commands on this computer (shell, name '').
+ */
+export type PermissionKind = 'world' | 'preset' | 'character' | 'command' | 'messages' | 'shell';
+/** read / write (changing, creating, renaming, deleting; reading included) books, presets and cards; write / delete messages; run commands */
+export type PermissionAccess = 'read' | 'write' | 'delete' | 'run';
+export interface PermissionTarget {
+  kind: PermissionKind;
+  name: string;
+}
+
+/** An access a tool call asked for while it ran, and whether the user allowed it. */
+export interface AccessRecord {
+  resource: PermissionTarget;
+  access: PermissionAccess;
+  allowed: boolean;
+}
+
+/** A world book, preset or character card (by avatar file), or the chat's own variables. */
+export interface ResourceRef {
+  kind: 'world' | 'preset' | 'character' | 'chatvars';
+  name: string;
+}
+
+/** One changed value: where it is, what it was (`had` false: it did not exist) and a hash of what it became. */
+export interface ValueChange {
+  path: Array<string | number>;
+  had: boolean;
+  before?: unknown;
+  after: string;
+}
+
+/** A change a tool call made, as needed to undo it. */
+export interface ResourceChange {
+  id: string;
+  /** when it was made; changes are undone newest first */
+  at: number;
+  resource: ResourceRef;
+  /** image: a card's picture was replaced (not kept, so it cannot be undone) */
+  type: 'edit' | 'create' | 'delete' | 'rename' | 'image';
+  /** edit: the values it changed */
+  values?: ValueChange[];
+  /** create: hash of the resource as created */
+  after?: string;
+  /** delete: the resource as it was */
+  content?: unknown;
+  /** rename: the new name (`resource.name` is the old one) */
+  to?: string;
 }
 
 export interface AgentStep {
@@ -362,6 +424,10 @@ export interface AgentStep {
   /** text the model produced in this step (before any tool calls) */
   text?: string;
   reasoning?: string;
+  /** thinking tokens the provider reported for this step (the text may be only a summary of them) */
+  reasoningTokens?: number;
+  /** pictures the model made in this step (Gemini image output), as data URLs */
+  images?: string[];
   toolCalls?: AgentToolCall[];
 }
 
@@ -371,8 +437,12 @@ export interface ToolInvocation {
   displayName?: string;
   parameters: string;
   result: string;
+  /** myTavern: pictures that came with the result (SillyTavern sees the text) */
+  images?: string[];
   reasoning?: string;
   signature?: string;
+  /** thinking tokens of the step that made the call: what a signed thinking replay costs */
+  reasoningTokens?: number;
   error?: boolean;
 }
 

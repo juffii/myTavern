@@ -60,9 +60,9 @@ async function commit(el: Control) {
       value = JSON.stringify(list);
       el.setCustomValidity(''); el.removeAttribute('aria-invalid');
     } catch {
-      el.setCustomValidity('请输入 JSON 字符串数组，例如 ["[END]"]。');
+      el.setCustomValidity(t('Enter a JSON array of strings, e.g. ["[END]"].'));
       el.setAttribute('aria-invalid', 'true');
-      notify('error', '停止字符串格式错误，修改未保存。请输入字符串数组，例如 ["[END]"]。');
+      notify('error', t('Invalid stopping strings; the change was not saved. Enter an array of strings, e.g. ["[END]"].'));
       return;
     }
   }
@@ -87,7 +87,7 @@ export function FormattingPanel() {
     // File-management operations have no server API yet; preserve their familiar placement.
     for (const button of el.querySelectorAll<HTMLElement>('[data-preset-manager-update], [data-preset-manager-rename], [data-preset-manager-new], [data-preset-manager-import], [data-preset-manager-export], [data-preset-manager-delete], #af_master_import, #af_master_export')) {
       button.setAttribute('aria-disabled', 'true');
-      button.title += '（myTavern 暂未接入模板文件管理）';
+      button.title += ` ${t('(template file management is not in myTavern yet)')}`;
       button.style.cursor = 'not-allowed';
       if (!button.closest('[data-cc-null]')) button.classList.add('opacity50p');
     }
@@ -96,7 +96,7 @@ export function FormattingPanel() {
       if (!control) continue;
       control.disabled = true;
       const label = control.closest<HTMLElement>('label') ?? control.parentElement!;
-      label.title = `${label.title ? `${label.title}\n` : ''}myTavern 暂未接入此选项。`;
+      label.title = `${label.title ? `${label.title}\n` : ''}${t('This option is not in myTavern yet.')}`;
       if (!label.closest('[data-cc-null]')) label.classList.add('opacity50p');
     }
     // Label native ST controls that have a visual <small> label rather than <label for>.
@@ -119,7 +119,7 @@ export function FormattingPanel() {
     let active = true;
     void Promise.all(kinds.map(async kind => [kind, await api.templates(kind)] as const)).then(entries => {
       if (active) { setTemplates(Object.fromEntries(entries)); setLoaded(true); }
-    }).catch(() => { if (active) notify('error', '格式化模板加载失败，请重新加载页面重试。'); });
+    }).catch(() => { if (active) notify('error', t('Could not load the formatting templates; reload the page and try again.')); });
     return () => { active = false; };
   }, []);
 
@@ -131,15 +131,15 @@ export function FormattingPanel() {
       const current = String(pu[kind]?.[kind === 'context' || kind === 'instruct' ? 'preset' : 'name'] ?? '');
       const names = (templates[kind] ?? []).map(x => x.name);
       if (current && !names.includes(current)) names.unshift(current);
-      select.replaceChildren(...(names.length ? names.map(name => new Option(name, name)) : [new Option(loaded ? '暂无可用模板' : '正在加载模板…', '')]));
-      if (!current && names.length) select.prepend(new Option('选择模板…', ''));
+      select.replaceChildren(...(names.length ? names.map(name => new Option(name, name)) : [new Option(loaded ? t('No templates available') : t('Loading templates…'), '')]));
+      if (!current && names.length) select.prepend(new Option(t('Choose a template…'), ''));
       select.value = current;
       select.disabled = !loaded || !names.length;
       select.setAttribute('aria-label', t({ context: 'Context Template', instruct: 'Instruct Template', sysprompt: 'System Prompt', reasoning: 'Reasoning Formatting' }[kind]));
       for (const button of el.querySelectorAll<HTMLElement>(`[data-preset-manager-restore="${kind}"]`)) {
         const available = !!templates[kind]?.some(x => x.name === current);
         button.setAttribute('aria-disabled', String(!available));
-        button.title = `${t('Restore current template')}（重新载入已保存的模板）`;
+        button.title = `${t('Restore current template')} ${t('(reloads the saved template)')}`;
         button.tabIndex = available ? 0 : -1;
       }
     }

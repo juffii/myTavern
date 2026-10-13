@@ -25,7 +25,7 @@ import { promptState as st, chat, chatMetadata, extensionSettings, powerUser, na
 import { eventSource, event_types, onBeforeEmit } from './bus';
 import { getContext, chatCompletionSettings, ToolManager, ModuleWorkerWrapper } from './context';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from './popup';
-import { Closure, Scope, SlashCommandAbortController, SlashCommandClosureResult, SlashCommandParser, executeSlashCommands, executeSlashCommandsWithOptions, registerSlashCommand } from './slash';
+import { Closure, Scope, SlashCommandAbortController, SlashCommandClosureResult, SlashCommandParser, executeGuardedSlashCommands, registerSlashCommand } from './slash';
 import { worldNames, presetNames, loadWorldInfo, saveWorldInfo, createNewWorldInfo, deleteWorldInfo, freeUid, writeExtensionField } from './data';
 import { renderTemplate, renderTemplateAsync } from './templates';
 import { getTextTokens, encodeTextAsync, activeTokenizerModel } from './tokenizers';
@@ -48,7 +48,7 @@ function stub(key: string, name: string, kind: string | undefined): unknown {
   const warn = () => {
     if (warned.has(`${key}:${name}`)) return;
     warned.add(`${key}:${name}`);
-    console.warn(`[myTavern] SillyTavern 的 ${name}（${key}）在 myTavern 中不可用`);
+    console.warn(`[myTavern] SillyTavern's ${name} (${key}) is not available in myTavern`);
   };
   if (kind === 'c') return class { constructor() { warn(); } };
   if (kind === 'f') return Object.defineProperty(function (this: unknown) { warn(); return undefined; }, 'name', { value: name });
@@ -491,8 +491,8 @@ export function installSTModules(): void {
   define('scripts/authors-note.js', { NOTE_MODULE_NAME: '2_floating_prompt', metadata_keys: { prompt: 'note_prompt', interval: 'note_interval', depth: 'note_depth', position: 'note_position', role: 'note_role' } });
   define('scripts/personas.js', { get user_avatar() { return userAvatar(); }, getUserAvatar: (avatar: string) => `User Avatars/${avatar}` });
   define('scripts/slash-commands.js', {
-    executeSlashCommands,
-    executeSlashCommandsWithOptions,
+    executeSlashCommands: executeGuardedSlashCommands,
+    executeSlashCommandsWithOptions: executeGuardedSlashCommands,
     registerSlashCommand,
     parser: new SlashCommandParser(),
     COMMENT_NAME_DEFAULT: 'Note',

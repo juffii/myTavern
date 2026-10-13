@@ -36,7 +36,7 @@ try {
   await fetch(`${url}/api/settings`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ regex: [script('display'), script('disabled', { disabled: true }), script('prompt', { markdownOnly: false, promptOnly: true })],
-      allowedRegex: [], allowedPresetRegex: ['Default'], presetName: 'Default', extensionSettings: { regex_presets: [], variables: { global: {} } }, activeProfile: 'mock' }),
+      allowedRegex: [], allowedPresetRegex: ['Default'], presetName: 'Default', extensionSettings: { regex_presets: [], variables: { global: {} } }, activeProfile: 'mock', permissionMode: 'allow' }),
   }).then(r => r.json());
   const character = await data.getCharacter(avatar);
   character.data.extensions.regex_scripts = [];
@@ -44,7 +44,7 @@ try {
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   if (!executablePath) throw new Error('Set BROWSER_EXECUTABLE to an installed Chromium browser');
   browser = await chromium.launch({ executablePath, headless: true });
-  page = await browser.newPage({ viewport: { width: 1458, height: 1100 } });
+  page = await browser.newPage({ viewport: { width: 1458, height: 1100 }, locale: 'en-US' });
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto(url);
@@ -81,15 +81,15 @@ try {
   // Editor preview uses real captures and trim handling with isolated variable writes.
   await page.locator('#open_regex_editor').click();
   const modal = page.locator('.mt-modal');
-  await modal.getByLabel('脚本名称', { exact: true }).fill('captures');
-  await modal.getByLabel('查找表达式', { exact: true }).fill('/(?<word>hello)-(world)/g');
-  await modal.getByLabel('替换为', { exact: true }).fill('$<word>|$2|{{setvar::regex_preview::yes}}{{getvar::regex_preview}}');
-  await modal.getByLabel('修剪掉（每行一个）', { exact: true }).fill('lo');
-  await modal.getByLabel('测试文本', { exact: true }).fill('hello-world');
-  assert.equal(await modal.getByLabel('测试结果', { exact: true }).inputValue(), 'hel|world|yes');
+  await modal.getByLabel('Script Name', { exact: true }).fill('captures');
+  await modal.getByLabel('Find Regex', { exact: true }).fill('/(?<word>hello)-(world)/g');
+  await modal.getByLabel('Replace With', { exact: true }).fill('$<word>|$2|{{setvar::regex_preview::yes}}{{getvar::regex_preview}}');
+  await modal.getByLabel('Trim Out (one per line)', { exact: true }).fill('lo');
+  await modal.getByLabel('Test text', { exact: true }).fill('hello-world');
+  assert.equal(await modal.getByLabel('Test result', { exact: true }).inputValue(), 'hel|world|yes');
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.variables?.regex_preview), undefined);
-  await modal.getByLabel('仅格式显示', { exact: true }).check();
-  await modal.getByRole('button', { name: '保存', exact: true }).click();
+  await modal.getByLabel('Only Format Display', { exact: true }).check();
+  await modal.getByRole('button', { name: 'Save', exact: true }).click();
   await page.waitForSelector('.mt-modal', { state: 'detached' }); await idle();
   const saved = await fetch(`${url}/api/bootstrap`).then(r => r.json());
   const captureId = saved.settings.regex.find(s => s.scriptName === 'captures').id;
@@ -100,58 +100,58 @@ try {
   await page.locator('dialog.popup .popup-button-ok').click(); await idle();
   await row('display').getByRole('switch').click(); await idle();
   await row(captureId).locator('.drag-handle').press('ArrowUp'); await idle();
-  assert((await page.locator('#regex_presets_block').innerText()).includes('已修改'));
+  assert((await page.locator('#regex_presets_block').innerText()).includes('Modified'));
   await page.locator('#regex_preset_apply').click(); await idle();
   assert.equal(await row('display').getByRole('switch').getAttribute('aria-checked'), 'true');
-  assert(!(await page.locator('#regex_presets_block').innerText()).includes('已修改'));
+  assert(!(await page.locator('#regex_presets_block').innerText()).includes('Modified'));
   // Batch disable/enable, then move to preset and verify destination file.
   await page.locator('#regex_bulk_edit').click();
   await row(captureId).getByRole('checkbox').check();
-  await panel.locator('.mt-regex-bulk').getByRole('button', { name: '禁用', exact: true }).click(); await idle();
+  await panel.locator('.mt-regex-bulk').getByRole('button', { name: 'Disable', exact: true }).click(); await idle();
   assert.equal(await row(captureId).getByRole('switch').getAttribute('aria-checked'), 'false');
-  await panel.locator('.mt-regex-bulk').getByRole('button', { name: '启用', exact: true }).click(); await idle();
-  await panel.locator('.mt-regex-bulk').getByRole('button', { name: '移至预设正则', exact: true }).click(); await idle();
+  await panel.locator('.mt-regex-bulk').getByRole('button', { name: 'Enable', exact: true }).click(); await idle();
+  await panel.locator('.mt-regex-bulk').getByRole('button', { name: 'Move to Preset Scripts', exact: true }).click(); await idle();
   assert.equal(await panel.locator('#saved_preset_scripts [data-regex-id]').count(), 1);
   const storedPreset = await fetch(`${url}/api/presets/Default`).then(r => r.json());
   assert.equal(storedPreset.extensions.regex_scripts[0].id, captureId);
   await page.locator('#regex_bulk_edit').click();
   // Export and import scripts; IDs must be unique and invalid files must be rejected.
-  await row(captureId).getByRole('button', { name: '更多操作 captures', exact: true }).click();
+  await row(captureId).getByRole('button', { name: 'More actions for captures', exact: true }).click();
   const downloadEvent = page.waitForEvent('download');
-  await row(captureId).getByRole('button', { name: '导出', exact: true }).click();
+  await row(captureId).getByRole('button', { name: 'Export', exact: true }).click();
   const exported = await downloadEvent; const exportPath = path.join(fixture, 'export.json'); await exported.saveAs(exportPath);
   assert.equal(JSON.parse(fs.readFileSync(exportPath, 'utf8')).id, captureId);
   await page.locator('#import_regex').click();
   const chooserEvent = page.waitForEvent('filechooser');
-  await modal.getByRole('button', { name: '选择 JSON 文件' }).click();
+  await modal.getByRole('button', { name: 'Choose JSON files' }).click();
   await (await chooserEvent).setFiles(exportPath); await idle();
   const imported = await fetch(`${url}/api/bootstrap`).then(r => r.json()).then(b => b.settings.regex.find(s => s.scriptName === 'captures'));
   assert(imported.id !== captureId);
   const beforeInvalid = await panel.locator('#saved_regex_scripts [data-regex-id]').count();
   await page.locator('#import_regex').click();
   const invalidChooser = page.waitForEvent('filechooser');
-  await modal.getByRole('button', { name: '选择 JSON 文件' }).click();
+  await modal.getByRole('button', { name: 'Choose JSON files' }).click();
   await (await invalidChooser).setFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('[null]') }); await idle();
   assert.equal(await panel.locator('#saved_regex_scripts [data-regex-id]').count(), beforeInvalid);
   await page.locator('#import_regex').click();
   const cancelledChooser = page.waitForEvent('filechooser');
-  await modal.getByRole('button', { name: '选择 JSON 文件' }).click(); await cancelledChooser;
+  await modal.getByRole('button', { name: 'Choose JSON files' }).click(); await cancelledChooser;
   await page.evaluate(() => document.querySelector('body > input[type="file"]').dispatchEvent(new Event('cancel'))); await idle();
   assert.equal(await page.locator('body > input[type="file"]').count(), 0);
   // Move a script to the card and confirm scope permissions remain independent.
-  await row(imported.id).getByRole('button', { name: '更多操作 captures', exact: true }).click();
-  await row(imported.id).getByRole('button', { name: '移至局部正则', exact: true }).click(); await idle();
-  assert.equal(await page.getByRole('switch', { name: '允许运行局部正则', exact: true }).getAttribute('aria-checked'), 'false');
-  await page.getByRole('switch', { name: '允许运行局部正则', exact: true }).click(); await idle();
+  await row(imported.id).getByRole('button', { name: 'More actions for captures', exact: true }).click();
+  await row(imported.id).getByRole('button', { name: 'Move to Scoped Scripts', exact: true }).click(); await idle();
+  assert.equal(await page.getByRole('switch', { name: 'Allow Scoped Scripts to run', exact: true }).getAttribute('aria-checked'), 'false');
+  await page.getByRole('switch', { name: 'Allow Scoped Scripts to run', exact: true }).click(); await idle();
   assert.equal((await data.getCharacter(avatar)).data.extensions.regex_scripts[0].id, imported.id);
   assert.equal(await page.locator('#scoped_scripts_block').evaluate(el => getComputedStyle(el).opacity), '1');
   // Debugger exposes skips and shares stage/depth rules with execution.
   await page.locator('#open_regex_debugger').click();
-  await modal.getByLabel('输入文本', { exact: true }).fill('Hello.');
-  await modal.getByRole('button', { name: '运行测试', exact: true }).click();
-  assert.equal(await modal.getByLabel('最终结果', { exact: true }).inputValue(), 'Welcome.');
-  assert((await modal.innerText()).includes('脚本已禁用'));
-  assert((await modal.innerText()).includes('不适用于当前处理阶段'));
+  await modal.getByLabel('Input text', { exact: true }).fill('Hello.');
+  await modal.getByRole('button', { name: 'Run test', exact: true }).click();
+  assert.equal(await modal.getByLabel('Final result', { exact: true }).inputValue(), 'Welcome.');
+  assert((await modal.innerText()).includes('Script is disabled'));
+  assert((await modal.innerText()).includes('Doesn\'t apply to this stage'));
   await page.screenshot({ path: path.join(fixture, 'debugger.png'), fullPage: true });
   await page.keyboard.press('Escape');
   // Refresh restores saved global, preset and character scripts and switch presets.

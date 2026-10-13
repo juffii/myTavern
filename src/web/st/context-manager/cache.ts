@@ -1,20 +1,22 @@
 /**
- * Request tracking and cache prediction: the last request of each chat, connection, model and preset
- * (kept across reloads), what the next one is expected to read from cache, renewal of caches about
- * to expire, and the cache monitor.
+ * Request tracking and cache prediction: the last request of each chat (kept across reloads), what
+ * the next one is expected to read from cache (same API, still in time, same context), renewal of a
+ * chat's cache about to expire, and the cache monitor.
  */
 import { api, type StreamStart } from '../../api';
 import { st } from '../state';
 import type { ChatSession, PromptSnapshot } from '@core/session';
 import type { LLMMessage, LLMRequest, LLMStreamEvent } from '@core/llm/types';
-import { countMessagesTokens, getTokenizerModel } from '@core/tokens';
+import { countMessagesTokens, countTokens, getTokenizerModel } from '@core/tokens';
+import { stepRequest, TOOL_GUIDE_ID } from '@core/agent/loop';
 import { postProcess } from '@core/prompt/postprocess';
 import { analyzePrefix, hashString, type PrefixKind, type TextDiff } from '@core/context/cache';
-import { cacheablePrefixTokens, nativeCacheBreakpoints, recognizeCacheRule, resolveCachePolicy, routerCacheBreakpoints, type CachePolicy } from '@core/context/cache-rules';
+import { cacheablePrefixTokens, nativeCacheBreakpoints, recognizeCacheRule, resolveCachePolicy, routerAutoCache, routerCacheBreakpoints, type CachePolicy } from '@core/context/cache-rules';
 import { changed, cmSettings, live, toast } from './core';
 import { schedulePreview } from './preview';
+import { t } from '../../i18n';
 
-/** The last request of a chat on a connection, model and preset: the prefix the provider may have cached for it. */
+/** The last request of a chat: the prefix the provider may have cached for it. */
 interface SentRequest {
   messages: LLMMessage[];
   tools?: LLMRequest['tools'];
@@ -44,7 +46,7 @@ interface SentRequest {
   renewError?: string;
 }
 
-/** Expected cache use of the next request, from comparing it with the last one of the same chat, connection, model and preset. */
+/** Expected cache use of the next request, from comparing it with the chat's last request. */
 export interface CachePrediction {
   /** prompt tokens of the next request (without the input still being typed) */
   totalTokens: number;
@@ -62,25 +64,26 @@ export interface CachePrediction {
   /** Anthropic-style explicit breakpoints (otherwise automatic prefix caching) */
   explicit: boolean;
   available?: boolean;
-  /** last request; 0 = none of this chat on this connection, model and preset yet */
+  /** when the chat's last request was last read (or its last reply, without a record); 0 = none yet */
   lastAt: number;
   expiresAt: number;
   /** cache hit rate the provider reported for the last request */
   lastHitRate: number | null;
   /** times the cache was renewed since the last request */
   renewals: number;
+  /** tokens the last request left in the cache (what a changed prefix can lose) */
+  cachedBefore: number;
+  /** the chat's last request went through another API (connection or model): this one, which caches separately */
+  previousApi?: string;
 }
 
-/**
- * What a cache belongs to: the chat, the connection and model, and the preset. Each combination
- * sends its own prompt, so each keeps (and is renewed as) its own cache.
- */
-const itemKey = (character: string | undefined, chat: string | undefined, connKey: string, preset: string | undefined) => `${character ?? ''}/${chat ?? ''}|${connKey}|${preset ?? ''}`;
+/** A chat: its last request is what the provider may have cached, whatever API and preset it used. */
+const itemKey = (character: string | undefined, chat: string | undefined) => `${character ?? ''}/${chat ?? ''}`;
 
-/** The last request of each combination, by `itemKey`. */
+/** The last request of each chat, by `itemKey`. */
 const requests = new Map<string, SentRequest>();
 
-/** A cache kept warm by renewal. */
+/** A chat whose cache is kept warm by renewal (its last request is sent again). */
 interface RenewalItem {
   addedAt: number;
   /** seconds kept after being added */
@@ -89,9 +92,6 @@ interface RenewalItem {
   auto: boolean;
   character: string;
   chat: string;
-  profileId: string;
-  model: string;
-  preset: string;
 }
 const renewalList = new Map<string, RenewalItem>();
 
@@ -128,7 +128,7 @@ function storeSent(op: (store: IDBObjectStore) => void): void {
 const persistSent = (key: string, entry: SentRequest) => storeSent(store => store.put(entry, `req:${key}`));
 const persistList = () => storeSent(store => store.put(Object.fromEntries(renewalList), LIST_KEY));
 
-const isItem = (m: any): m is RenewalItem => typeof m?.addedAt === 'number' && typeof m.retention === 'number' && typeof m.chat === 'string' && typeof m.profileId === 'string';
+const isItem = (m: any): m is RenewalItem => typeof m?.addedAt === 'number' && typeof m.retention === 'number' && typeof m.chat === 'string';
 
 function restoreSent(): void {
   void openSentDb().then(db => {
@@ -145,10 +145,10 @@ function restoreSent(): void {
         }
         const key = String(cursor.key);
         if (key === LIST_KEY) {
-          for (const [k, m] of Object.entries(cursor.value ?? {})) if (!renewalList.has(k) && isItem(m)) { renewalList.set(k, m); restored = true; }
+          for (const [k, m] of Object.entries(cursor.value ?? {})) if (!renewalList.has(k) && isItem(m) && k === itemKey(m.character, m.chat)) { renewalList.set(k, m); restored = true; }
         } else if (key.startsWith('req:')) {
           const entry = cursor.value as SentRequest;
-          if (!entry?.at || !entry.connKey || Date.now() - entry.at > SENT_MAX_AGE) cursor.delete();
+          if (!entry?.at || !entry.connKey || key !== `req:${itemKey(entry.character, entry.chat)}` || Date.now() - entry.at > SENT_MAX_AGE) cursor.delete();
           // a request sent since the page loaded is newer
           else if (!requests.has(key.slice(4))) { requests.set(key.slice(4), entry); restored = true; }
         } else cursor.delete(); // earlier layouts (per connection, per chat)
@@ -175,8 +175,8 @@ const requestKey = (profileId: string, model: string) => {
   return `${profileId}|${model}|${hashString(JSON.stringify([p?.provider, p?.source, p?.baseUrl, p?.keyId, p?.extraBody, p?.excludeBody, p?.extraHeaders, p?.postProcessing, p?.cacheMode]))}`;
 };
 
-/** The open chat's combination on this connection and model. */
-const currentKey = (profileId: string, model: string) => (st.session ? itemKey(st.session.charName, st.session.file, requestKey(profileId, model), st.session.config.presetName) : '');
+/** The open chat. */
+const currentKey = () => (st.session ? itemKey(st.session.charName, st.session.file) : '');
 
 export function observe(start: StreamStart) {
   const source = start.meta.source ?? 'chat';
@@ -184,9 +184,10 @@ export function observe(start: StreamStart) {
   const model = start.request.model || profile?.model || '';
   const connKey = requestKey(start.profileId, model);
   const preset = st.session?.config.presetName;
-  const key = itemKey(start.meta.character, start.meta.chat, connKey, preset);
+  const key = itemKey(start.meta.character, start.meta.chat);
   const { messages, tools, ...request } = start.request;
-  const entry: SentRequest = { messages, tools, request, profileId: start.profileId, model, connKey, chat: start.meta.chat, character: start.meta.character, preset, sentAt: 0, at: 0 };
+  // a copy: the caller may go on to extend its array (the agent loop's next step)
+  const entry: SentRequest = { messages: [...messages], tools, request, profileId: start.profileId, model, connKey, chat: start.meta.chat, character: start.meta.character, preset, sentAt: 0, at: 0 };
   const beganAt = Date.now();
   let started = false;
   return {
@@ -205,7 +206,7 @@ export function observe(start: StreamStart) {
         entry.at = entry.sentAt = beganAt;
         const previous = requests.get(key);
         const policy = resolveCachePolicy(profile ?? {}, start.request);
-        entry.createdAt = policy.refreshOnRead === false && entry.cacheRead && !entry.cacheWrite && previous?.createdAt
+        entry.createdAt = policy.refreshOnRead === false && entry.cacheRead && !entry.cacheWrite && previous?.connKey === connKey && previous.createdAt
           ? previous.createdAt : beganAt;
         requests.set(key, entry);
         persistSent(key, entry);
@@ -243,35 +244,71 @@ function cacheLifetime(profileId: string, model: string, last?: SentRequest): nu
   return cacheTtl(profileId, model, last?.request ? last.request.cache_retention : st.session?.config.request.cache_retention).seconds * 1000;
 }
 
+/** The chat's last model reply: when it finished and which model wrote it. */
+function lastReply(session: ChatSession): { at: number; model: string } | null {
+  for (let i = session.messages.length - 1; i >= 0; i--) {
+    const m = session.messages[i];
+    if (m.is_user || !m.extra?.model) continue;
+    const at = Date.parse(String(m.gen_finished ?? m.gen_started ?? ''));
+    if (Number.isFinite(at)) return { at, model: String(m.extra.model) };
+  }
+  return null;
+}
+
+/** A request's API for the tooltip: its model, and its connection when that is not the active one. */
+const apiName = (e: SentRequest) => (e.profileId === st.settings?.activeProfile ? e.model : `${profileOf(e.profileId)?.name || t('deleted connection')} · ${e.model}`);
+
 export function predictCache(session: ChatSession, snap: PromptSnapshot): CachePrediction {
   const profileId = st.settings?.activeProfile ?? '';
   const model = session.config.request.model || session.config.model;
   const tokenizer = session.config.tokenizerModel ?? getTokenizerModel(model, session.config.api);
   const count = (messages: LLMMessage[]) => countMessagesTokens(messages, tokenizer);
-  const next = postProcess(snap.messages, session.config.postProcessing, { charName: session.charName, userName: session.config.userName }, true);
-  // only this chat's own request on this connection, model and preset: another one's cache is not counted
-  const last = requests.get(currentKey(profileId, model));
+  let next = postProcess(snap.messages, session.config.postProcessing, { charName: session.charName, userName: session.config.userName }, true);
+  // the chat's last request; through another API (connection or model) it cached separately and nothing of it is read
+  const connKey = requestKey(profileId, model);
+  const recorded = requests.get(itemKey(session.charName, session.file));
+  const last = recorded?.connKey === connKey ? recorded : undefined;
   const explicit = explicitCaching(profileId, model);
   const policy = cacheTtl(profileId, model, session.config.request.cache_retention);
-  // tools are not part of a preview; compare messages only
+  // Tools are not part of a preview: the next request is expected to offer the last one's. The text
+  // protocol writes tool traffic into the messages, after its instructions, as the agent loop sends them.
+  const guide = session.config.toolMode === 'text' && last?.messages[0]?.sourceId === TOOL_GUIDE_ID ? [last.messages[0]] : [];
+  if (session.config.toolMode === 'text') next = [...guide, ...stepRequest({}, next, [], 'text').messages];
   const p = analyzePrefix(last ? { messages: last.messages, tools: last.tools } : null, { messages: next, tools: last?.tools }, count);
+  // native tool definitions come before the messages, in the cached prefix
+  const toolTokens = last?.tools?.length ? countTokens(JSON.stringify(last.tools), tokenizer) : 0;
   let hit = p.sharedTokens;
   if (last && explicit) {
     // cached prefixes end at the last request's breakpoints
-    const indices = ['openrouter', 'alibaba'].includes(policy.service) ? routerCacheBreakpoints(policy.rule, last.messages) : nativeCacheBreakpoints(policy.rule, last.messages);
+    const router = ['openrouter', 'alibaba'].includes(policy.service);
+    const indices = router ? routerCacheBreakpoints(policy.rule, last.messages) : nativeCacheBreakpoints(policy.rule, last.messages);
+    if (router && routerAutoCache(policy.rule)) indices.push(last.messages.length - 1);
     const breakpoint = indices.filter(i => i < p.sharedMessages).at(-1);
     hit = breakpoint === undefined ? 0 : breakpoint + 1 === p.sharedMessages ? p.sharedTokens : count(next.slice(0, breakpoint + 1));
   }
+  if (hit) hit += toolTokens;
   const reported = !!(last?.cacheRead || last?.cacheWrite);
   // Kimi's 5m and 1h tiers are independent caches.
   if (last && policy.rule.long === 'moonshot' && policy.seconds !== cacheTtl(profileId, model, last.request?.cache_retention).seconds) hit = 0;
   hit = policy.rule.mode === 'unknown' && policy.from === 'manual' && reported ? hit : cacheablePrefixTokens(hit, policy.rule);
   const available = policy.predictable && policy.rule.mode !== 'none' && (policy.rule.mode !== 'unknown' || (policy.from === 'manual' && reported)) && policy.seconds > 0;
   // name the changed message when the preview maps one to one onto the request
-  const block = p.divergeAt >= 0 && next.length === snap.result.messages.length ? snap.result.blocks.find(b => b.message === p.divergeAt) : undefined;
+  const block = p.divergeAt >= guide.length && next.length - guide.length === snap.result.messages.length ? snap.result.blocks.find(b => b.message === p.divergeAt - guide.length) : undefined;
+  // no record (older than the records kept, cleared, or sent from another browser): the chat's last reply
+  const reply = recorded ? null : lastReply(session);
+  const replyApi = reply && reply.model !== model ? reply.model : undefined;
+  const replied = reply && !replyApi && available ? reply.at : 0;
+  const repliedExpiry = replied ? replied + cacheLifetime(profileId, model) : 0;
+  const fromChat = !!replied;
   return {
-    totalTokens: p.totalTokens, sharedTokens: p.sharedTokens, hitTokens: last ? hit : 0, kind: p.kind, divergeAt: p.divergeAt, label: block?.label, role: p.role, diff: p.diff,
-    explicit, available, lastAt: last?.at ?? 0, expiresAt: last && available ? (policy.refreshOnRead === false ? last.createdAt ?? last.at : last.at) + cacheLifetime(profileId, model, last) : 0, renewals: last?.renewals ?? 0,
+    totalTokens: p.totalTokens + toolTokens, sharedTokens: p.sharedTokens + (p.sharedMessages ? toolTokens : 0), hitTokens: last ? hit : 0, kind: p.kind, divergeAt: p.divergeAt, label: block?.label, role: p.role, diff: p.diff,
+    explicit, available,
+    lastAt: last?.at ?? (fromChat ? replied : 0),
+    expiresAt: last && available ? (policy.refreshOnRead === false ? last.createdAt ?? last.at : last.at) + cacheLifetime(profileId, model, last) : fromChat ? repliedExpiry : 0,
+    renewals: last?.renewals ?? 0,
+    // explicit caches report what they wrote; automatic ones keep the whole prompt
+    cachedBefore: !last ? 0 : last.cacheWrite !== undefined ? (last.cacheRead ?? 0) + last.cacheWrite : last.input ?? 0,
+    previousApi: recorded && !last ? apiName(recorded) : replyApi,
     lastHitRate: last?.input ? (last.cacheRead ?? 0) / last.input : null,
   };
 }
@@ -298,7 +335,13 @@ function renewalPlan(key: string, now = Date.now()): RenewalStatus & { entry?: S
   if (renewing?.key === key) return { state: 'renewing', renewals };
   if (requestKey(entry.profileId, entry.model) !== entry.connKey) return { state: 'changed', renewals };
   const policy = cacheTtl(entry.profileId, entry.model, entry.request.cache_retention);
-  if (!policy.renewable || !policy.predictable || !policy.seconds || policy.rule.mode === 'none' || policy.refreshOnRead === false || (policy.rule.mode === 'unknown' && policy.from !== 'manual')) return { state: 'unsupported', renewals };
+  const unsupported = policy.rule.mode === 'none' ? t('This connection does not use prompt caching')
+    : !policy.renewable ? t('This API does not take cache parameters yet')
+    : !policy.predictable ? t('The connection\'s extra parameters rewrite messages or tools, so the request cannot be resent as is')
+    : policy.refreshOnRead === false ? t('Reads don\'t refresh the cache lifetime, so renewal does nothing')
+    : !policy.seconds || (policy.rule.mode === 'unknown' && policy.from !== 'manual') ? t('The cache lifetime is unknown; fill it in for this connection in the cache monitor')
+    : '';
+  if (unsupported) return { state: 'unsupported', renewals, error: unsupported };
   if (entry.renewOff) return { state: 'stopped', renewals, error: entry.renewError };
   // a renewal of a prompt the provider does not cache pays for all of it
   if (k.requireReported && !(entry.cacheRead || entry.cacheWrite)) return { state: 'unconfirmed', renewals };
@@ -316,10 +359,11 @@ export interface RenewalEntry {
   auto: boolean;
   character: string;
   chat: string;
+  /** of the chat's last request (what a renewal sends again); empty without one */
   connection: string;
   model: string;
   preset: string;
-  /** the open chat with the current connection, model and preset */
+  /** the open chat */
   current: boolean;
   retention: number;
   keptUntil: number;
@@ -327,46 +371,48 @@ export interface RenewalEntry {
 }
 
 const connectionName = (profileId: string) => profileOf(profileId)?.name ?? profileId;
-export const currentItemKey = () => (st.session ? currentKey(st.settings?.activeProfile ?? '', st.session.config.request.model || st.session.config.model) : '');
+/** The open chat (what the renewal list and the monitor are keyed by). */
+export const currentItemKey = () => currentKey();
+/** The open chat with the API and preset it is set to now: a new cache prediction is due when this changes. */
+export const currentPredictionKey = () => (st.session ? `${currentKey()}|${requestKey(st.settings?.activeProfile ?? '', st.session.config.request.model || st.session.config.model)}|${st.session.config.presetName}` : '');
 
-/** The renewal list, the current combination first, then the most recently added. */
+/** Connection, model and preset of a chat's last request, for lists. */
+const sentWith = (key: string) => {
+  const e = requests.get(key);
+  return { connection: e ? connectionName(e.profileId) : '', model: e?.model ?? '', preset: e?.preset ?? '' };
+};
+
+/** The renewal list, the open chat first, then the most recently added. */
 export function renewalEntries(): RenewalEntry[] {
   const now = Date.now(), current = currentItemKey();
   return [...renewalList].sort((a, b) => Number(b[0] === current) - Number(a[0] === current) || b[1].addedAt - a[1].addedAt).map(([key, m]) => {
     const { entry: _entry, ...status } = renewalPlan(key, now);
-    return {
-      key, auto: m.auto, character: m.character, chat: m.chat, connection: connectionName(m.profileId), model: m.model, preset: m.preset,
-      current: key === current, retention: m.retention, keptUntil: keptUntil(m), status,
-    };
+    return { key, auto: m.auto, character: m.character, chat: m.chat, ...sentWith(key), current: key === current, retention: m.retention, keptUntil: keptUntil(m), status };
   });
 }
 
 export interface RenewalCandidate { key: string; character: string; chat: string; connection: string; model: string; preset: string; current: boolean }
 
-/** What can be added: the open chat as it is set up now, and recent requests, most recent first. */
+/** Chats that can be added: the open one, and those with a recorded request, most recent first. */
 export function renewalCandidates(): RenewalCandidate[] {
   const out = new Map<string, RenewalCandidate>();
   const current = currentItemKey();
-  if (st.session?.file && current && !renewalList.has(current)) {
-    const profileId = st.settings?.activeProfile ?? '';
-    out.set(current, { key: current, character: st.session.charName, chat: st.session.file, connection: connectionName(profileId), model: st.session.config.request.model || st.session.config.model, preset: st.session.config.presetName, current: true });
-  }
+  if (st.session?.file && current && !renewalList.has(current)) out.set(current, { key: current, character: st.session.charName, chat: st.session.file, ...sentWith(current), current: true });
   for (const [key, e] of [...requests].sort((a, b) => b[1].sentAt - a[1].sentAt)) {
     if (renewalList.has(key) || out.has(key) || !e.chat) continue;
-    out.set(key, { key, character: e.character ?? '', chat: e.chat, connection: connectionName(e.profileId), model: e.model, preset: e.preset ?? '', current: false });
+    out.set(key, { key, character: e.character ?? '', chat: e.chat, ...sentWith(key), current: false });
   }
   return [...out.values()];
 }
 
-const itemOf = (c: Omit<RenewalCandidate, 'key' | 'current' | 'connection'> & { profileId: string }, auto: boolean): RenewalItem => ({
-  addedAt: Date.now(), retention: cmSettings().cache.renewal.retention, auto, character: c.character, chat: c.chat, profileId: c.profileId, model: c.model, preset: c.preset,
+const itemOf = (c: { character: string; chat: string }, auto: boolean): RenewalItem => ({
+  addedAt: Date.now(), retention: cmSettings().cache.renewal.retention, auto, character: c.character, chat: c.chat,
 });
 
 export function addRenewal(key: string): void {
   const c = renewalCandidates().find(x => x.key === key);
   if (!c || renewalList.size >= cmSettings().cache.renewal.maxItems) return;
-  const profileId = requests.get(key)?.profileId ?? st.settings?.activeProfile ?? '';
-  renewalList.set(key, itemOf({ ...c, profileId }, false));
+  renewalList.set(key, itemOf(c, false));
   persistList();
   changed();
 }
@@ -389,7 +435,7 @@ export function setRenewalRetention(key: string, seconds: number): void {
 // ---- cache monitor ---------------------------------------------------------------------------------------
 
 /**
- * One recorded combination as the cache monitor shows it. warm: within its lifetime; expired;
+ * A chat's last request as the cache monitor shows it. warm: within its lifetime; expired;
  * none: this connection does not cache; unknown: how long it keeps is not known.
  */
 export interface CacheEntry {
@@ -400,7 +446,7 @@ export interface CacheEntry {
   profileId: string;
   connection: string;
   model: string;
-  /** the open chat with the current connection, model and preset */
+  /** the open chat */
   current: boolean;
   /** in the renewal list */
   listed: boolean;
@@ -424,7 +470,7 @@ export interface CacheEntry {
   renewError?: string;
 }
 
-/** Every recorded combination, the open one first, then the most recent. */
+/** Every recorded chat, the open one first, then the most recent. */
 export function cacheEntries(): CacheEntry[] {
   const now = Date.now(), current = currentItemKey();
   return [...requests].sort((a, b) => Number(b[0] === current) - Number(a[0] === current) || b[1].sentAt - a[1].sentAt).map(([key, e]) => {
@@ -438,12 +484,12 @@ export function cacheEntries(): CacheEntry[] {
       state: !caches ? 'none' : !known ? 'unknown' : now < expiresAt ? 'warm' : 'expired',
       sentAt: e.sentAt, readAt: e.at, expiresAt, lifetime: policy.seconds, lifetimeFrom: policy.from, estimated: policy.estimated, refreshOnRead: policy.refreshOnRead,
       rule: { id: policy.rule.id, service: policy.rule.service, mode: policy.rule.mode, minTokens: policy.rule.minTokens, custom: policy.rule.custom },
-      input: e.input, cacheRead: e.cacheRead, cacheWrite: e.cacheWrite, renewals: e.renewals ?? 0, renewError: e.renewOff ? e.renewError || '续期失败' : undefined,
+      input: e.input, cacheRead: e.cacheRead, cacheWrite: e.cacheWrite, renewals: e.renewals ?? 0, renewError: e.renewOff ? e.renewError || t('renewal failed') : undefined,
     };
   });
 }
 
-/** Forget a combination's last request (and its place in the renewal list). */
+/** Forget a chat's last request (and its place in the renewal list). */
 export function forgetCacheEntry(key: string): void {
   if (renewing?.key === key) renewing.controller.abort();
   requests.delete(key);
@@ -465,7 +511,7 @@ function autoAdd(key: string, entry: SentRequest): void {
     if (!oldest) return;
     renewalList.delete(oldest[0]);
   }
-  renewalList.set(key, itemOf({ character: entry.character ?? '', chat: entry.chat, profileId: entry.profileId, model: entry.model, preset: entry.preset ?? '' }, true));
+  renewalList.set(key, itemOf({ character: entry.character ?? '', chat: entry.chat }, true));
   persistList();
 }
 
@@ -512,14 +558,14 @@ async function renewCache(key: string, entry: SentRequest): Promise<void> {
       if ((ev.type === 'usage' && ev.input) || ev.type === 'text' || ev.type === 'reasoning' || ev.type === 'tool_call') read = true;
       if (thinking && read) break;
     }
-    if (!read) throw new Error('服务商没有返回内容');
+    if (!read) throw new Error(t('The provider returned nothing'));
     // nothing read from cache: it had expired already and this request wrote a new one
-    if (cached === 0) throw new Error('未读到缓存');
+    if (cached === 0) throw new Error(t('No cache was read'));
     if (requests.get(key) === entry) {
       entry.at = beganAt;
       entry.renewals = (entry.renewals ?? 0) + 1;
       persistSent(key, entry);
-      if (cmSettings().cache.renewal.notify === 'every') toast('success', `${label}：第 ${entry.renewals} 次${cached ? `，读取 ${cached} tokens` : ''}`, '缓存续期');
+      if (cmSettings().cache.renewal.notify === 'every') toast('success', t`${label}: ${cached ? t`${t`renewal #${entry.renewals}`}, ${t`read ${cached} tokens`}` : t`renewal #${entry.renewals}`}`, t('Cache renewal'));
     }
   } catch (err) {
     // aborted: a request of the same chat started, which reads the cache itself, or the item was removed
@@ -528,7 +574,7 @@ async function renewCache(key: string, entry: SentRequest): Promise<void> {
       entry.renewError = (err as Error).message;
       persistSent(key, entry);
       console.warn('[context-manager] cache renewal stopped:', entry.renewError);
-      if (cmSettings().cache.renewal.notify !== 'off') toast('warning', `${label}：${entry.renewError}，下次请求后恢复`, '缓存续期已停止');
+      if (cmSettings().cache.renewal.notify !== 'off') toast('warning', t`${label}: ${t`${entry.renewError}; resumes after the next request`}`, t('Cache renewal stopped'));
     }
   } finally {
     controller.abort();

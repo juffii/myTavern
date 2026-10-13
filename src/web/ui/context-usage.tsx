@@ -15,14 +15,15 @@ import {
   ColumnChart, Group, LineChart, NumberInput, PageHead, Row, Section, SettingsLayout, Spark, TabBar, fmtInt, fmtMoney, fmtMs, fmtPct, fmtTime, fmtTokens, useContextManager, type ChartSeries, type SlotColor,
 } from './context-kit';
 import { PricingTab } from './context-pricing';
+import { t } from '../i18n';
 
 const DAY = 86400000;
 const RANGES = [
-  { id: '1d', short: '1d', label: '近 24 小时', span: DAY },
-  { id: '1w', short: '1w', label: '近 7 天', span: 7 * DAY },
-  { id: '1mo', short: '1mo', label: '近 30 天', span: 30 * DAY },
-  { id: '3mo', short: '3mo', label: '近 90 天', span: 90 * DAY },
-  { id: 'all', short: 'all', label: '全部', span: 0 },
+  { id: '1d', short: '1d', label: 'Last 24 hours', span: DAY },
+  { id: '1w', short: '1w', label: 'Last 7 days', span: 7 * DAY },
+  { id: '1mo', short: '1mo', label: 'Last 30 days', span: 30 * DAY },
+  { id: '3mo', short: '3mo', label: 'Last 90 days', span: 90 * DAY },
+  { id: 'all', short: 'all', label: 'All', span: 0 },
 ] as const;
 type RangeId = (typeof RANGES)[number]['id'];
 
@@ -81,7 +82,7 @@ export function UsageView() {
   const prevFrom = from ? from - span : 0;
   const { records, loading, error } = useLedger(prevFrom, reloadKey);
   const options = useMemo(() => ({
-    profile: [...new Map(records.map(r => [r.profileId ?? '', r.profile || r.profileId || '（未知）'])).entries()],
+    profile: [...new Map(records.map(r => [r.profileId ?? '', r.profile || r.profileId || t('(unknown)')])).entries()],
     model: [...new Set(records.map(shownModel))].sort(),
     source: [...new Set(records.map(r => r.source))],
     character: [...new Set(records.map(r => r.character || ''))].filter(Boolean).sort(),
@@ -97,23 +98,23 @@ export function UsageView() {
   const rangeInfo = RANGES.find(r => r.id === range)!;
   return (
     <div className="mt-ctx-view mt-ctx-usage">
-      <TabBar tabs={[{ id: 'overview', label: '概览' }, { id: 'logs', label: '日志' }, { id: 'settings', label: '设置' }]} value={tab} onChange={setTab}>
+      <TabBar tabs={[{ id: 'overview', label: 'Overview' }, { id: 'logs', label: 'Logs' }, { id: 'settings', label: 'Settings' }]} value={tab} onChange={setTab}>
         {tab !== 'settings' ? (
           <>
-            <button type="button" className={`mt-ctx-pill ${active ? 'active' : ''}`} title="筛选" aria-label="筛选" aria-expanded={showFilters} onClick={() => setShowFilters(x => !x)}>
+            <button type="button" className={`mt-ctx-pill ${active ? 'active' : ''}`} title={t('Filter')} aria-label={t('Filter')} aria-expanded={showFilters} onClick={() => setShowFilters(x => !x)}>
               <i className="fa-solid fa-filter"></i>{active ? <b>{active}</b> : null}
             </button>
             <label className="mt-ctx-pill mt-ctx-range">
               <span className="mt-ctx-range-short">{rangeInfo.short}</span>
-              <select value={range} onChange={e => setRange(e.target.value as RangeId)} aria-label="时间范围">
-                {RANGES.map(r => <option key={r.id} value={r.id}>{r.label}</option>)}
+              <select value={range} onChange={e => setRange(e.target.value as RangeId)} aria-label={t('Time range')}>
+                {RANGES.map(r => <option key={r.id} value={r.id}>{t(r.label)}</option>)}
               </select>
             </label>
-            <button type="button" className="mt-ctx-pill" title="刷新" aria-label="刷新" onClick={() => { setReloadKey(x => x + 1); void pricingStore.load(true); }}>
+            <button type="button" className="mt-ctx-pill" title={t('Refresh')} aria-label={t('Refresh')} onClick={() => { setReloadKey(x => x + 1); void pricingStore.load(true); }}>
               <i className={`fa-solid fa-arrows-rotate ${loading ? 'fa-spin' : ''}`}></i>
             </button>
             <div className="mt-ctx-menu-wrap">
-              <button type="button" className="mt-ctx-pill" title="更多" aria-label="更多" aria-expanded={menu} onClick={() => setMenu(x => !x)}><i className="fa-solid fa-ellipsis-vertical"></i></button>
+              <button type="button" className="mt-ctx-pill" title={t('More')} aria-label={t('More')} aria-expanded={menu} onClick={() => setMenu(x => !x)}><i className="fa-solid fa-ellipsis-vertical"></i></button>
               {menu ? <UsageMenu records={current} pricing={pricing} onClose={() => setMenu(false)} /> : null}
             </div>
           </>
@@ -121,28 +122,28 @@ export function UsageView() {
       </TabBar>
       {showFilters && tab !== 'settings' ? (
         <div className="mt-ctx-filters">
-          <select className="text_pole" value={filters.profile} onChange={e => setFilters(f => ({ ...f, profile: e.target.value }))} aria-label="连接">
-            <option value="">全部连接</option>
+          <select className="text_pole" value={filters.profile} onChange={e => setFilters(f => ({ ...f, profile: e.target.value }))} aria-label={t('Connection')}>
+            <option value="">{t('All connections')}</option>
             {options.profile.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
-          <select className="text_pole" value={filters.model} onChange={e => setFilters(f => ({ ...f, model: e.target.value }))} aria-label="模型">
-            <option value="">全部模型</option>
+          <select className="text_pole" value={filters.model} onChange={e => setFilters(f => ({ ...f, model: e.target.value }))} aria-label={t('Model')}>
+            <option value="">{t('All models')}</option>
             {options.model.map(m => <option key={m} value={m}>{m}</option>)}
           </select>
-          <select className="text_pole" value={filters.source} onChange={e => setFilters(f => ({ ...f, source: e.target.value }))} aria-label="来源">
-            <option value="">全部来源</option>
-            {options.source.map(x => <option key={x} value={x}>{sourceLabel(x)}</option>)}
+          <select className="text_pole" value={filters.source} onChange={e => setFilters(f => ({ ...f, source: e.target.value }))} aria-label={t('Source')}>
+            <option value="">{t('All sources')}</option>
+            {options.source.map(x => <option key={x} value={x}>{t(sourceLabel(x))}</option>)}
           </select>
-          <select className="text_pole" value={filters.character} onChange={e => setFilters(f => ({ ...f, character: e.target.value }))} aria-label="角色">
-            <option value="">全部角色</option>
+          <select className="text_pole" value={filters.character} onChange={e => setFilters(f => ({ ...f, character: e.target.value }))} aria-label={t('Character')}>
+            <option value="">{t('All characters')}</option>
             {options.character.map(x => <option key={x} value={x}>{x}</option>)}
           </select>
-          {active ? <button type="button" className="menu_button" onClick={() => setFilters(NO_FILTERS)}>清除筛选</button> : null}
+          {active ? <button type="button" className="menu_button" onClick={() => setFilters(NO_FILTERS)}>{t('Clear filters')}</button> : null}
         </div>
       ) : null}
-      {error && tab !== 'settings' ? <div className="info-block error">读取用量失败：{error}</div> : null}
+      {error && tab !== 'settings' ? <div className="info-block error">{t`Could not read usage: ${error}`}</div> : null}
       {tab === 'settings' ? <UsageSettings records={records} onCleared={() => setReloadKey(x => x + 1)} />
-        : !pricing ? <div className="mt-empty"><i className="fa-solid fa-spinner fa-spin"></i>正在读取定价…</div>
+        : !pricing ? <div className="mt-empty"><i className="fa-solid fa-spinner fa-spin"></i>{t('Reading pricing…')}</div>
         : tab === 'overview' ? <Overview current={current} previous={previous} buckets={buckets} pricing={pricing} loading={loading} />
         : <Logs current={current} buckets={buckets} pricing={pricing} />}
     </div>
@@ -158,8 +159,8 @@ function UsageMenu({ records, pricing, onClose }: { records: UsageRecord[]; pric
   const stamp = dayKey(Date.now());
   return (
     <div className="mt-ctx-menu" role="menu">
-      <button type="button" role="menuitem" disabled={!pricing} onClick={() => { download(toCSV(records, pricing!), `mytavern-usage-${stamp}.csv`, 'text/csv'); onClose(); }}><i className="fa-solid fa-file-csv"></i>导出当前范围（CSV）</button>
-      <button type="button" role="menuitem" onClick={() => { download(JSON.stringify(records, null, 2), `mytavern-usage-${stamp}.json`, 'application/json'); onClose(); }}><i className="fa-solid fa-file-code"></i>导出当前范围（JSON）</button>
+      <button type="button" role="menuitem" disabled={!pricing} onClick={() => { download(toCSV(records, pricing!), `mytavern-usage-${stamp}.csv`, 'text/csv'); onClose(); }}><i className="fa-solid fa-file-csv"></i>{t('Export current range (CSV)')}</button>
+      <button type="button" role="menuitem" onClick={() => { download(JSON.stringify(records, null, 2), `mytavern-usage-${stamp}.json`, 'application/json'); onClose(); }}><i className="fa-solid fa-file-code"></i>{t('Export current range (JSON)')}</button>
     </div>
   );
 }
@@ -167,8 +168,8 @@ function UsageMenu({ records, pricing, onClose }: { records: UsageRecord[]; pric
 // ---- settings ----------------------------------------------------------------------------------------
 
 const SETTINGS_PAGES = [
-  { id: 'data', label: '数据记录', icon: 'fa-database' },
-  { id: 'pricing', label: '成本定价', icon: 'fa-tag' },
+  { id: 'data', label: 'Data', icon: 'fa-database' },
+  { id: 'pricing', label: 'Pricing', icon: 'fa-tag' },
 ] as const;
 type SettingsPage = (typeof SETTINGS_PAGES)[number]['id'];
 let lastSettingsPage: SettingsPage = 'data';
@@ -179,30 +180,30 @@ function UsageSettings({ records, onCleared }: { records: UsageRecord[]; onClear
   const go = (p: SettingsPage) => { lastSettingsPage = p; setPage(p); };
   const s = cmSettings();
   const clear = async () => {
-    if (!(await confirmPopup('将删除服务器上记录的全部用量数据，无法撤销。', '清空使用记录？'))) return;
+    if (!(await confirmPopup(t('This deletes all usage data recorded on the server and cannot be undone.'), t('Clear usage records?')))) return;
     try {
       const { removed } = await api.clearUsage();
-      notify('success', `已删除 ${removed} 条记录`, '使用统计');
+      notify('success', t`Deleted ${removed} records`, t('Usage Stats'));
       onCleared();
-    } catch (err) { notify('error', (err as Error).message, '清空失败'); }
+    } catch (err) { notify('error', (err as Error).message, t('Could not clear')); }
   };
   return (
-    <SettingsLayout label="使用统计设置" pages={SETTINGS_PAGES} value={page} onChange={go}>
+    <SettingsLayout label={t('Usage stats settings')} pages={SETTINGS_PAGES} value={page} onChange={go}>
       {page === 'data' ? (
         <>
-          <PageHead title="数据记录">每次请求的 Token、缓存、耗时与花费。</PageHead>
+          <PageHead title={t('Data')}>{t('Tokens, caching, duration and cost of every request.')}</PageHead>
           <Group>
-            <Row label="记录保留（天）" hint="0 = 永久保留">
-              <NumberInput value={s.usage.retentionDays} min={0} onCommit={v => void saveCmSettings(x => { x.usage.retentionDays = v; })} title="天；0 = 永久" />
+            <Row label={t('Keep records (days)')} hint={t('0 = forever')}>
+              <NumberInput value={s.usage.retentionDays} min={0} onCommit={v => void saveCmSettings(x => { x.usage.retentionDays = v; })} title={t('days; 0 = forever')} />
             </Row>
-            <Row label="清空全部记录" hint="无法撤销；导出请用概览的菜单">
-              <button type="button" className="menu_button menu_button_icon mt-ctx-danger" onClick={() => void clear()}><i className="fa-solid fa-trash-can"></i><span>清空</span></button>
+            <Row label={t('Clear all records')} hint={t('Cannot be undone; to export, use the Overview menu')}>
+              <button type="button" className="menu_button menu_button_icon mt-ctx-danger" onClick={() => void clear()}><i className="fa-solid fa-trash-can"></i><span>{t('Clear')}</span></button>
             </Row>
           </Group>
         </>
       ) : (
         <>
-          <PageHead title="成本定价">按模型价格估算花费，可从 models.dev 同步。</PageHead>
+          <PageHead title={t('Pricing')}>{t('Estimates cost from model prices, which can be synced from models.dev.')}</PageHead>
           <div className="mt-ctx-pricing-page"><PricingTab records={records} /></div>
         </>
       )}
@@ -224,14 +225,14 @@ function modelColors(records: UsageRecord[], pricing: PricingFile): { color: (mo
 function bySeries(buckets: Bucket[], order: string[], key: (r: UsageRecord) => string, value: (r: UsageRecord) => number, color: (k: string) => SlotColor): ChartSeries[] {
   const series = order.map(k => ({ id: k, label: k, color: color(k), values: buckets.map(b => b.records.filter(r => key(r) === k).reduce((n, r) => n + value(r), 0)) }));
   const rest = buckets.map(b => b.records.filter(r => !order.includes(key(r))).reduce((n, r) => n + value(r), 0));
-  if (rest.some(v => v > 0)) series.push({ id: '__other', label: '其他', color: 'other', values: rest });
+  if (rest.some(v => v > 0)) series.push({ id: '__other', label: t('Other'), color: 'other', values: rest });
   return series;
 }
 
 type Better = 'up' | 'down' | null;
 
 function Delta({ now, before, better }: { now: number | null; before: number | null; better: Better }) {
-  if (now === null || before === null || !before) return <small className="mt-faint">{before === null ? ' ' : '上一周期无数据'}</small>;
+  if (now === null || before === null || !before) return <small className="mt-faint">{before === null ? ' ' : t('No data in the previous period')}</small>;
   const change = (now - before) / Math.abs(before);
   if (!Number.isFinite(change)) return null;
   const up = change > 0;
@@ -239,7 +240,7 @@ function Delta({ now, before, better }: { now: number | null; before: number | n
   return (
     <small className={`mt-ctx-delta ${tone}`}>
       <i className={`fa-solid ${Math.abs(change) < 0.005 ? 'fa-minus' : up ? 'fa-arrow-up' : 'fa-arrow-down'}`}></i>{fmtPct(Math.abs(change), 1)}
-      <span className="mt-faint">较上一周期</span>
+      <span className="mt-faint">{t('vs. previous period')}</span>
     </small>
   );
 }
@@ -264,13 +265,13 @@ function TopList({ title, rows, pricing }: { title: string; rows: Array<{ key: s
               <span className="mt-ctx-rank">{i + 1}</span>
               <div className="mt-ctx-top-name">
                 <span className="mt-ctx-ellipsis" title={r.key}>{r.key}</span>
-                <small className="mt-faint">{r.totals.requests} 次{r.totals.cost ? ` · ${fmtMoney(r.totals.cost, pricing.currency)}` : ''}{r.sub ? ` · ${r.sub}` : ''}</small>
+                <small className="mt-faint">{t`${r.totals.requests} requests`}{r.totals.cost ? ` · ${fmtMoney(r.totals.cost, pricing.currency)}` : ''}{r.sub ? ` · ${r.sub}` : ''}</small>
               </div>
               <span className="mt-ctx-num">{fmtTokens(r.totals.input + r.totals.output)} <small className="mt-faint">tok</small></span>
             </li>
           ))}
         </ol>
-      ) : <small className="mt-hint">暂无数据</small>}
+      ) : <small className="mt-hint">{t('No data')}</small>}
     </Section>
   );
 }
@@ -286,7 +287,7 @@ function Overview({ current, previous, buckets, pricing, loading }: { current: U
   const money = (v: number) => fmtMoney(v, pricing.currency);
   const tokens = (t: ReturnType<typeof totals>) => t.input + t.output;
   const blended = (t: ReturnType<typeof totals> | null) => (t && tokens(t) ? (t.cost / tokens(t)) * 1e6 : null);
-  if (!current.length) return <div className="mt-empty">{loading ? <><i className="fa-solid fa-spinner fa-spin"></i>加载中…</> : '这段时间没有请求记录'}</div>;
+  if (!current.length) return <div className="mt-empty">{loading ? <><i className="fa-solid fa-spinner fa-spin"></i>{t('Loading…')}</> : t('No requests in this period')}</div>;
   // the offline mock connection is never priced
   const unpriced = current.filter(r => (r.input || r.output) && r.provider !== 'mock' && !costOf(r, pricing)).length;
   const tops = (key: (r: UsageRecord) => string, sub?: (rs: UsageRecord[]) => string) =>
@@ -294,23 +295,23 @@ function Overview({ current, previous, buckets, pricing, loading }: { current: U
   return (
     <>
       <div className="mt-ctx-kpis">
-        <Kpi label="总花费" value={money(cur.cost)} now={cur.cost} before={prev?.cost ?? null} better="down" spark={perBucket.map(t => t.cost)} />
-        <Kpi label="请求" value={fmtInt(cur.requests)} now={cur.requests} before={prev?.requests ?? null} better={null} spark={perBucket.map(t => t.requests)} />
-        <Kpi label="Token 用量" value={fmtTokens(tokens(cur))} now={tokens(cur)} before={prev ? tokens(prev) : null} better={null} spark={perBucket.map(tokens)} />
-        <Kpi label="缓存命中率" value={fmtPct(cur.hitRate, 1)} now={cur.hitRate} before={prev?.hitRate ?? null} better="up" spark={perBucket.map(t => t.hitRate ?? 0)} />
-        <Kpi label={`均价 ${pricing.currency}/1M`} value={blended(cur) === null ? '—' : money(blended(cur)!)} now={blended(cur)} before={blended(prev)} better="down" spark={perBucket.map(t => blended(t) ?? 0)} />
+        <Kpi label={t('Total cost')} value={money(cur.cost)} now={cur.cost} before={prev?.cost ?? null} better="down" spark={perBucket.map(t => t.cost)} />
+        <Kpi label={t('Requests')} value={fmtInt(cur.requests)} now={cur.requests} before={prev?.requests ?? null} better={null} spark={perBucket.map(t => t.requests)} />
+        <Kpi label={t('Token usage')} value={fmtTokens(tokens(cur))} now={tokens(cur)} before={prev ? tokens(prev) : null} better={null} spark={perBucket.map(tokens)} />
+        <Kpi label={t('Cache hit rate')} value={fmtPct(cur.hitRate, 1)} now={cur.hitRate} before={prev?.hitRate ?? null} better="up" spark={perBucket.map(t => t.hitRate ?? 0)} />
+        <Kpi label={t`Avg. price ${pricing.currency}/1M`} value={blended(cur) === null ? '—' : money(blended(cur)!)} now={blended(cur)} before={blended(prev)} better="down" spark={perBucket.map(t => blended(t) ?? 0)} />
       </div>
-      {unpriced ? <div className="info-block warning">{unpriced} 次请求的模型没有定价，未计入花费。可在“成本定价”中添加或从 models.dev 同步。</div> : null}
+      {unpriced ? <div className="info-block warning">{t`${unpriced} requests used models without pricing and are not counted in the cost. Add prices under "Pricing" or sync from models.dev.`}</div> : null}
 
       <div className="mt-ctx-grid3">
-        <TopList title="角色" rows={tops(r => r.character || '（无角色）', rs => `${new Set(rs.map(r => r.chat)).size} 个聊天`)} pricing={pricing} />
-        <TopList title="来源" rows={tops(r => sourceLabel(r.source))} pricing={pricing} />
-        <TopList title="连接" rows={tops(r => r.profile || r.profileId || '（未知）')} pricing={pricing} />
+        <TopList title={t('Character')} rows={tops(r => r.character || t('(no character)'), rs => t`${new Set(rs.map(r => r.chat)).size} chats`)} pricing={pricing} />
+        <TopList title={t('Source')} rows={tops(r => t(sourceLabel(r.source)))} pricing={pricing} />
+        <TopList title={t('Connection')} rows={tops(r => r.profile || r.profileId || t('(unknown)'))} pricing={pricing} />
       </div>
 
-      <Section title="按模型" sub={metric === 'cost' ? `花费 · 合计 ${money(cur.cost)}` : `Token · 合计 ${fmtTokens(tokens(cur))}`} actions={
+      <Section title={t('By model')} sub={metric === 'cost' ? t`Cost · total ${money(cur.cost)}` : t`Tokens · total ${fmtTokens(tokens(cur))}`} actions={
         <div className="mt-ctx-seg">
-          <button type="button" className={metric === 'cost' ? 'active' : ''} onClick={() => setMetric('cost')}>花费</button>
+          <button type="button" className={metric === 'cost' ? 'active' : ''} onClick={() => setMetric('cost')}>{t('Cost')}</button>
           <button type="button" className={metric === 'tokens' ? 'active' : ''} onClick={() => setMetric('tokens')}>Token</button>
         </div>
       }>
@@ -319,24 +320,24 @@ function Overview({ current, previous, buckets, pricing, loading }: { current: U
       </Section>
 
       <div className="mt-ctx-grid2">
-        <Section title="请求量（按模型）" sub={`${fmtInt(cur.requests)} 次${cur.errors ? ` · ${cur.errors} 次失败` : ''}`}>
+        <Section title={t('Requests (by model)')} sub={`${t`${fmtInt(cur.requests)} requests`}${cur.errors ? ` · ${t`${cur.errors} failed`}` : ''}`}>
           <ColumnChart labels={labels} format={v => fmtInt(v)} series={bySeries(buckets, colors.order, shownModel, () => 1, colors.color)} />
         </Section>
-        <Section title="Token 构成" sub={`输入 ${fmtTokens(cur.input)} · 输出 ${fmtTokens(cur.output)}${cur.reasoning ? `（推理 ${fmtTokens(cur.reasoning)}）` : ''}`}>
+        <Section title={t('Token breakdown')} sub={`${t`Input ${fmtTokens(cur.input)} · output ${fmtTokens(cur.output)}`}${cur.reasoning ? ` ${t`(reasoning ${fmtTokens(cur.reasoning)})`}` : ''}`}>
           <ColumnChart labels={labels} format={fmtTokens} series={[
-            { id: 'prompt', label: '输入', color: 1, values: perBucket.map(t => t.input) },
-            { id: 'completion', label: '输出', color: 2, values: perBucket.map(t => t.output - t.reasoning) },
-            { id: 'reasoning', label: '推理', color: 3, values: perBucket.map(t => t.reasoning) },
+            { id: 'prompt', label: t('Input'), color: 1, values: perBucket.map(t => t.input) },
+            { id: 'completion', label: t('Output'), color: 2, values: perBucket.map(t => t.output - t.reasoning) },
+            { id: 'reasoning', label: t('Reasoning'), color: 3, values: perBucket.map(t => t.reasoning) },
           ]} />
         </Section>
-        <Section title="提示词缓存" sub={`读取 ${fmtTokens(cur.cacheRead)} · 写入 ${fmtTokens(cur.cacheWrite)}`}>
+        <Section title={t('Prompt cache')} sub={t`Read ${fmtTokens(cur.cacheRead)} · write ${fmtTokens(cur.cacheWrite)}`}>
           <ColumnChart labels={labels} format={fmtTokens} series={[
-            { id: 'uncached', label: '未缓存', color: 'other', values: perBucket.map(t => Math.max(0, t.input - t.cacheRead - t.cacheWrite)) },
-            { id: 'read', label: '缓存读取', color: 4, values: perBucket.map(t => t.cacheRead) },
-            { id: 'write', label: '缓存写入', color: 1, values: perBucket.map(t => t.cacheWrite) },
+            { id: 'uncached', label: t('Uncached'), color: 'other', values: perBucket.map(t => Math.max(0, t.input - t.cacheRead - t.cacheWrite)) },
+            { id: 'read', label: t('Cache read'), color: 4, values: perBucket.map(t => t.cacheRead) },
+            { id: 'write', label: t('Cache write'), color: 1, values: perBucket.map(t => t.cacheWrite) },
           ]} />
         </Section>
-        <Section title="缓存命中率" sub={cur.savings > 0 ? `缓存节省约 ${money(cur.savings)}` : cur.savings < 0 ? `缓存写入多花约 ${money(-cur.savings)}` : '命中部分按缓存价格计费'}>
+        <Section title={t('Cache hit rate')} sub={cur.savings > 0 ? t`Caching saved about ${money(cur.savings)}` : cur.savings < 0 ? t`Cache writes cost about ${money(-cur.savings)} extra` : t('Hits are billed at the cache price')}>
           <LineChart labels={labels} values={perBucket.map(t => t.hitRate)} format={v => fmtPct(v)} />
         </Section>
       </div>
@@ -346,25 +347,25 @@ function Overview({ current, previous, buckets, pricing, loading }: { current: U
 
 // ---- logs --------------------------------------------------------------------------------------------
 
-const FINISH: Record<string, string> = { stop: '完成', end_turn: '完成', length: '长度上限', max_tokens: '长度上限', tool_calls: '工具调用', tool_use: '工具调用', content_filter: '内容过滤', stop_sequence: '停止词' };
+const FINISH: Record<string, string> = { stop: 'Done', end_turn: 'Done', length: 'Length limit', max_tokens: 'Length limit', tool_calls: 'Tool calls', tool_use: 'Tool calls', content_filter: 'Content filter', stop_sequence: 'Stop sequence' };
 
 function LogDetail({ r, pricing }: { r: UsageRecord; pricing: PricingFile }) {
   const c = costOf(r, pricing);
   const rows: Array<[string, string]> = [
-    ['请求模型', r.model || '—'],
-    ['返回模型', r.responseModel || r.model || '—'],
-    ['连接', `${r.profile || r.profileId || '—'}${r.provider ? `（${r.provider}）` : ''}`],
-    ['角色 / 聊天', `${r.character || '—'} / ${r.chat || '—'}`],
-    ['输入', `${fmtInt(r.input)}（缓存读取 ${fmtInt(r.cacheRead)}，缓存写入 ${fmtInt(r.cacheWrite)}）`],
-    ['输出', `${fmtInt(r.output)}${r.reasoning ? `（推理 ${fmtInt(r.reasoning)}）` : ''}`],
-    ['费用', c ? `${fmtMoney(c.value, pricing.currency)} · ${c.reported ? '服务商报告' : `按 ${c.model} 计价${c.multiplier !== 1 ? ` × ${c.multiplier}` : ''}`}` : '没有定价'],
-    ['耗时', `${fmtMs(r.duration)}（首字 ${fmtMs(r.ttft)}）`],
-    ['时间', new Date(r.t).toLocaleString()],
+    [t('Requested model'), r.model || '—'],
+    [t('Returned model'), r.responseModel || r.model || '—'],
+    [t('Connection'), r.provider ? t`${r.profile || r.profileId || '—'} (${r.provider})` : r.profile || r.profileId || '—'],
+    [t('Character / chat'), `${r.character || '—'} / ${r.chat || '—'}`],
+    [t('Input'), `${fmtInt(r.input)} ${t`(cache read ${fmtInt(r.cacheRead)}, cache write ${fmtInt(r.cacheWrite)})`}`],
+    [t('Output'), `${fmtInt(r.output)}${r.reasoning ? ` ${t`(reasoning ${fmtInt(r.reasoning)})`}` : ''}`],
+    [t('Cost'), c ? `${fmtMoney(c.value, pricing.currency)} · ${c.reported ? t('Reported by the provider') : `${t`Priced as ${c.model}`}${c.multiplier !== 1 ? ` × ${c.multiplier}` : ''}`}` : t('No pricing')],
+    [t('Duration'), `${fmtMs(r.duration)} ${t`(first token ${fmtMs(r.ttft)})`}`],
+    [t('Time'), new Date(r.t).toLocaleString()],
   ];
   return (
     <div className="mt-ctx-logdetail">
       {rows.map(([k, v]) => <div key={k}><small className="mt-faint">{k}</small><span>{v}</span></div>)}
-      {r.error ? <div className="mt-ctx-logdetail-error"><small className="mt-faint">错误</small><span className="mt-err">{r.error}</span></div> : null}
+      {r.error ? <div className="mt-ctx-logdetail-error"><small className="mt-faint">{t('Error')}</small><span className="mt-err">{r.error}</span></div> : null}
     </div>
   );
 }
@@ -376,24 +377,24 @@ function Logs({ current, buckets, pricing }: { current: UsageRecord[]; buckets: 
   const [open, setOpen] = useState<string | null>(null);
   const q = query.trim().toLowerCase();
   const rows = useMemo(() => [...current].reverse().filter(r => (!status || r.status === status)
-    && (!q || [r.model, r.responseModel, r.profile, r.character, r.chat, sourceLabel(r.source)].some(v => v?.toLowerCase().includes(q)))), [current, status, q]);
+    && (!q || [r.model, r.responseModel, r.profile, r.character, r.chat, t(sourceLabel(r.source))].some(v => v?.toLowerCase().includes(q)))), [current, status, q]);
   return (
     <>
-      <Section title="请求" sub={`${fmtInt(current.length)} 次`}>
+      <Section title={t('Requests')} sub={t`${fmtInt(current.length)} requests`}>
         <ColumnChart labels={buckets.map(b => b.label)} height={70} format={v => fmtInt(v)} total={false}
-          series={[{ id: 'requests', label: '请求', color: 3, values: buckets.map(b => b.records.length) }]} />
+          series={[{ id: 'requests', label: t('Requests'), color: 3, values: buckets.map(b => b.records.length) }]} />
       </Section>
       <div className="mt-ctx-filters">
-        <input className="text_pole flex1" placeholder="搜索模型、连接、角色、聊天、来源" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索日志" />
-        <select className="text_pole" value={status} onChange={e => setStatus(e.target.value)} aria-label="状态">
-          <option value="">全部状态</option><option value="ok">成功</option><option value="error">失败</option><option value="aborted">中止</option>
+        <input className="text_pole flex1" placeholder={t('Search models, connections, characters, chats, sources')} value={query} onChange={e => setQuery(e.target.value)} aria-label={t('Search logs')} />
+        <select className="text_pole" value={status} onChange={e => setStatus(e.target.value)} aria-label={t('Status')}>
+          <option value="">{t('All statuses')}</option><option value="ok">{t('Succeeded')}</option><option value="error">{t('Failed')}</option><option value="aborted">{t('Aborted')}</option>
         </select>
-        <small className="mt-faint">{fmtInt(rows.length)} 条</small>
+        <small className="mt-faint">{t`${fmtInt(rows.length)} rows`}</small>
       </div>
       <div className="mt-ctx-table-wrap mt-ctx-logs">
         <table className="mt-ctx-table">
           <thead>
-            <tr><th>时间</th><th>模型</th><th>连接</th><th>来源</th><th>角色</th><th className="mt-ctx-num">输入</th><th className="mt-ctx-num">输出</th><th className="mt-ctx-num">缓存</th><th className="mt-ctx-num">费用</th><th className="mt-ctx-num">速度</th><th className="mt-ctx-num">首字</th><th>结束</th></tr>
+            <tr><th>{t('Time')}</th><th>{t('Model')}</th><th>{t('Connection')}</th><th>{t('Source')}</th><th>{t('Character')}</th><th className="mt-ctx-num">{t('Input')}</th><th className="mt-ctx-num">{t('Output')}</th><th className="mt-ctx-num">{t('Cache')}</th><th className="mt-ctx-num">{t('Cost')}</th><th className="mt-ctx-num">{t('Speed')}</th><th className="mt-ctx-num">{t('First token')}</th><th>{t('Finish')}</th></tr>
           </thead>
           <tbody>
             {rows.slice(0, limit).map(r => {
@@ -414,7 +415,7 @@ function Logs({ current, buckets, pricing }: { current: UsageRecord[]; buckets: 
                     <td className="mt-ctx-num">{c ? fmtMoney(c.value, pricing.currency) : <span className="mt-faint">—</span>}</td>
                     <td className="mt-ctx-num">{speed === null ? '—' : `${speed.toFixed(1)} tok/s`}</td>
                     <td className="mt-ctx-num">{fmtMs(r.ttft)}</td>
-                    <td className="mt-ctx-nowrap">{r.status === 'error' ? <span className="mt-err"><i className="fa-solid fa-circle-exclamation"></i> 失败</span> : r.status === 'aborted' ? <span className="mt-faint">中止</span> : FINISH[r.finish ?? ''] ?? r.finish ?? '—'}</td>
+                    <td className="mt-ctx-nowrap">{r.status === 'error' ? <span className="mt-err"><i className="fa-solid fa-circle-exclamation"></i> {t('Failed')}</span> : r.status === 'aborted' ? <span className="mt-faint">{t('Aborted')}</span> : FINISH[r.finish ?? ''] ? t(FINISH[r.finish ?? '']) : r.finish ?? '—'}</td>
                   </tr>
                   {expanded ? <tr className="mt-ctx-logdetail-row"><td colSpan={12}><LogDetail r={r} pricing={pricing} /></td></tr> : null}
                 </Fragment>
@@ -422,9 +423,9 @@ function Logs({ current, buckets, pricing }: { current: UsageRecord[]; buckets: 
             })}
           </tbody>
         </table>
-        {!rows.length ? <div className="mt-empty">没有匹配的请求</div> : null}
+        {!rows.length ? <div className="mt-empty">{t('No matching requests')}</div> : null}
       </div>
-      {rows.length > limit ? <button type="button" className="menu_button" onClick={() => setLimit(x => x + 100)}>显示更多（还有 {fmtInt(rows.length - limit)} 条）</button> : null}
+      {rows.length > limit ? <button type="button" className="menu_button" onClick={() => setLimit(x => x + 100)}>{t`Show more (${fmtInt(rows.length - limit)} left)`}</button> : null}
     </>
   );
 }

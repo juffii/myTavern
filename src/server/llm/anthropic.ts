@@ -31,8 +31,10 @@ interface AMsg {
 }
 
 function contentBlocks(m: LLMMessage): Block[] {
-  if (!m.blocks) return m.content ? [{ type: 'text', text: m.content }] : [];
-  return m.blocks.map(b => {
+  // Anthropic rejects whitespace-only text, e.g. a greeting whose placeholder a prompt regex removed
+  if (!m.blocks) return m.content?.trim() ? [{ type: 'text', text: m.content }] : [];
+  // Claude takes no video or audio (ST sends it neither)
+  return m.blocks.filter(b => b.type !== 'video_url' && b.type !== 'audio_url').map(b => {
     if (b.type !== 'image_url') {
       const { cache_control: _cache, prompt_cache_breakpoint: _breakpoint, ...part } = b;
       return part;
@@ -52,7 +54,8 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
   let i = 0;
   const selected = new Set(nativeCacheBreakpoints(rule, req.messages));
   const msgs = req.messages.map((m, index) => ({ ...m, cache: selected.has(index) }));
-  for (; i < msgs.length && msgs[i].role === 'system'; i++) {
+  // without the system prompt (ST use_sysprompt off) every system message goes as a user message
+  for (; req.use_sysprompt !== false && i < msgs.length && msgs[i].role === 'system'; i++) {
     system.push({ type: 'text', text: msgs[i].content, ...(msgs[i].cache && rule.mode === 'explicit' ? { cache_control: { ...cacheControl } } : {}) });
   }
   const out: AMsg[] = [];
@@ -69,10 +72,13 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
   for (; i < msgs.length; i++) {
     const m: LLMMessage = msgs[i];
     if (m.role === 'tool') {
-      push('user', [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: m.content || '(empty)' }], m.cache);
+      // a result with pictures is a list of text and image blocks (Anthropic rejects empty text blocks)
+      const parts = m.blocks?.some(b => b.type === 'image_url') ? contentBlocks(m).filter(b => b.type !== 'text' || String(b.text ?? '').trim()) : null;
+      push('user', [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: parts?.length ? parts : m.content || '(empty)' }], m.cache);
     } else if (m.role === 'assistant') {
       const blocks: Block[] = [];
-      if (m.reasoning && m.reasoningSignature) blocks.push({ type: 'thinking', thinking: m.reasoning, signature: m.reasoningSignature });
+      // JSON is another API's: OpenRouter's reasoning_details (openai.ts), Gemini's thought signatures (gemini.ts)
+      if (m.reasoning && m.reasoningSignature && !/^[[{]/.test(m.reasoningSignature)) blocks.push({ type: 'thinking', thinking: m.reasoning, signature: m.reasoningSignature });
       blocks.push(...contentBlocks(m));
       for (const c of m.tool_calls ?? []) {
         let input: unknown = {};
@@ -128,6 +134,10 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
     if (req.tool_choice === 'none') body.tool_choice = { type: 'none' };
     else if (req.tool_choice === 'required') body.tool_choice = { type: 'any' };
   }
+  // ST enable_web_search: Anthropic's own search tool, on the models that have it (Claude 3.5 and later)
+  if (req.web_search && !/^claude-(?:instant|[12](?:[.-]|$)|3-(?:opus|sonnet|haiku))/.test(model)) {
+    body.tools = [{ type: 'web_search_20250305', name: 'web_search' }, ...((body.tools as unknown[]) ?? [])];
+  }
   const result = { ...body, ...(profile.extraBody ?? {}) };
   for (const key of profile.excludeBody ?? []) delete result[key];
   return result;
@@ -155,6 +165,8 @@ export async function* streamAnthropic(profile: ConnectionProfile, key: string |
     return;
   }
   let finish: string | undefined;
+  // blocks that are this app's tool calls; the API's own tools (web search: server_tool_use) stream input too
+  const toolBlocks = new Set<number>();
   for await (const ev of readSSE(res.body, signal)) {
     let j: any;
     try {
@@ -170,14 +182,17 @@ export async function* streamAnthropic(profile: ConnectionProfile, key: string |
         break;
       }
       case 'content_block_start':
-        if (j.content_block?.type === 'tool_use') yield { type: 'tool_call', index: j.index, id: j.content_block.id, name: j.content_block.name };
+        if (j.content_block?.type === 'tool_use') {
+          toolBlocks.add(j.index);
+          yield { type: 'tool_call', index: j.index, id: j.content_block.id, name: j.content_block.name };
+        }
         break;
       case 'content_block_delta': {
         const d = j.delta ?? {};
         if (d.type === 'text_delta') yield { type: 'text', delta: d.text };
         else if (d.type === 'thinking_delta') yield { type: 'reasoning', delta: d.thinking };
         else if (d.type === 'signature_delta') yield { type: 'signature', delta: d.signature };
-        else if (d.type === 'input_json_delta') yield { type: 'tool_call', index: j.index, argsDelta: d.partial_json };
+        else if (d.type === 'input_json_delta' && toolBlocks.has(j.index)) yield { type: 'tool_call', index: j.index, argsDelta: d.partial_json };
         break;
       }
       case 'message_delta':

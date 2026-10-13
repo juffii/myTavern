@@ -1,3 +1,5 @@
+// first: a play-test's sandboxed app guards its requests before any other module runs
+import './st/sandbox-guard';
 import { createRoot } from 'react-dom/client';
 import './ui/mytavern.css';
 import { App } from './ui/App';

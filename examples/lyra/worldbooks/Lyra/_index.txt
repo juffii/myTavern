@@ -1,0 +1,13 @@
+---
+strategy:
+  type: constant
+position:
+  order: 0
+recursion:
+  prevent_incoming: true
+  prevent_outgoing: true
+---
+<knowledge-base-index>
+Your knowledge base is worldbooks/Lyra/. Below is every entry: its name and what it covers. Read one with read_file at worldbooks/Lyra/<entry>.txt, or search worldbooks/Lyra for a keyword.
+<entry-list/>
+</knowledge-base-index>

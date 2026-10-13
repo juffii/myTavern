@@ -61,8 +61,10 @@ export interface PlanMessage {
   toolSteps?: import('../st/types').AgentStep[];
   /** lore persisted into history before this message (tail layout) */
   injectedLore?: import('../st/types').InjectedLore[];
-  /** pictures sent with the message (the preset's media_inlining) */
-  images?: Array<{ url: string; detail?: string }>;
+  /** pictures, video and audio sent with the message (the preset's media_inlining) */
+  images?: Array<{ url: string; detail?: string; type?: 'image' | 'video' | 'audio' }>;
+  /** sent as it is, never evaluated as a template (the context summary: it may quote EJS source) */
+  frozen?: boolean;
 }
 
 export interface PlanInjection {

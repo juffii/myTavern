@@ -6,6 +6,7 @@
  */
 import type { LLMMessage, LLMTool } from '../llm/types';
 import { recognizeCacheRule, type LongCache } from './cache-rules';
+import { toSTMessage } from '../llm/content';
 export { LONG_CACHE_TTL, type LongCache } from './cache-rules';
 
 /** FNV-1a over UTF-16 code units, two lanes for a 64-bit-ish digest. */
@@ -21,7 +22,9 @@ export function hashString(text: string): string {
 
 /** Everything about a message that reaches the provider (not the cache flag or our bookkeeping). */
 export function messageKey(m: LLMMessage): string {
-  return JSON.stringify([m.role, m.name ?? '', m.blocks ?? m.content ?? '', m.tool_calls?.map(c => [c.id, c.name, c.arguments]) ?? null, m.tool_call_id ?? '', m.reasoning ?? '', m.reasoningSignature ?? '']);
+  // pictures are parts once a prompt is handed out (a sent request), still `images` in a preview
+  const content = m.blocks ?? (m.images?.length ? toSTMessage(m).content : m.content ?? '');
+  return JSON.stringify([m.role, m.name ?? '', content, m.tool_calls?.map(c => [c.id, c.name, c.arguments]) ?? null, m.tool_call_id ?? '', m.reasoning ?? '', m.reasoningSignature ?? '']);
 }
 
 /** How a request asks for a longer cache lifetime on this connection and model; null when it cannot. */

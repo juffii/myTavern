@@ -1,0 +1,191 @@
+/**
+ * Build Lyra, myTavern's assistant, from this folder, which is laid out like the tools' file tree:
+ *   characters/Lyra/…   worldbooks/Lyra/<entry>.txt (the knowledge base)   presets/Lyra/<prompt>.txt (+ parameters.yaml)
+ * A folder may hold `_order.txt` (one file name per line) to fix the order of its files.
+ * Every knowledge entry starts its text with a line "Purpose: …"; the book's first entry, its index, is
+ * built from those lines and `worldbooks/Lyra/_index.txt` (the `<entry-list/>` line is replaced by the list).
+ * Output: dist/Lyra.json (card with its worldbook and the tool script) and dist/Lyra-preset.json.
+ * With --install, also writes the card, book and preset into myTavern's library (data/library);
+ * reload the page afterwards.
+ *
+ *   npx tsx examples/lyra/build.ts [--install]
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { build, type Plugin } from 'esbuild';
+import * as YAML from 'yaml';
+import { convertWorldInfoToCharacterBook } from '../../src/core/st/card';
+import type { PresetPrompt, RegexScript, WorldEntry } from '../../src/core/st/types';
+import * as F from './src/format';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(root, '../..');
+export const NAME = 'Lyra';
+
+/** Stable ids, so a rebuilt card replaces its scripts and regexes instead of duplicating them. */
+const stableId = (seed: string) => {
+  const h = crypto.createHash('sha1').update(seed).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+};
+const read = (file: string) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const exists = (file: string) => fs.existsSync(file);
+
+/** Files of a folder in order: those `_order.txt` lists first, the rest by name. */
+function ordered(dir: string, ext: string): string[] {
+  if (!exists(dir)) return [];
+  const files = fs.readdirSync(dir).filter(f => f.endsWith(ext) && !f.startsWith('_'));
+  const listed = exists(path.join(dir, '_order.txt')) ? read(path.join(dir, '_order.txt')).split('\n').map(s => s.trim()).filter(Boolean) : [];
+  for (const f of listed) if (!files.includes(f)) throw new Error(`${dir}/_order.txt lists ${f}, which does not exist`);
+  return [...listed, ...files.filter(f => !listed.includes(f)).sort((a, b) => a.localeCompare(b, 'en'))];
+}
+const stem = (file: string) => file.replace(/\.[^.]+$/, '');
+
+/** `yaml` is the iframe's global YAML; the bundle carries none of its own. */
+const yamlFromGlobal: Plugin = {
+  name: 'yaml-global',
+  setup(b) {
+    b.onResolve({ filter: /^yaml$/ }, () => ({ path: 'yaml', namespace: 'yaml-global' }));
+    b.onLoad({ filter: /.*/, namespace: 'yaml-global' }, () => ({
+      contents: 'const Y = globalThis.YAML;\nexport const parse = (...a) => Y.parse(...a);\nexport const stringify = (...a) => Y.stringify(...a);\nexport const Document = Y.Document;\nexport const visit = Y.visit;\n',
+      loader: 'js',
+    }));
+  },
+};
+
+export async function bundleTools(): Promise<string> {
+  const out = await build({
+    entryPoints: [path.join(root, 'src/index.ts')],
+    bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, charset: 'utf8', legalComments: 'none',
+    alias: { '@core': path.join(repo, 'src/core') },
+    external: ['https://*'],
+    plugins: [yamlFromGlobal],
+    banner: { js: "// Lyra's tools, built by examples/lyra/build.ts in the myTavern repository; the source is examples/lyra/src/" },
+    logLevel: 'warning',
+  });
+  return out.outputFiles[0].text;
+}
+
+const INDEX_NAME = '[Index] Knowledge base';
+const LIST_LINE = '<entry-list/>';
+const PURPOSE = 'Purpose:';
+
+/** The knowledge base's index: each entry's purpose line, grouped by the [Category] its name starts with. */
+function indexText(template: string, entries: Array<{ name: string; text: string }>): string {
+  const groups = new Map<string, string[]>();
+  for (const { name, text } of entries) {
+    const purpose = F.splitFile(text).body.split('\n').map(l => l.trim()).find(Boolean) ?? '';
+    if (!purpose.startsWith(PURPOSE)) throw new Error(`the knowledge base entry ${name} must start with a line "${PURPOSE} …"`);
+    const group = name.match(/^\[([^\]]+)\]/)?.[1] ?? 'Other';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(`- ${name}: ${purpose.slice(PURPOSE.length).trim()}`);
+  }
+  const list = [...groups].map(([group, lines]) => `[${group}]\n${lines.join('\n')}`).join('\n');
+  if (!template.includes(LIST_LINE)) throw new Error(`_index.txt needs a line ${LIST_LINE}`);
+  // the index is sent every request: a macro or template tag in it would run
+  if (/\{\{|<%/.test(list)) throw new Error('a knowledge base purpose line must not have macros (double braces) or EJS tags');
+  return template.replace(LIST_LINE, list);
+}
+
+export function readWorld(dir: string): WorldEntry[] {
+  const files = ordered(dir, '.txt').map(file => ({ name: stem(file), text: read(path.join(dir, file)) }));
+  const template = path.join(dir, '_index.txt');
+  if (exists(template)) files.unshift({ name: INDEX_NAME, text: indexText(read(template), files) });
+  return files.map(({ name, text }, i) => F.entryFromText(name, text, { uid: i, displayIndex: i }));
+}
+
+export function readPreset(dir: string): Record<string, unknown> | null {
+  if (!exists(dir)) return null;
+  const params = exists(path.join(dir, 'parameters.yaml')) ? (YAML.parse(read(path.join(dir, 'parameters.yaml'))) ?? {}) : {};
+  const prompts: PresetPrompt[] = [];
+  const order: Array<{ identifier: string; enabled: boolean }> = [];
+  for (const file of ordered(dir, '.txt')) {
+    const source = read(path.join(dir, file));
+    const { meta } = F.splitFile(source);
+    let prompt: PresetPrompt, enabled: boolean;
+    if (meta.marker) {
+      const identifier = String(meta.marker);
+      if (!(F.MARKERS as readonly string[]).includes(identifier)) throw new Error(`${file}: unknown marker ${identifier}; markers: ${F.MARKERS.join(', ')}`);
+      ({ prompt, enabled } = F.promptFromText(stem(file), source, { identifier, name: stem(file), system_prompt: true, marker: true }));
+    } else {
+      ({ prompt, enabled } = F.promptFromText(stem(file), source));
+      prompt.identifier = stableId(`prompt:${stem(file)}`);
+    }
+    prompts.push(prompt);
+    order.push({ identifier: prompt.identifier, enabled });
+  }
+  return { ...params, prompts, prompt_order: [{ character_id: 100001, order }] };
+}
+
+export async function buildCard(): Promise<{ card: Record<string, any>; world: WorldEntry[]; preset: Record<string, unknown> | null }> {
+  const cardDir = path.join(root, 'characters', NAME);
+  const info = F.cardInfoFromText(read(path.join(cardDir, 'character.yaml')));
+  const text = (file: string) => (exists(path.join(cardDir, file)) ? read(path.join(cardDir, file)) : '');
+  const greetings = ordered(path.join(cardDir, 'greetings'), '.txt').map(f => read(path.join(cardDir, 'greetings', f)));
+  const regexes: RegexScript[] = ordered(path.join(cardDir, 'regex'), '.txt')
+    .map(f => F.regexFromText(stem(f), read(path.join(cardDir, 'regex', f)), { id: stableId(`regex:${stem(f)}`) }));
+  const tools = F.scriptFromText('Lyra tools', F.joinFile({ info: "Lyra's tools (list_files, read_file, playtest and the rest). The source is examples/lyra/src/ in the myTavern repository" }, await bundleTools()));
+  tools.id = stableId('script:Lyra tools');
+  const scripts = [tools, ...ordered(path.join(cardDir, 'scripts'), '.js').map(f => {
+    const s = F.scriptFromText(stem(f), read(path.join(cardDir, 'scripts', f)));
+    s.id = stableId(`script:${stem(f)}`);
+    return s;
+  })];
+  const worldName = info.worldbook || NAME;
+  const world = readWorld(path.join(root, 'worldbooks', worldName));
+  const data = {
+    name: info.name || NAME,
+    description: text('description.txt'),
+    personality: '', scenario: '', mes_example: '', system_prompt: '', post_history_instructions: '',
+    first_mes: greetings[0] ?? '',
+    alternate_greetings: greetings.slice(1),
+    creator_notes: text('creator_notes.txt'),
+    tags: [],
+    creator: info.creator ?? '',
+    character_version: info.version ?? '',
+    extensions: {
+      talkativeness: '0.5', fav: false, world: worldName, depth_prompt: { prompt: '', depth: 4, role: 'system' },
+      regex_scripts: regexes,
+      tavern_helper: { scripts, variables: {} },
+    },
+    character_book: convertWorldInfoToCharacterBook(worldName, world),
+  };
+  const card = {
+    spec: 'chara_card_v3', spec_version: '3.0',
+    name: data.name, description: data.description, personality: '', scenario: '', first_mes: data.first_mes, mes_example: '',
+    creatorcomment: data.creator_notes, avatar: 'none', talkativeness: '0.5', fav: false, tags: [],
+    data,
+  };
+  return { card, world, preset: readPreset(path.join(root, 'presets', NAME)) };
+}
+
+/** Write the card, its book and the preset into myTavern's library, replacing earlier builds. */
+async function install(card: Record<string, any>, world: WorldEntry[], preset: Record<string, unknown> | null): Promise<void> {
+  const { STData } = await import('../../src/server/stdata');
+  const { normalizeCard } = await import('../../src/core/st/card');
+  const config = exists(path.join(repo, 'config.json')) ? JSON.parse(read(path.join(repo, 'config.json'))) : {};
+  const dataDir = path.resolve(repo, config.dataDir ?? 'data');
+  const lib = new STData(path.join(dataDir, 'library'), path.join(dataDir, 'backups'));
+  const avatar = `${NAME}.png`;
+  const character = normalizeCard(card, avatar);
+  if ((await lib.listCharacters()).some(c => c.avatar === avatar)) await lib.saveCharacter(avatar, character);
+  else await lib.createCharacter(character);
+  await lib.saveWorld(card.data.extensions.world, { entries: Object.fromEntries(world.map(e => [e.uid, e])) });
+  if (preset) await lib.savePreset(NAME, preset as any);
+  console.log(`Installed into ${path.join(dataDir, 'library')}: the card ${avatar}, the worldbook ${card.data.extensions.world}${preset ? `, the preset ${NAME}` : ''}. Reload the page to use them`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { card, world, preset } = await buildCard();
+  const dist = path.join(root, 'dist');
+  fs.mkdirSync(dist, { recursive: true });
+  fs.writeFileSync(path.join(dist, `${NAME}.json`), JSON.stringify(card, null, 2));
+  const chars = world.reduce((n, e) => n + (e.content?.length ?? 0), 0);
+  console.log(`dist/${NAME}.json: worldbook ${world.length} entries, ${chars} characters; ${card.data.extensions.tavern_helper.scripts.length} scripts`);
+  if (preset) {
+    fs.writeFileSync(path.join(dist, `${NAME}-preset.json`), JSON.stringify(preset, null, 2));
+    console.log(`dist/${NAME}-preset.json: ${(preset.prompts as unknown[]).length} prompts`);
+  }
+  if (process.argv.includes('--install')) await install(card, world, preset);
+}

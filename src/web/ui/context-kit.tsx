@@ -1,6 +1,7 @@
 /** Shared pieces of the context manager views: formatting, live subscriptions, inputs and charts. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useExternal } from './kit';
+import { t } from '../i18n';
 import { contextRevision, onContextManager } from '../st/context-manager';
 
 /** Re-render on every context manager change. */
@@ -74,11 +75,11 @@ export function fmtPrice(value: number | undefined, currency = '$'): string {
   return `${currency}${value >= 1 ? +value.toFixed(3) : value.toFixed(value === 0 ? 0 : value < 0.01 ? 4 : 2)}`;
 }
 
-export function fmtTime(t: number, seconds = false): string {
-  const d = new Date(t);
+export function fmtTime(ms: number, seconds = false): string {
+  const d = new Date(ms);
   const today = new Date().toDateString() === d.toDateString();
   const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}) });
-  return today ? time : `${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
+  return today ? time : `${t`${d.getMonth() + 1}/${d.getDate()}`} ${time}`;
 }
 
 // ---- inputs ----------------------------------------------------------------------------------------------
@@ -99,9 +100,9 @@ export function NumberInput({ value, onCommit, min, max, step = 1, className = '
 }
 
 const DURATION_UNITS = [
-  { id: 's', label: '秒', seconds: 1 },
-  { id: 'm', label: '分钟', seconds: 60 },
-  { id: 'h', label: '小时', seconds: 3600 },
+  { id: 's', label: 'seconds', seconds: 1 },
+  { id: 'm', label: 'minutes', seconds: 60 },
+  { id: 'h', label: 'hours', seconds: 3600 },
 ] as const;
 type DurationUnit = (typeof DURATION_UNITS)[number];
 /** The largest unit the value is a whole number of. */
@@ -120,12 +121,12 @@ export function DurationInput({ value, onCommit, min, max, label }: { value: num
   return (
     <span className="mt-ctx-duration">
       <NumberInput value={Math.round((value / unit.seconds) * 100) / 100} min={0} onCommit={n => commit(n, unit)} title={label} />
-      <select className="text_pole" value={unit.id} aria-label={label ? `${label}单位` : '单位'} onChange={e => {
+      <select className="text_pole" value={unit.id} aria-label={label ? t`${label} unit` : t('Unit')} onChange={e => {
         const next = DURATION_UNITS.find(u => u.id === e.target.value)!;
         setUnit(next);
         commit(value / unit.seconds, next);
       }}>
-        {DURATION_UNITS.map(u => <option key={u.id} value={u.id}>{u.label}</option>)}
+        {DURATION_UNITS.map(u => <option key={u.id} value={u.id}>{t(u.label)}</option>)}
       </select>
     </span>
   );
@@ -162,7 +163,7 @@ export function SettingsLayout<T extends string>({ label, pages, value, onChange
       <nav className="mt-ctx-settings-nav" aria-label={label}>
         {pages.map(p => (
           <button key={p.id} type="button" className={value === p.id ? 'active' : ''} aria-current={value === p.id ? 'page' : undefined} onClick={() => onChange(p.id)}>
-            <i className={`fa-solid fa-fw ${p.icon}`} aria-hidden="true"></i><span>{p.label}</span>
+            <i className={`fa-solid fa-fw ${p.icon}`} aria-hidden="true"></i><span>{t(p.label)}</span>
           </button>
         ))}
         {footer}
@@ -209,8 +210,8 @@ export function Section({ title, sub, children, actions, className = '' }: { tit
 export function TabBar<T extends string>({ tabs, value, onChange, children }: { tabs: Array<{ id: T; label: string }>; value: T; onChange: (t: T) => void; children?: ReactNode }) {
   return (
     <div className="mt-ctx-tabbar" role="tablist">
-      {tabs.map(t => (
-        <button key={t.id} type="button" role="tab" aria-selected={value === t.id} className={value === t.id ? 'active' : ''} onClick={() => onChange(t.id)}>{t.label}</button>
+      {tabs.map(tab => (
+        <button key={tab.id} type="button" role="tab" aria-selected={value === tab.id} className={value === tab.id ? 'active' : ''} onClick={() => onChange(tab.id)}>{t(tab.label)}</button>
       ))}
       <div className="mt-ctx-tabbar-extra">{children}</div>
     </div>
@@ -278,7 +279,7 @@ export function ColumnChart({ labels, series, format, height = 180, total = true
               {series.filter(s => (s.values[hover] || 0) > 0).map(s => (
                 <div key={s.id}><i className="mt-ctx-swatch" style={{ background: slotFill(s.color) }} /><span>{s.label}</span><span className="mt-ctx-num">{format(s.values[hover])}</span></div>
               ))}
-              {total && series.length > 1 ? <div className="mt-ctx-tooltip-total"><span>合计</span><span className="mt-ctx-num">{format(sums[hover])}</span></div> : null}
+              {total && series.length > 1 ? <div className="mt-ctx-tooltip-total"><span>{t('Total')}</span><span className="mt-ctx-num">{format(sums[hover])}</span></div> : null}
             </div>
           ) : null}
         </div>

@@ -52,7 +52,7 @@ const preset: Preset = {
 
 const entries = [
   normalizeWorldEntry({ uid: 1, constant: true, content: 'BLUE: the kingdom of Aster.', position: 0, order: 1 }, 1),
-  normalizeWorldEntry({ uid: 2, key: ['dragon'], content: 'GREEN: dragons fear silver.', position: 1, order: 2 }, 2),
+  normalizeWorldEntry({ uid: 2, key: ['dragon'], content: 'GREEN: dragons fear silver.', position: 1, role: 2, order: 2 }, 2),
   normalizeWorldEntry({ uid: 3, constant: true, content: 'DEPTH-ONCE: the castle gate is {{getvar::gate}}.', position: 4, depth: 0, order: 3 }, 3),
   normalizeWorldEntry({ uid: 4, constant: true, content: 'DEPTH-PERSIST: always answer in prose.', position: 4, depth: 2, order: 4 }, 4),
 ];
@@ -105,6 +105,7 @@ describe('conversation layout', () => {
     const user = texts.indexOf('dragon castle');
     expect(texts.findIndex(x => x.includes('DEPTH-PERSIST'))).toBeLessThan(texts.indexOf('Greeting'));
     expect(texts.findIndex(x => x.includes('GREEN:'))).toBeGreaterThan(user);
+    expect(r.messages.find(m => m.content.includes('GREEN:'))?.role).toBe('assistant');
     expect(texts.findIndex(x => x.includes('DEPTH-ONCE:'))).toBeGreaterThan(user);
     expect(texts.indexOf('NOTE')).toBeLessThan(user);
     expect(r.newLore.map(l => l.id)).toEqual(['World#2']);
@@ -159,6 +160,10 @@ describe('conversation layout', () => {
     expect(lines(build(chat, { ...metadata, note_position: 2 })).slice(0, 2)).toEqual(['system: NOTE', 'system: You are Bob.']);
     expect(build(chat, structuredClone(metadata)).messages.at(-1)?.content).toBe('Stay in character.');
     expect(build(chat, {}, { preset: { ...preset, assistant_prefill: 'Prefill' } }).messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Prefill' });
+    // ST: impersonation has its own prefill, quiet generations none
+    const prefills = { ...preset, assistant_prefill: 'Prefill', assistant_impersonation: 'As Alice' };
+    expect(build(chat, {}, { preset: prefills, type: 'impersonate' }).messages.at(-1)).toMatchObject({ role: 'assistant', content: 'As Alice' });
+    expect(build(chat, {}, { preset: prefills, type: 'quiet' }).messages.some(m => m.content === 'Prefill')).toBe(false);
     expect(() => build([{ name: 'Alice', is_user: true, mes: 'x'.repeat(10000) }], { ...metadata, note_depth: 0 }, { preset: { ...preset, openai_max_context: 1000, openai_max_tokens: 500 } })).toThrow(/budget/);
   });
 

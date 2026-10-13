@@ -10,7 +10,7 @@ import YAML from 'yaml';
 import { RegexPlacement } from '@core/st/types';
 import { convertCharacterBook } from '@core/st/card';
 import { countTokens, tokenizers } from '@core/tokens';
-import { sourceOf, normalizeEndpoint } from '@core/llm/connections';
+import { sourceEndpoint, sourceOf, usesProxy } from '@core/llm/connections';
 import { postProcess, postProcessingAllowsTools, type PostProcessing } from '@core/prompt/postprocess';
 import { getTextTokens, encodeTextAsync, activeTokenizerModel } from './tokenizers';
 import type { AgentTool } from '@core/agent/tools';
@@ -20,14 +20,15 @@ import { eventSource, event_types } from './bus';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from './popup';
 import { messageFormatting, getConverter, hljs } from './format';
 import { chatRenderer, getThumbnailUrl } from './chat-dom';
-import { executeSlashCommandsWithOptions, SlashCommandParser, Closure, Scope, SlashCommandAbortController, SlashCommandClosureResult, registerSlashCommand } from './slash';
+import { executeGuardedSlashCommands, SlashCommandParser, Closure, Scope, SlashCommandAbortController, SlashCommandClosureResult, registerSlashCommand } from './slash';
 import { showFontAwesomePicker } from './icon-picker';
 import { ConnectionManagerRequestService } from './connection-manager';
 import { ChatCompletionService } from './chat-completion-service';
 import { renderExtensionTemplateAsync, renderExtensionTemplate } from './templates';
 import { addSwipe, ensureSwipes, selectSwipe, syncSwipe } from '@core/st/chat';
 import { getCharacterFull } from './data';
-import { api } from '../api';
+import { api, checkAccess } from '../api';
+import { CHAT_MESSAGES } from '@core/agent/permissions';
 import { PARSER_FLAG } from '@core/stscript-model';
 import { SlashCommand, SlashCommandArgument, SlashCommandNamedArgument, SlashCommandEnumValue, ARGUMENT_TYPE, enumTypes } from '@core/stscript-command';
 import { slashCommandReturnHelper } from './slash-return';
@@ -39,6 +40,9 @@ import { extensionApi } from './extensions';
 import { loader } from './action-loader';
 import { MessageFormatter } from './message-formatter';
 import { attachReplyImages, renderMessageMedia } from './message-media';
+import { playtest } from './playtest';
+import { shell, workspace } from './shell';
+import { storeToolPictures } from './tool-pictures';
 import {
   swipe, swipe_left, swipe_right, showSwipeButtons, hideSwipeButtons, refreshSwipeButtons, isSwipingAllowed, swipeState,
   ensureMessageMediaIsArray, getMediaDisplay, getMediaIndex, scrollOnMediaLoad, getCharacterSource, importFromExternalUrl, importTags,
@@ -61,7 +65,8 @@ function unregisterMacro(key: string): void {
 
 export const functionTools = new ToolRegistry();
 export function scriptAgentTools(): AgentTool[] {
-  return functionTools.agentTools().map(t => ({ ...t, formatMessage: async args => {
+  // inline pictures a tool returns are stored, so the chat keeps links (tool-pictures.ts)
+  return functionTools.agentTools().map(t => ({ ...t, run: async (args, host) => storeToolPictures(await t.run(args, host)), formatMessage: async args => {
     const message = await functionTools.formatToolCallMessage(t.name, args);
     if (message) (window as any).toastr?.info(message);
     return message;
@@ -109,7 +114,9 @@ export function chatCompletionSettings(): Record<string, any> {
     custom_model: p?.model ?? '',
     openai_model: p?.model ?? '',
     claude_model: p?.model ?? '',
-    reverse_proxy: p && sourceOf(p).proxy && normalizeEndpoint(p.baseUrl) !== normalizeEndpoint(sourceOf(p).url) ? p.baseUrl : '',
+    reverse_proxy: p && sourceOf(p).proxy && usesProxy(p) ? p.baseUrl : '',
+    ...(p && sourceOf(p).id === 'siliconflow' ? { siliconflow_endpoint: sourceEndpoint(p)?.id === 'global' ? 'global' : 'cn' } : {}),
+    ...(p && sourceOf(p).id === 'zai' ? { zai_endpoint: sourceEndpoint(p)?.id.startsWith('coding') ? 'coding' : 'common' } : {}),
     proxy_password: '',
     temp_openai: preset.temperature,
     freq_pen_openai: preset.frequency_penalty,
@@ -125,6 +132,13 @@ export function chatCompletionSettings(): Record<string, any> {
     custom_exclude_body: JSON.stringify(p?.excludeBody ?? []),
     bypass_status_check: !!p?.bypassStatusCheck,
     show_external_models: !!p?.showExternalModels,
+    openrouter_model: p?.model ?? '',
+    openrouter_use_fallback: !!p?.openrouterUseFallback,
+    openrouter_providers: [...(p?.openrouterProviders ?? [])],
+    openrouter_allow_fallbacks: p?.openrouterAllowFallbacks ?? true,
+    openrouter_quantizations: [...(p?.openrouterQuantizations ?? [])],
+    sort_models: st.settings?.sortModels ?? 'alphabetically',
+    group_models: !!st.settings?.groupModels,
   };
 }
 
@@ -332,6 +346,7 @@ export function buildContext(): Record<string, any> {
       return (window as any).jQuery(`#chat > .mes[mesid="${id}"]`);
     },
     deleteLastMessage: async () => {
+      await checkAccess(CHAT_MESSAGES, 'delete');
       const s = st.session;
       if (s?.messages.length) await s.deleteMessages(s.messages.length - 1, 1);
     },
@@ -411,8 +426,8 @@ export function buildContext(): Record<string, any> {
     ARGUMENT_TYPE,
     enumTypes,
     slashCommandReturnHelper,
-    executeSlashCommandsWithOptions,
-    executeSlashCommands: executeSlashCommandsWithOptions,
+    executeSlashCommandsWithOptions: executeGuardedSlashCommands,
+    executeSlashCommands: executeGuardedSlashCommands,
     timestampToMoment: (ts: string | number) => {
       const d = new Date(ts);
       return { isValid: () => !Number.isNaN(d.getTime()), format: () => d.toLocaleString(), toDate: () => d, valueOf: () => d.getTime() };
@@ -422,6 +437,12 @@ export function buildContext(): Record<string, any> {
     macros: { register: registerMacro, unregister: unregisterMacro },
     registerFunctionTool: ToolManager.registerFunctionTool,
     unregisterFunctionTool: ToolManager.unregisterFunctionTool,
+    /** myTavern: play-test a card in a sandboxed copy of the app, for tools (st/playtest.ts) */
+    playtest,
+    /** myTavern: run a command on this computer from a tool call, asking the user (st/shell.ts) */
+    shell,
+    /** myTavern: the tools' own folder on this computer */
+    workspace,
     isToolCallingSupported: ToolManager.isToolCallingSupported,
     canPerformToolCalls: ToolManager.canPerformToolCalls,
     ToolManager,
@@ -531,6 +552,7 @@ export function buildContext(): Record<string, any> {
     regex_placement: RegexPlacement,
     generateRawData,
     deleteMessage: async (id: number, swipeDeletionIndex?: number) => {
+      await checkAccess(CHAT_MESSAGES, 'delete');
       const s = st.session;
       if (!s) return;
       if (typeof swipeDeletionIndex !== 'number') return s.deleteMessages(Number(id), 1);

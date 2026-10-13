@@ -46,13 +46,13 @@ export interface QuickReplySettings {
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 export function normalizeQuickReplySet(value: unknown, fallbackName = ''): QuickReplySet {
-  if (!object(value)) throw new Error('快速回复集必须是 JSON 对象');
+  if (!object(value)) throw new Error('A quick reply set must be a JSON object');
   let data = { ...value };
   if (Array.isArray(data.quickReplySlots) && !Array.isArray(data.qrList)) {
     data = { ...data, version: 2, disableSend: data.quickActionEnabled ?? false,
       placeBeforeInput: data.placeBeforeInputEnabled ?? false, injectInput: data.AutoInputInject ?? false,
       qrList: data.quickReplySlots.map((slot: any, i: number) => {
-        if (!object(slot)) throw new Error('无效的旧版快速回复');
+        if (!object(slot)) throw new Error('Invalid legacy quick reply');
         return { id: i + 1, label: slot.label ?? '', title: slot.title ?? '', message: slot.mes ?? '',
           isHidden: slot.hidden ?? false, executeOnStartup: slot.autoExecute_appStartup ?? false,
           executeOnUser: slot.autoExecute_userMessage ?? false, executeOnAi: slot.autoExecute_botMessage ?? false,
@@ -63,19 +63,19 @@ export function normalizeQuickReplySet(value: unknown, fallbackName = ''): Quick
       }) };
     delete data.quickReplySlots;
   }
-  if (data.version !== undefined && data.version !== 2) throw new Error('不支持此快速回复集版本');
+  if (data.version !== undefined && data.version !== 2) throw new Error('This quick reply set version is not supported');
   const name = data.name ?? fallbackName;
-  if (typeof name !== 'string' || !name.trim() || !Array.isArray(data.qrList)) throw new Error('快速回复集需要名称和 qrList');
+  if (typeof name !== 'string' || !name.trim() || !Array.isArray(data.qrList)) throw new Error('A quick reply set needs a name and a qrList');
   const ids = new Set<number>();
   let next = Math.max(0, Number.isSafeInteger(data.idIndex) ? data.idIndex : 0,
     ...data.qrList.map((qr: any) => Number.isSafeInteger(qr?.id) && qr.id > 0 ? qr.id : 0));
   const qrList = data.qrList.map((qr: unknown): QuickReply => {
-    if (!object(qr) || typeof qr.label !== 'string' || typeof qr.message !== 'string') throw new Error('每条快速回复需要 label 和 message');
+    if (!object(qr) || typeof qr.label !== 'string' || typeof qr.message !== 'string') throw new Error('Every quick reply needs a label and a message');
     let id = qr.id;
     if (!Number.isSafeInteger(id) || id < 1 || ids.has(id)) id = ++next;
     ids.add(id);
     const contextList = qr.contextList ?? [];
-    if (!Array.isArray(contextList) || contextList.some(c => !object(c) || typeof c.set !== 'string')) throw new Error('无效的快速回复上下文菜单');
+    if (!Array.isArray(contextList) || contextList.some(c => !object(c) || typeof c.set !== 'string')) throw new Error('Invalid quick reply context menu');
     return { preventAutoExecute: true, isHidden: false, ...qr, id, contextList } as QuickReply;
   });
   return { disableSend: false, placeBeforeInput: false, injectInput: false, color: 'transparent',
@@ -95,7 +95,7 @@ export function parseQuickReplyText(text: string, plainText = true): Partial<Qui
   let data: unknown;
   try { data = JSON.parse(text); }
   catch {
-    if (!plainText) throw new Error('快速回复文件不是有效的 JSON');
+    if (!plainText) throw new Error('The quick reply file is not valid JSON');
     return { label: '', message: text };
   }
   const qr = normalizeQuickReplySet({ name: 'Import', qrList: [data] }).qrList[0];

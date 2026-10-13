@@ -13,6 +13,7 @@ import { disposeIframe } from './th/iframe-lifecycle';
 import { getThumbnailUrl } from './chat-dom';
 // the Tailwind browser build Tavern Helper bundles (lib/tailwindcss.min.js), from npm
 import tailwindUrl from '@tailwindcss/browser?url';
+import { t } from '../i18n';
 
 const THIRD_PARTY_MESSAGE = `<link rel="stylesheet" href="https://testingcf.jsdelivr.net/npm/@fortawesome/fontawesome-free/css/all.min.css" />
 <script src="${tailwindUrl}"></script>
@@ -168,10 +169,10 @@ function collapseCodeBlocks(messageId: number): void {
     }
     const btn = document.createElement('div');
     btn.className = 'TH-collapse-code-block-button';
-    btn.textContent = front ? '显示前端代码块' : '显示代码块';
+    btn.textContent = front ? t('Show frontend code block') : t('Show code block');
     btn.addEventListener('click', () => {
       const hidden = pre.classList.toggle('mt-hidden');
-      btn.textContent = hidden ? (front ? '显示前端代码块' : '显示代码块') : front ? '隐藏前端代码块' : '隐藏代码块';
+      btn.textContent = hidden ? (front ? t('Show frontend code block') : t('Show code block')) : front ? t('Hide frontend code block') : t('Hide code block');
     });
     wrapper.prepend(btn);
     pre.classList.add('mt-hidden');

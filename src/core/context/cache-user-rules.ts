@@ -84,17 +84,17 @@ export function normalizeUserCacheRules(raw: unknown): UserCacheRule[] {
 /** Why a rule cannot be used, or null. */
 export function userRuleError(rule: UserCacheRule, bundled: ReadonlySet<string>): string | null {
   if (rule.overrides) {
-    if (!bundled.has(rule.overrides)) return `要覆盖的内置规则 ${rule.overrides} 已不存在`;
+    if (!bundled.has(rule.overrides)) return `The built-in rule to override, ${rule.overrides}, no longer exists`;
   } else {
-    if (!rule.routes.length && !rule.endpoint) return '至少填写一个接口路由或接口地址';
+    if (!rule.routes.length && !rule.endpoint) return 'Fill in at least one API route or API URL';
     for (const p of rule.routes) {
       try {
-        if (!CONNECTION_SERVICES[parseRoute(p).service]) return `未知接口：${p}`;
-      } catch { return `路由格式不对：${p}`; }
+        if (!CONNECTION_SERVICES[parseRoute(p).service]) return `Unknown API: ${p}`;
+      } catch { return `Malformed route: ${p}`; }
     }
-    try { new RegExp(rule.match); } catch (error) { return `模型匹配不是有效的正则：${(error as Error).message}`; }
+    try { new RegExp(rule.match); } catch (error) { return `The model match is not a valid regex: ${(error as Error).message}`; }
   }
-  if (rule.mode === 'explicit' && !rule.maxBreakpoints) return '显式断点至少需要 1 个断点';
+  if (rule.mode === 'explicit' && !rule.maxBreakpoints) return 'Explicit breakpoints need at least 1 breakpoint';
   return null;
 }
 
@@ -105,7 +105,7 @@ export function compileUserCacheRules(rules: readonly UserCacheRule[], bundled: 
     if (error) { out.errors[rule.id] = error; continue; }
     if (!rule.enabled) continue;
     if (rule.overrides) {
-      if (out.overrides.has(rule.overrides)) { out.errors[rule.id] = `已有另一条规则覆盖 ${rule.overrides}`; continue; }
+      if (out.overrides.has(rule.overrides)) { out.errors[rule.id] = `Another rule already overrides ${rule.overrides}`; continue; }
       out.overrides.set(rule.overrides, { ...rule, routePatterns: [], re: /(?:)/ });
     } else {
       out.added.push({ ...rule, routePatterns: rule.routes.map(parseRoute), re: new RegExp(rule.match) });

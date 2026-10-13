@@ -12,9 +12,10 @@
  */
 import type { ConnectionProfile } from './types';
 import { canonicalModel } from './model-id';
+import { openRouterRouting } from './connections';
 import raw from './connection-services.json';
 
-export type Protocol = 'openai' | 'anthropic' | 'mock';
+export type Protocol = 'openai' | 'anthropic' | 'gemini' | 'mock';
 export interface ServiceRow {
   name: string;
   /** The model family this service is the home of. */
@@ -101,7 +102,7 @@ export function priceProviders(service?: string, host?: string): string[] {
   return (host && svc?.catalogHosts?.[host]) || svc?.catalog || [];
 }
 
-export type ConnectionInput = Partial<Pick<ConnectionProfile, 'provider' | 'source' | 'baseUrl' | 'model' | 'extraBody' | 'excludeBody'>>;
+export type ConnectionInput = Partial<Pick<ConnectionProfile, 'provider' | 'source' | 'baseUrl' | 'model' | 'extraBody' | 'excludeBody' | 'openrouterUseFallback' | 'openrouterProviders' | 'openrouterAllowFallbacks' | 'openrouterQuantizations'>>;
 export interface ConnectionIdentity {
   /** service id, or 'unknown' */
   service: string;
@@ -142,11 +143,16 @@ function identifyService(profile: ConnectionInput, protocol: string): Pick<Conne
   return fallback ? { service: fallback.id, matchedBy: 'protocol' } : { service: 'unknown', matchedBy: 'none' };
 }
 
-/** OpenRouter routes to one upstream only with a single provider.only entry and no fallbacks. */
+/**
+ * OpenRouter routes to one upstream only with a single provider.only (or provider.order) entry and no
+ * fallbacks. The provider and route are the request's: Additional Parameters, else the panel's routing.
+ */
 function fixedUpstream(profile: ConnectionInput): string | undefined {
-  const provider = profile.excludeBody?.includes('provider') ? undefined : profile.extraBody?.provider as { only?: unknown; allow_fallbacks?: unknown } | undefined;
-  const only = provider?.only;
-  return Array.isArray(only) && only.length === 1 && typeof only[0] === 'string' && provider!.allow_fallbacks === false && !profile.extraBody?.models && !profile.extraBody?.route ? only[0] : undefined;
+  const routing = openRouterRouting(profile);
+  const provider = profile.excludeBody?.includes('provider') ? undefined : (profile.extraBody?.provider ?? routing.provider) as { only?: unknown; order?: unknown; allow_fallbacks?: unknown } | undefined;
+  const only = provider?.only ?? provider?.order;
+  const route = profile.excludeBody?.includes('route') ? undefined : profile.extraBody?.route ?? routing.route;
+  return Array.isArray(only) && only.length === 1 && typeof only[0] === 'string' && provider!.allow_fallbacks === false && !profile.extraBody?.models && !route ? only[0] : undefined;
 }
 
 /** The model is the request's when given, else the profile's. API transport (`provider`) is not the model vendor. */
@@ -159,7 +165,7 @@ export function identifyConnection(profile: ConnectionInput, model = profile.mod
   const protocolSupported = !!svc?.protocols.includes(protocol as Protocol);
   const host = hostOf(profile.baseUrl);
   return {
-    service, name: svc?.name ?? '未知接口', matchedBy, protocol, protocolSupported,
+    service, name: svc?.name ?? 'Unknown API', matchedBy, protocol, protocolSupported,
     adapterSupported: !svc || (svc.adapter === false ? false : svc.adapterRe ? svc.adapterRe.test(profile.baseUrl ?? '') : true),
     upstream, upstreamFixed: !!upstream, upstreamOpen: !!svc?.upstreamRouting && !upstream,
     host, priceProviders: priceProviders(service, host), route, routeName: routeName(route), model, canonicalModel: canonicalModel(model),

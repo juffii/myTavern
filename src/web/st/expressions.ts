@@ -3,6 +3,7 @@ import { st, extensionSettings, charaFileName } from './state';
 import { extensionEnabled } from './extensions';
 import { api } from '../api';
 import type { Register } from './slash-app';
+import { t } from '../i18n';
 
 export interface ExpressionSettings {
   api: number; fallback_expression: string; custom: string[]; llmPrompt: string;
@@ -48,7 +49,7 @@ export function expressionFolder(): string {
 }
 export async function setExpressionFolder(value: string): Promise<string> {
   const char = expressionCharacter();
-  if (!char) throw new Error('请先打开角色聊天');
+  if (!char) throw new Error(t('Open a character chat first'));
   if (/^[\\/]/.test(value)) value = `${char.name}/${value.slice(1)}`;
   if (value) await loadSprites(value); // validate before persisting
   const name = charaFileName(char.avatar);
@@ -102,18 +103,18 @@ function show(label: string, exact?: Sprite): void {
   update({ label, sprite: exact ?? chooseSprite(state.sprites, label, cfg.fallback_expression || '#none', cfg.allowMultiple, cfg.rerollIfSame, state.sprite?.path) });
 }
 export async function setExpression(value: string, type = 'expression'): Promise<string> {
-  if (!extensionEnabled('expressions')) throw new Error('Character Expressions 已停用');
-  if (!expressionCharacter()) throw new Error('请先打开角色聊天');
+  if (!extensionEnabled('expressions')) throw new Error(t('Character Expressions is disabled'));
+  if (!expressionCharacter()) throw new Error(t('Open a character chat first'));
   await syncExpressions(false);
   cancelExpressionRequest();
   if (value === '#reset') { update({ sprite: undefined, label: '' }); return ''; }
   const label = value.trim().toLowerCase();
   if (type === 'sprite') {
     const sprite = state.sprites.find(s => s.fileName.toLowerCase() === label || spriteStem(s.fileName) === label);
-    if (!sprite) throw new Error(`找不到表情图片：${value}`);
+    if (!sprite) throw new Error(t`Expression image not found: ${value}`);
     show(sprite.label, sprite); return spriteStem(sprite.fileName);
   }
-  if (![...expressionLabels(), ...state.sprites.map(s => s.label)].includes(label)) throw new Error(`未知表情：${value}`);
+  if (![...expressionLabels(), ...state.sprites.map(s => s.label)].includes(label)) throw new Error(t`Unknown expression: ${value}`);
   show(label); return label;
 }
 
@@ -121,7 +122,7 @@ export async function classifyExpression(text: string, signal?: AbortSignal): Pr
   const labels = [...new Set([...expressionLabels(), ...state.sprites.map(s => s.label)])];
   const cfg = expressionSettings();
   const prompt = (cfg.llmPrompt || EXPRESSION_PROMPT).replaceAll('{{labels}}', labels.join(', '));
-  if (!st.settings?.activeProfile) throw new Error('请先配置主 API 连接');
+  if (!st.settings?.activeProfile) throw new Error(t('Set up the main API connection first'));
   let response = '';
   for await (const ev of api.stream(st.settings.activeProfile, {
     messages: [{ role: 'system', content: prompt }, { role: 'user', content: text.slice(-16000) }],
@@ -131,7 +132,7 @@ export async function classifyExpression(text: string, signal?: AbortSignal): Pr
     if (ev.type === 'error') throw new Error(ev.message);
   }
   const label = parseExpression(response, labels);
-  if (!label) throw new Error('主 API 未返回有效的表情标签');
+  if (!label) throw new Error(t('The main API returned no valid expression label'));
   return label;
 }
 
@@ -173,7 +174,7 @@ export async function syncExpressions(automatic = true): Promise<void> {
     const label = await classifyExpression(msg.mes, request.signal);
     if (token === epoch && owner === st.session && folder === expressionFolder()) show(label);
   } catch (err) {
-    if (token === epoch) { update({ error: request.signal.aborted ? '表情识别超时，可点击重新识别重试' : (err as Error).message }); show(expressionSettings().fallback_expression || '#none'); }
+    if (token === epoch) { update({ error: request.signal.aborted ? t('Classifying the expression timed out; click classify again to retry') : (err as Error).message }); show(expressionSettings().fallback_expression || '#none'); }
   } finally {
     clearTimeout(timer);
     if (token === epoch) { controller = undefined; update({ busy: false }); }
@@ -182,20 +183,20 @@ export async function syncExpressions(automatic = true): Promise<void> {
 
 export function installExpressionCommands(register: Register): void {
   const add: Register = (names, handler, props) => register(names, (ctx, cmd) => {
-    if (!extensionEnabled('expressions')) throw new Error('Character Expressions 已停用');
+    if (!extensionEnabled('expressions')) throw new Error(t('Character Expressions is disabled'));
     return handler(ctx, cmd);
   }, props);
-  add(['expression-set', 'sprite', 'emote'], (ctx, cmd) => setExpression(ctx.text(cmd), ctx.arg(cmd, 'type', 'expression')), { helpString: '设置角色表情；type=sprite 按图片文件名选择，#reset 隐藏。' });
-  add(['expression-last', 'lastsprite'], () => state.label, { helpString: '返回当前表情标签。' });
-  add(['expression-list', 'expressions'], () => JSON.stringify(expressionLabels()), { helpString: '返回可用的表情标签。' });
-  add(['expression-classify', 'classify'], (ctx, cmd) => classifyExpression(ctx.text(cmd)), { helpString: '使用主 API 识别文本的表情，返回标签。' });
-  add(['expression-folder-override', 'spriteoverride', 'costume'], (ctx, cmd) => setExpressionFolder(ctx.text(cmd)), { helpString: '设置图片文件夹；空值恢复默认，\\子目录切换服装。' });
+  add(['expression-set', 'sprite', 'emote'], (ctx, cmd) => setExpression(ctx.text(cmd), ctx.arg(cmd, 'type', 'expression')), { helpString: 'Sets the character expression; type=sprite picks by image file name, #reset hides it.' });
+  add(['expression-last', 'lastsprite'], () => state.label, { helpString: 'Returns the current expression label.' });
+  add(['expression-list', 'expressions'], () => JSON.stringify(expressionLabels()), { helpString: 'Returns the available expression labels.' });
+  add(['expression-classify', 'classify'], (ctx, cmd) => classifyExpression(ctx.text(cmd)), { helpString: 'Classifies the expression of a text with the main API and returns the label.' });
+  add(['expression-folder-override', 'spriteoverride', 'costume'], (ctx, cmd) => setExpressionFolder(ctx.text(cmd)), { helpString: 'Sets the sprite folder; empty restores the default, \\subfolder switches costumes.' });
   add('expression-fallback', async (ctx, cmd) => {
     const value = ctx.text(cmd).trim().toLowerCase();
     if (value) {
-      if (![...expressionLabels(), '#none', '#emoji'].includes(value)) throw new Error(`未知表情：${value}`);
+      if (![...expressionLabels(), '#none', '#emoji'].includes(value)) throw new Error(t`Unknown expression: ${value}`);
       await saveExpressionSettings({ fallback_expression: value });
     }
     return expressionSettings().fallback_expression;
-  }, { helpString: '获取或设置默认 / 回退表情。' });
+  }, { helpString: 'Gets or sets the default / fallback expression.' });
 }

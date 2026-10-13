@@ -42,9 +42,9 @@ describe('expression images', () => {
     const { store, png } = await fixture();
     expect(await store.importZip('Alice', zipSync({ 'joy-1.png': png, 'sadness.soft.png': png, 'nested/anger.png': png, 'readme.txt': new Uint8Array([1]) }))).toBe(2);
     expect((await store.list('Alice')).map(s => s.label)).toEqual(['joy', 'joy', 'sadness']);
-    await expect(store.importZip('Alice', zipSync({ 'neutral.png': png, 'anger.png': new Uint8Array([1]) }))).rejects.toThrow('无效图片');
+    await expect(store.importZip('Alice', zipSync({ 'neutral.png': png, 'anger.png': new Uint8Array([1]) }))).rejects.toThrow('Invalid image');
     expect((await store.list('Alice')).some(s => s.label === 'neutral')).toBe(false);
-    await expect(store.importZip('Alice', zipSync({ 'huge.png': new Uint8Array(21 * 1024 * 1024) }))).rejects.toThrow('超过');
+    await expect(store.importZip('Alice', zipSync({ 'huge.png': new Uint8Array(21 * 1024 * 1024) }))).rejects.toThrow('over 100 MB');
   });
   it('keeps the source base set visible when only a child outfit is edited, including concurrent uploads', async () => {
     const { store, png } = await fixture();

@@ -110,6 +110,16 @@ export function syncSwipe(msg: ChatMessage): void {
   msg.swipe_info![cur] = { ...(msg.swipe_info![cur] ?? {}), extra: structuredClone(msg.extra ?? {}) };
 }
 
+/** Reduce a message to its shown swipe (and that swipe's variables), when its other swipes move to another message. */
+export function keepCurrentSwipe(msg: ChatMessage): void {
+  const cur = swipeIndex(msg);
+  const vars = getMessageVariables(msg, cur);
+  msg.swipes = [msg.mes];
+  msg.swipe_info = [{ ...(msg.swipe_info?.[cur] ?? {}), extra: structuredClone(msg.extra ?? {}) }];
+  msg.swipe_id = 0;
+  if (msg.variables) msg.variables = vars ? [vars] : [];
+}
+
 export function messageRole(msg: ChatMessage): 'user' | 'assistant' | 'system' {
   if (msg.is_user) return 'user';
   if (msg.is_system || msg.extra?.type === 'narrator') return 'system';

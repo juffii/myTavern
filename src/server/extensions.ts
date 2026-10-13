@@ -64,7 +64,7 @@ function git(args: string[], cwd?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile('git', args, { cwd, timeout: 5 * 60_000, windowsHide: true, maxBuffer: 16 << 20, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout.trim());
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return reject(new ExtensionError(500, '找不到 git：从 Git 安装扩展需要先安装 Git 并加入 PATH'));
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return reject(new ExtensionError(500, 'git not found: installing extensions from Git needs Git installed and on the PATH'));
       reject(new ExtensionError(500, (String(stderr).trim() || err.message).split('\n').slice(-3).join('\n')));
     });
   });
@@ -73,7 +73,7 @@ function git(args: string[], cwd?: string): Promise<string> {
 const busy = new Set<string>();
 async function exclusive<T>(folder: string, run: () => Promise<T>): Promise<T> {
   const key = folder.toLowerCase();
-  if (busy.has(key)) throw new ExtensionError(409, `扩展 ${folder} 正在安装、更新或删除`);
+  if (busy.has(key)) throw new ExtensionError(409, `The extension ${folder} is being installed, updated or deleted`);
   busy.add(key);
   try {
     return await run();
@@ -84,7 +84,7 @@ async function exclusive<T>(folder: string, run: () => Promise<T>): Promise<T> {
 
 function extensionDir(root: string, folder: string): string {
   const dir = safeJoin(root, folder);
-  if (!fs.existsSync(path.join(dir, 'manifest.json'))) throw new ExtensionError(404, `没有名为 ${folder} 的扩展`);
+  if (!fs.existsSync(path.join(dir, 'manifest.json'))) throw new ExtensionError(404, `No extension named ${folder}`);
   return dir;
 }
 
@@ -94,21 +94,21 @@ export function extensionFolderFromUrl(url: string): { href: string; folder: str
   try {
     parsed = new URL(url.trim());
   } catch {
-    throw new ExtensionError(400, '请输入有效的扩展 Git 地址');
+    throw new ExtensionError(400, 'Enter a valid extension Git URL');
   }
-  if (!['http:', 'https:'].includes(parsed.protocol)) throw new ExtensionError(400, '只支持 HTTP 和 HTTPS 的 Git 地址');
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new ExtensionError(400, 'Only HTTP and HTTPS Git URLs are supported');
   const base = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '').replace(/\.git$/i, '');
   const folder = base && sanitizeFileName(base);
-  if (!folder || (folder === 'untitled' && base !== 'untitled')) throw new ExtensionError(400, '无法从地址中得到扩展名称，请提供 Git 仓库地址');
+  if (!folder || (folder === 'untitled' && base !== 'untitled')) throw new ExtensionError(400, 'Can\'t get an extension name from the URL; give a Git repository URL');
   return { href: parsed.href, folder };
 }
 
 export async function installExtension(root: string, url: string, branch = ''): Promise<DiscoveredExtension> {
   const { href, folder } = extensionFolderFromUrl(url);
-  if (branch && (!/^[\w./-]+$/.test(branch) || branch.startsWith('-') || branch.includes('..'))) throw new ExtensionError(400, `无效的分支或标签名：${branch}`);
+  if (branch && (!/^[\w./-]+$/.test(branch) || branch.startsWith('-') || branch.includes('..'))) throw new ExtensionError(400, `Invalid branch or tag name: ${branch}`);
   return exclusive(folder, async () => {
     const dir = safeJoin(root, folder);
-    if (fs.existsSync(dir)) throw new ExtensionError(409, `已有同名扩展文件夹：${folder}`);
+    if (fs.existsSync(dir)) throw new ExtensionError(409, `An extension folder with this name exists: ${folder}`);
     await fsp.mkdir(root, { recursive: true });
     const clone = (shallow: boolean) => git(['clone', ...(shallow ? ['--depth', '1'] : []), ...(branch ? ['--branch', branch] : []), '--', href, dir]);
     try {
@@ -121,7 +121,7 @@ export async function installExtension(root: string, url: string, branch = ''): 
         await clone(false);
       }
       const manifest = await readManifest(dir);
-      if (!manifest) throw new ExtensionError(400, '仓库根目录没有有效的 manifest.json，不是 SillyTavern 扩展');
+      if (!manifest) throw new ExtensionError(400, 'The repository root has no valid manifest.json; not a SillyTavern extension');
       return { name: `third-party/${folder}`, folder, manifest };
     } catch (err) {
       await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -151,9 +151,9 @@ export async function updateExtension(root: string, folder: string): Promise<Ext
   const dir = extensionDir(root, folder);
   return exclusive(folder, async () => {
     const current = await version(dir, true);
-    if (!current.git) throw new ExtensionError(400, `${folder} 不是 Git 仓库，无法更新`);
-    if (!current.remoteUrl) throw new ExtensionError(400, `${folder} 没有远程仓库地址，无法更新`);
-    if (current.branch === 'HEAD') throw new ExtensionError(400, `${folder} 检出的是标签或固定提交，无法更新`);
+    if (!current.git) throw new ExtensionError(400, `${folder} is not a Git repository and can't be updated`);
+    if (!current.remoteUrl) throw new ExtensionError(400, `${folder} has no remote URL and can't be updated`);
+    if (current.branch === 'HEAD') throw new ExtensionError(400, `${folder} has a tag or pinned commit checked out and can't be updated`);
     if (!current.behind) return { ...current, isUpToDate: true };
     await git(['merge', '--ff-only', `origin/${current.branch}`], dir);
     return { ...current, commit: await git(['rev-parse', '--short', 'HEAD'], dir), behind: 0, isUpToDate: false };

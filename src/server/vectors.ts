@@ -101,10 +101,10 @@ function transformersModel(config: ServerConfig): { model: string; autoDownload:
 
 function transformersPipeline(config: ServerConfig) {
   return (pipelinePromise ??= (async () => {
-    if (!config.stRootDir) throw new VectorError('本地 Transformers 需要本机的 SillyTavern 安装（config.json 的 stRootDir）', 'transformers_missing');
+    if (!config.stRootDir) throw new VectorError('Local Transformers needs a SillyTavern install on this machine (stRootDir in config.json)', 'transformers_missing');
     const dist = path.join(config.stRootDir, 'node_modules', 'sillytavern-transformers');
     const entry = path.join(dist, 'src', 'transformers.js');
-    if (!fs.existsSync(entry)) throw new VectorError('SillyTavern 安装里没有 sillytavern-transformers，请先在 ST 目录运行 npm install', 'transformers_missing');
+    if (!fs.existsSync(entry)) throw new VectorError('The SillyTavern install has no sillytavern-transformers; run npm install in the ST folder first', 'transformers_missing');
     const lib = await import(pathToFileURL(entry).href);
     lib.env.backends.onnx.wasm.numThreads = 1;
     lib.env.backends.onnx.wasm.wasmPaths = path.join(dist, 'dist') + path.sep;
@@ -125,17 +125,17 @@ export class Embedder {
 
   private async key(source: string): Promise<string> {
     const { key } = await this.settings.vectorKey(source, completionSourceOf(source));
-    if (!key) throw new VectorError(`没有 ${source} 的 API Key：在向量存储设置里填写，或在 API 连接里保存该服务商的密钥`, 'api_key_missing');
+    if (!key) throw new VectorError(`No API key for ${source}: fill it in under Vector Storage, or save the provider's key in API Connections`, 'api_key_missing');
     return key;
   }
 
   /** Embeddings of `texts`, in order (ST getBatchVector: batches of 10). */
   async embed(source: string, s: SourceSettings, texts: string[], isQuery: boolean, signal?: AbortSignal): Promise<number[][]> {
-    if (!VECTOR_SOURCES.includes(source)) throw new VectorError(`未知的向量来源 ${source}`, 'unknown_source');
+    if (!VECTOR_SOURCES.includes(source)) throw new VectorError(`Unknown vector source ${source}`, 'unknown_source');
     const out: number[][] = [];
     const size = source === 'transformers' || source === 'ollama' ? 1 : 10;
     for (let i = 0; i < texts.length; i += size) out.push(...await this.batch(source, s, texts.slice(i, i + size), isQuery, signal));
-    if (out.length !== texts.length || out.some(v => !Array.isArray(v) || !v.length)) throw new VectorError('向量接口返回的嵌入数量或格式不正确', 'api_error', 502);
+    if (out.length !== texts.length || out.some(v => !Array.isArray(v) || !v.length)) throw new VectorError('The vector API returned the wrong number or format of embeddings', 'api_error', 502);
     return out;
   }
 
@@ -143,14 +143,14 @@ export class Embedder {
     const openai = OPENAI_SOURCES[source];
     if (openai) {
       const base = source === 'custom' || (source === 'siliconflow' && s.apiUrl) ? s.apiUrl : openai.url.replace('{{MODEL}}', s.model);
-      if (!base) throw new VectorError('请填写自定义接口地址', 'api_url_missing');
-      if (!s.model) throw new VectorError('请填写向量模型', 'api_model_missing');
+      if (!base) throw new VectorError('Fill in the custom API URL', 'api_url_missing');
+      if (!s.model) throw new VectorError('Fill in the vectorization model', 'api_model_missing');
       const body: Record<string, unknown> = { input: texts, model: s.model };
       if (source === 'chutes') body.model = null;
       // a custom endpoint may run without a key (a local server)
       const key = source === 'custom' ? (await this.settings.vectorKey(source)).key : await this.key(source);
       const data = await postJson(`${base.replace(/\/+$/, '')}/embeddings`, body, { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...openai.headers }, signal);
-      if (!Array.isArray(data?.data)) throw new VectorError('向量接口没有返回 data 数组', 'api_error', 502);
+      if (!Array.isArray(data?.data)) throw new VectorError('The vector API returned no data array', 'api_error', 502);
       return byIndex(data.data);
     }
     switch (source) {
@@ -162,38 +162,38 @@ export class Embedder {
       }
       case 'cohere': {
         const data = await postJson('https://api.cohere.ai/v2/embed', { texts, model: s.model || 'embed-english-v3.0', embedding_types: ['float'], input_type: isQuery ? 'search_query' : 'search_document', truncate: 'END' }, { Authorization: `Bearer ${await this.key(source)}` }, signal);
-        if (!Array.isArray(data?.embeddings?.float)) throw new VectorError('Cohere 没有返回嵌入数组', 'api_error', 502);
+        if (!Array.isArray(data?.embeddings?.float)) throw new VectorError('Cohere returned no embeddings array', 'api_error', 502);
         return data.embeddings.float;
       }
       case 'nomicai': {
         const data = await postJson('https://api-atlas.nomic.ai/v1/embedding/text', { texts, model: s.model }, { Authorization: `Bearer ${await this.key(source)}` }, signal);
-        if (!Array.isArray(data?.embeddings)) throw new VectorError('Nomic AI 没有返回嵌入数组', 'api_error', 502);
+        if (!Array.isArray(data?.embeddings)) throw new VectorError('Nomic AI returned no embeddings array', 'api_error', 502);
         return data.embeddings;
       }
       case 'palm': {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(s.model)}:batchEmbedContents`;
         const data = await postJson(url, { requests: texts.map(text => ({ model: `models/${s.model}`, content: { parts: [{ text }] } })) }, { 'x-goog-api-key': await this.key(source) }, signal);
-        if (!Array.isArray(data?.embeddings)) throw new VectorError('Google AI Studio 没有返回嵌入数组', 'api_error', 502);
+        if (!Array.isArray(data?.embeddings)) throw new VectorError('Google AI Studio returned no embeddings array', 'api_error', 502);
         return data.embeddings.map((e: any) => e.values);
       }
       case 'ollama': {
-        if (!s.apiUrl) throw new VectorError('请填写 Ollama 地址', 'api_url_missing');
-        if (!s.model) throw new VectorError('请填写 Ollama 向量模型', 'api_model_missing');
+        if (!s.apiUrl) throw new VectorError('Fill in the Ollama URL', 'api_url_missing');
+        if (!s.model) throw new VectorError('Fill in the Ollama vectorization model', 'api_model_missing');
         const url = new URL(s.apiUrl); url.pathname = '/api/embed';
         const data = await postJson(url.href, { input: texts, model: s.model, keep_alive: s.keep ? -1 : undefined, truncate: true }, {}, signal);
-        if (!Array.isArray(data?.embeddings)) throw new VectorError('Ollama 没有返回嵌入数组', 'api_error', 502);
+        if (!Array.isArray(data?.embeddings)) throw new VectorError('Ollama returned no embeddings array', 'api_error', 502);
         return data.embeddings;
       }
       case 'llamacpp':
       case 'vllm': {
-        if (!s.apiUrl) throw new VectorError(`请填写 ${source === 'vllm' ? 'vLLM' : 'llama.cpp'} 地址`, 'api_url_missing');
-        if (source === 'vllm' && !s.model) throw new VectorError('请填写 vLLM 向量模型', 'api_model_missing');
+        if (!s.apiUrl) throw new VectorError(`Fill in the ${source === 'vllm' ? 'vLLM' : 'llama.cpp'} URL`, 'api_url_missing');
+        if (source === 'vllm' && !s.model) throw new VectorError('Fill in the vLLM vectorization model', 'api_model_missing');
         const data = await postJson(`${trimV1(s.apiUrl)}/v1/embeddings`, source === 'vllm' ? { input: texts, model: s.model } : { input: texts }, {}, signal);
-        if (!Array.isArray(data?.data)) throw new VectorError('接口没有返回 data 数组', 'api_error', 502);
+        if (!Array.isArray(data?.data)) throw new VectorError('The API returned no data array', 'api_error', 502);
         return byIndex(data.data);
       }
     }
-    throw new VectorError(`未知的向量来源 ${source}`, 'unknown_source');
+    throw new VectorError(`Unknown vector source ${source}`, 'unknown_source');
   }
 
   /** Model the index of a source is kept under (ST getModelScope). */
@@ -223,6 +223,8 @@ const safe = (part: string) => sanitizeFileName(part) || '_';
 export class VectorIndexes {
   private cache = new Map<string, IndexFile>();
   private locks = new Map<string, Promise<unknown>>();
+  /** folders being removed: what comes after waits for them */
+  private removals = new Map<string, Promise<void>>();
 
   constructor(public readonly root: string) {}
 
@@ -247,7 +249,8 @@ export class VectorIndexes {
 
   /** Run `fn` with the index, one change at a time per index; `write` saves it afterwards. */
   private with<T>(folder: string, write: boolean, fn: (data: IndexFile) => T | Promise<T>): Promise<T> {
-    const prev = this.locks.get(folder) ?? Promise.resolve();
+    const removing = [...this.removals].filter(([dir]) => folder === dir || folder.startsWith(dir + path.sep)).map(([, p]) => p);
+    const prev = Promise.all([this.locks.get(folder) ?? Promise.resolve(), ...removing]);
     const next = prev.catch(() => {}).then(async () => {
       const data = await this.read(folder);
       const result = await fn(data);
@@ -290,11 +293,25 @@ export class VectorIndexes {
       .slice(0, topK));
   }
 
-  /** Remove folders (a collection of every source, or everything); forgets cached indexes under them. */
+  /**
+   * Remove folders (a collection of every source, or everything) and forget the indexes cached under
+   * them. Reads and writes already under way finish first (one would cache or save the old index
+   * again); those that come later wait for the removal.
+   */
   async remove(dirs: string[]): Promise<void> {
     for (const dir of dirs) {
-      for (const key of [...this.cache.keys()]) if (key === dir || key.startsWith(dir + path.sep)) this.cache.delete(key);
-      await fsp.rm(dir, { recursive: true, force: true });
+      const inside = (key: string) => key === dir || key.startsWith(dir + path.sep);
+      const pending = [...this.locks].filter(([key]) => inside(key)).map(([, p]) => p.catch(() => {}));
+      const removal = Promise.all(pending).then(async () => {
+        for (const key of [...this.cache.keys()]) if (inside(key)) this.cache.delete(key);
+        await fsp.rm(dir, { recursive: true, force: true });
+      });
+      this.removals.set(dir, removal);
+      try {
+        await removal;
+      } finally {
+        if (this.removals.get(dir) === removal) this.removals.delete(dir);
+      }
     }
   }
 }
@@ -307,7 +324,7 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
 
   const context = async (body: any) => {
     const source = String(body?.source || 'transformers');
-    if (!VECTOR_SOURCES.includes(source)) throw new VectorError(`myTavern 不支持向量来源 ${source}`, 'unknown_source');
+    if (!VECTOR_SOURCES.includes(source)) throw new VectorError(`myTavern doesn't support the vector source ${source}`, 'unknown_source');
     const s = sourceSettings(source, body);
     const model = await embedder.modelScope(source, s);
     return { source, s, folder: (collection: string) => indexes.folder(source, collection, model) };
@@ -404,7 +421,7 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
 
   app.post('/api/vector/keys/:source', async c => {
     const source = c.req.param('source');
-    if (!KEYED_SOURCES.includes(source)) return c.json({ error: `${source} 不需要 API Key` }, 400);
+    if (!KEYED_SOURCES.includes(source)) return c.json({ error: `${source} doesn't need an API key` }, 400);
     const { key } = await c.req.json<{ key?: string }>();
     settings.setVectorKey(source, String(key ?? '').trim());
     return c.json({ ok: true, from: (await settings.vectorKey(source, completionSourceOf(source))).from });

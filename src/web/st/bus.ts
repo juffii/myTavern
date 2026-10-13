@@ -106,6 +106,8 @@ export const event_types = {
   PERSONA_UPDATED: 'persona_updated',
   PERSONA_RENAMED: 'persona_renamed',
   PERSONA_DELETED: 'persona_deleted',
+  /** myTavern: a summary now replaces older messages (what the model saw of them is gone) */
+  CONTEXT_COMPACTED: 'mytavern_context_compacted',
 } as const;
 
 /** Events that fire again for listeners that subscribe after they happened (ST's autoFireAfterEmit). */

@@ -5,6 +5,7 @@
 import { debounce } from 'lodash-es';
 import { thSettings, runtime } from './scripts';
 import { renderAllFrontends } from '../frames';
+import { t } from '../../i18n';
 
 const SOCKET_IO = 'https://testingcf.jsdelivr.net/npm/socket.io-client/dist/socket.io.min.js';
 
@@ -27,7 +28,7 @@ function loadIo(): Promise<any> {
     el.onload = () => resolve(w.io);
     el.onerror = () => {
       loading = null;
-      reject(new Error('加载 socket.io 客户端失败'));
+      reject(new Error(t('Could not load the socket.io client')));
     };
     document.head.appendChild(el);
   });
@@ -55,7 +56,7 @@ export const liveListener = {
     try {
       io = await loadIo();
     } catch (err) {
-      (window as any).toastr?.error((err as Error).message, '[酒馆助手]实时监听');
+      (window as any).toastr?.error((err as Error).message, t('[Tavern Helper] Live listener'));
       return;
     }
     if (gen !== generation) return;
@@ -65,17 +66,17 @@ export const liveListener = {
     const echo = () => thSettings().listener.enable_echo !== false;
     socket = io(cfg.url, { transports: ['websocket'] });
     socket.on('connect', () => {
-      console.info('[Listener] 成功连接至服务器');
+      console.info('[Listener] Connected to the server');
       connected = true;
       changed();
     });
     socket.on('connect_error', (error: Error) => {
-      if (echo()) (window as any).toastr?.error(`${error.name}: ${error.message}`, '[酒馆助手]连接实时监听器出错, 尝试重连...');
+      if (echo()) (window as any).toastr?.error(`${error.name}: ${error.message}`, t('[Tavern Helper] Live listener connection error, reconnecting...'));
       connected = socket?.connected ?? false;
       changed();
     });
     socket.on('disconnect', (reason: string) => {
-      if (echo()) (window as any).toastr?.warning(reason, '[酒馆助手]实时监听器断开连接');
+      if (echo()) (window as any).toastr?.warning(reason, t('[Tavern Helper] Live listener disconnected'));
       connected = socket?.connected ?? false;
       changed();
     });

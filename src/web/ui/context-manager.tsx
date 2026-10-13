@@ -14,12 +14,13 @@ import { UsageView } from './context-usage';
 import { CompressView } from './context-compress';
 import { CacheView } from './context-cache';
 import './context-manager.css';
+import { t } from '../i18n';
 
 const VIEWS: Record<ContextView, { title: string; icon: string; width: number }> = {
-  occupancy: { title: '上下文占用', icon: 'fa-layer-group', width: 520 },
-  usage: { title: '使用统计', icon: 'fa-chart-column', width: 1080 },
-  compress: { title: '上下文压缩', icon: 'fa-compress', width: 900 },
-  cache: { title: '缓存工具', icon: 'fa-bolt', width: 980 },
+  occupancy: { title: 'Context usage', icon: 'fa-layer-group', width: 520 },
+  usage: { title: 'Usage Stats', icon: 'fa-chart-column', width: 1080 },
+  compress: { title: 'Context compression', icon: 'fa-compress', width: 900 },
+  cache: { title: 'Cache tools', icon: 'fa-bolt', width: 980 },
 };
 const ORDER: ContextView[] = ['occupancy', 'usage', 'compress', 'cache'];
 
@@ -54,7 +55,7 @@ function ViewWindow({ view, activation, onClose }: { view: ContextView; activati
   const mode = useColorMode();
   const v = VIEWS[view];
   return (
-    <FloatingDialog storageId={`context-${view}`} title={v.title} defaultWidth={v.width} activation={activation} onClose={onClose} className={`mt-ctx-window mt-ctx-window-${view}`}>
+    <FloatingDialog storageId={`context-${view}`} title={t(v.title)} defaultWidth={v.width} activation={activation} onClose={onClose} className={`mt-ctx-window mt-ctx-window-${view}`}>
       <div className="mt-ctx-root" data-mode={mode}>
         {view === 'occupancy' ? <OccupancyView /> : view === 'usage' ? <UsageView /> : view === 'compress' ? <CompressView /> : <CacheView />}
       </div>
@@ -70,7 +71,7 @@ function WandEntries({ onOpen }: { onOpen: (v: ContextView) => void }) {
       {ORDER.map(id => (
         <div key={id} className="list-group-item flex-container flexGap5 interactable" tabIndex={0} role="listitem" onClick={() => { wand.style.display = 'none'; onOpen(id); }}>
           <div className={`fa-fw fa-solid ${VIEWS[id].icon} extensionsMenuExtensionButton`} />
-          <span>{VIEWS[id].title}</span>
+          <span>{t(VIEWS[id].title)}</span>
         </div>
       ))}
     </div>,
@@ -87,14 +88,14 @@ function DrawerBlock() {
   return (
     <div className="inline-drawer" id="mt_context_manager">
       <div className="inline-drawer-toggle inline-drawer-header">
-        <b>上下文管理</b>
+        <b>{t('Context Manager')}</b>
         <div className="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div className="inline-drawer-content">
         <div className="mt-ctx-root mt-ctx-drawer" data-mode={mode}>
           <section className="mt-ctx-drawer-group">
-            <h4><i className="fa-solid fa-fw fa-eye"></i>显示</h4>
-            <Row label="输入框左侧显示状态" hint="缓存倒计时、压缩进度，占用超过 50% 时显示比例">
+            <h4><i className="fa-solid fa-fw fa-eye"></i>{t('Display')}</h4>
+            <Row label={t('Show status left of the input box')} hint={t('Cache countdown and compression progress; the usage percentage once over 50%')}>
               <Switch checked={s.occupancy.hud} onChange={v => void saveCmSettings(x => { x.occupancy.hud = v; })} />
             </Row>
           </section>

@@ -52,6 +52,15 @@ describe('SillyTavern tokenizer accounting', () => {
     expect(countMessageTokens({ ...base, blocks: [{ type: 'text', text: 'Long structured content.' }] }, 'gpt-4o')).toBeGreaterThan(countMessageTokens(base, 'gpt-4o'));
   });
 
+  it('counts a signed thinking replay at the thinking tokens reported, not its summary', () => {
+    const base = { role: 'assistant', content: 'Hi', reasoning: 'A short summary.' };
+    const plain = countMessageTokens({ role: 'assistant', content: 'Hi' }, 'gpt-4o');
+    expect(countMessageTokens({ ...base, reasoningSignature: 'sig', reasoningTokens: 5000 }, 'gpt-4o')).toBe(plain + 5000);
+    // without a signature the text itself is what gets replayed (DeepSeek), or nothing reported to go by
+    expect(countMessageTokens({ ...base, reasoningTokens: 5000 }, 'gpt-4o')).toBe(countMessageTokens(base, 'gpt-4o'));
+    expect(countMessageTokens({ ...base, reasoningSignature: 'sig' }, 'gpt-4o')).toBe(countMessageTokens(base, 'gpt-4o'));
+  });
+
   it.each(['gpt-4o', 'gpt-3.5-turbo-0301', 'gemma', 'claude'])('keeps %s message framing when supplied with asynchronous fragment counts', model => {
     const message = { role: 'assistant', name: 'Alice', content: 'Hello', reasoning: 'Thinking', tool_call_id: 'call_1', tool_calls: [{ id: 'call_1' }] };
     const fragments = new Map<string, number>();

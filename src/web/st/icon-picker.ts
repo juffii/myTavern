@@ -1,4 +1,5 @@
 import { Popup, POPUP_TYPE } from './popup';
+import { t } from '../i18n';
 
 let iconNames: Promise<string[]> | undefined;
 function names(): Promise<string[]> {
@@ -14,7 +15,7 @@ export async function showFontAwesomePicker(customList?: string[][] | null): Pro
   const icons = customList?.map(list => list[0]) ?? await names();
   const root = document.createElement('div'); root.className = 'faPicker-container';
   const search = document.createElement('div'); search.className = 'faQuery-container';
-  const filter = document.createElement('input'); filter.className = 'text_pole faQuery'; filter.type = 'search'; filter.placeholder = 'Filter icons'; filter.setAttribute('aria-label', '搜索图标'); search.append(filter);
+  const filter = document.createElement('input'); filter.className = 'text_pole faQuery'; filter.type = 'search'; filter.placeholder = t('Filter icons'); filter.setAttribute('aria-label', t('Search icons')); search.append(filter);
   const grid = document.createElement('div'); grid.className = 'faPicker';
   root.append(search, grid); let chosen = '';
   const popup = new Popup(root, POPUP_TYPE.TEXT, '', { allowVerticalScrolling: true, okButton: 'No Icon', cancelButton: 'Cancel', onOpen: () => filter.focus() });

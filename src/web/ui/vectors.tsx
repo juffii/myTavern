@@ -13,6 +13,7 @@ import {
   SOURCES, onVectors, progress, testSummaryConnection, purgeChat, purgeEverything, saveVectorKey, saveVectorSettings, sourceInfo, vectorKeys, vectorModels, vectorSettings, vectorizeAll, viewStats,
   type VectorSettings,
 } from '../st/vectors';
+import { t } from '../i18n';
 
 function NumberInput({ value, min, max, step = 1, onChange, title }: { value: number; min: number; max?: number; step?: number; onChange: (v: number) => void; title?: string }) {
   return (
@@ -22,9 +23,9 @@ function NumberInput({ value, min, max, step = 1, onChange, title }: { value: nu
 }
 
 const KEY_STATUS: Record<string, { text: string; tone: string }> = {
-  vectors: { text: '已保存密钥', tone: 'mt-ok' },
-  connection: { text: '使用 API 连接里保存的同一服务商密钥', tone: 'mt-ok' },
-  none: { text: '未设置密钥', tone: 'mt-warn' },
+  vectors: { text: 'Key saved', tone: 'mt-ok' },
+  connection: { text: 'Uses the same provider\'s key saved in API Connections', tone: 'mt-ok' },
+  none: { text: 'No key set', tone: 'mt-warn' },
 };
 
 /** Model, address and key of the selected source. */
@@ -43,9 +44,9 @@ function SourceOptions({ s, set }: { s: VectorSettings; set: (c: Partial<VectorS
       await saveVectorKey(s.source, value.trim());
       setKey('');
       refreshKeys();
-      notify('success', value.trim() ? '已保存 API Key' : '已删除 API Key', '向量存储');
+      notify('success', value.trim() ? t('API key saved') : t('API key deleted'), t('Vector Storage'));
     } catch (err) {
-      notify('error', (err as Error).message, '向量存储');
+      notify('error', (err as Error).message, t('Vector Storage'));
     }
   };
   const loadModels = async () => {
@@ -53,9 +54,9 @@ function SourceOptions({ s, set }: { s: VectorSettings; set: (c: Partial<VectorS
     try {
       const list = await vectorModels();
       setModels(list);
-      if (!list.length) notify('info', '接口没有返回模型列表，请手动填写', '向量存储');
+      if (!list.length) notify('info', t('The API returned no model list; fill it in by hand'), t('Vector Storage'));
     } catch (err) {
-      notify('error', (err as Error).message, '获取模型失败');
+      notify('error', (err as Error).message, t('Could not get models'));
     } finally {
       setLoading(false);
     }
@@ -65,44 +66,44 @@ function SourceOptions({ s, set }: { s: VectorSettings; set: (c: Partial<VectorS
   return (
     <>
       {s.source === 'transformers' ? (
-        <small className="mt-hint">使用本机 SillyTavern 安装的 transformers.js 在服务端计算嵌入，模型取自 ST 的 config.yaml（extensions.models.embedding），首次使用会下载模型。</small>
+        <small className="mt-hint">{t('Computes embeddings on the server with transformers.js from the local SillyTavern install; the model comes from ST\'s config.yaml (extensions.models.embedding) and is downloaded on first use.')}</small>
       ) : null}
       {s.source === 'custom' ? (
-        <Field label="接口地址" hint="OpenAI 兼容的 /v1 地址，会请求 {地址}/embeddings">
+        <Field label={t('API URL')} hint={t('An OpenAI-compatible /v1 URL; requests go to {URL}/embeddings')}>
           <TextInput value={s.custom_url} placeholder="https://example.com/v1" onCommit={v => set({ custom_url: v.trim() })} />
         </Field>
       ) : null}
       {info?.url ? (
-        <Field label="服务地址">
+        <Field label={t('Server URL')}>
           <TextInput value={s.alt_endpoint_url} placeholder={info.url} onCommit={v => set({ alt_endpoint_url: v.trim(), use_alt_endpoint: !!v.trim() })} />
         </Field>
       ) : null}
       {s.source === 'siliconflow' ? (
-        <Field label="SiliconFlow 端点">
-          <Select value={s.siliconflow_endpoint} options={[{ value: 'cn', label: '中国站 api.siliconflow.cn' }, { value: 'com', label: '国际站 api.siliconflow.com' }]} onChange={v => set({ siliconflow_endpoint: v })} />
+        <Field label={t('SiliconFlow endpoint')}>
+          <Select value={s.siliconflow_endpoint} options={[{ value: 'cn', label: t('China site api.siliconflow.cn') }, { value: 'com', label: t('International site api.siliconflow.com') }]} onChange={v => set({ siliconflow_endpoint: v })} />
         </Field>
       ) : null}
       {modelKey ? (
-        <Field label="向量模型">
+        <Field label={t('Vectorization model')}>
           <div className="flex-container flexNoWrap alignItemsCenter">
             <div className="flex1">
               <TextInput value={String(s[modelKey] ?? '')} onCommit={v => set({ [modelKey]: v.trim() } as Partial<VectorSettings>)} />
             </div>
-            {canList ? <Button icon={loading ? 'fa-spinner fa-spin' : 'fa-list'} title="获取模型列表" onClick={() => void loadModels()}>{''}</Button> : null}
+            {canList ? <Button icon={loading ? 'fa-spinner fa-spin' : 'fa-list'} title={t('Get model list')} onClick={() => void loadModels()}>{''}</Button> : null}
           </div>
           {models.length ? (
-            <Select value={String(s[modelKey] ?? '')} options={[...(models.includes(String(s[modelKey])) ? [] : [{ value: String(s[modelKey] ?? ''), label: String(s[modelKey] || '（选择模型）') }]), ...models.map(m => ({ value: m, label: m }))]}
+            <Select value={String(s[modelKey] ?? '')} options={[...(models.includes(String(s[modelKey])) ? [] : [{ value: String(s[modelKey] ?? ''), label: String(s[modelKey] || t('(choose a model)')) }]), ...models.map(m => ({ value: m, label: m }))]}
               onChange={v => set({ [modelKey]: v } as Partial<VectorSettings>)} />
           ) : null}
         </Field>
       ) : null}
-      {s.source === 'ollama' ? <Checkbox label="保持模型常驻内存" checked={s.ollama_keep} onChange={v => set({ ollama_keep: v })} /> : null}
+      {s.source === 'ollama' ? <Checkbox label={t('Keep the model in memory')} checked={s.ollama_keep} onChange={v => set({ ollama_keep: v })} /> : null}
       {info?.key ? (
-        <Field label="API Key" hint={<span className={status.tone}>{status.text}{s.source === 'custom' ? '（本地服务可不填）' : ''}</span>}>
+        <Field label="API Key" hint={<span className={status.tone}>{t(status.text)}{s.source === 'custom' ? ` ${t('(optional for local services)')}` : ''}</span>}>
           <div className="flex-container flexNoWrap alignItemsCenter">
-            <input className="text_pole flex1" type="password" autoComplete="off" placeholder="输入新的密钥后保存" value={key} onChange={e => setKey(e.target.value)} />
-            <Button icon="fa-floppy-disk" title="保存密钥" onClick={() => key.trim() && void commitKey(key)}>{''}</Button>
-            {keys[s.source] === 'vectors' ? <Button icon="fa-trash-can" title="删除向量存储自己的密钥" onClick={() => void commitKey('')}>{''}</Button> : null}
+            <input className="text_pole flex1" type="password" autoComplete="off" placeholder={t('Enter a new key, then save')} value={key} onChange={e => setKey(e.target.value)} />
+            <Button icon="fa-floppy-disk" title={t('Save key')} onClick={() => key.trim() && void commitKey(key)}>{''}</Button>
+            {keys[s.source] === 'vectors' ? <Button icon="fa-trash-can" title={t('Delete Vector Storage\'s own key')} onClick={() => void commitKey('')}>{''}</Button> : null}
           </div>
         </Field>
       ) : null}
@@ -111,8 +112,8 @@ function SourceOptions({ s, set }: { s: VectorSettings; set: (c: Partial<VectorS
 }
 
 const POST_PROCESSING: Array<{ value: string; label: string }> = [
-  { value: 'none', label: '无' }, { value: 'merge', label: '合并连续的同身份消息' }, { value: 'semi', label: '半严格（身份交替）' },
-  { value: 'strict', label: '严格（用户开头，身份交替）' }, { value: 'single', label: '合并为一条用户消息' },
+  { value: 'none', label: 'None' }, { value: 'merge', label: 'Merge consecutive messages of the same role' }, { value: 'semi', label: 'Semi-strict (alternating roles)' },
+  { value: 'strict', label: 'Strict (user first, alternating roles)' }, { value: 'single', label: 'Single user message' },
 ];
 
 /** The summary's own connection, sent inline like the context manager's custom API. */
@@ -128,62 +129,62 @@ function SummaryConnection({ s, set }: { s: VectorSettings; set: (c: Partial<Vec
     try {
       const list = await api.inlineModels(conn);
       setModels(list);
-      if (!list.length) notify('info', '接口没有返回模型列表，请手动填写', '向量存储');
+      if (!list.length) notify('info', t('The API returned no model list; fill it in by hand'), t('Vector Storage'));
     } catch (err) {
-      notify('error', (err as Error).message, '获取模型失败');
+      notify('error', (err as Error).message, t('Could not get models'));
     } finally { setBusy(''); }
   };
   const test = async () => {
     setBusy('test');
     try {
-      notify('success', `回复：${(await testSummaryConnection()) || '（空）'}`, '摘要连接可用');
+      notify('success', t`Reply: ${(await testSummaryConnection()) || t('(empty)')}`, t('The summary connection works'));
     } catch (err) {
-      notify('error', (err as Error).message, '摘要连接测试失败');
+      notify('error', (err as Error).message, t('Summary connection test failed'));
     } finally { setBusy(''); }
   };
   return (
     <div className="flex-container flexFlowColumn">
-      <Field label="来源">
+      <Field label={t('Source')}>
         <Select value={conn.source} options={COMPLETION_SOURCES.map(x => ({ value: x.id, label: x.label }))} onChange={v => setConn({ source: v })} />
       </Field>
       {source.provider !== 'mock' ? (
         <>
-          <Field label="接口地址" hint={source.url ? `留空使用 ${source.url}；填写则作为反向代理` : '兼容 OpenAI 的接口，通常以 /v1 结尾'}>
+          <Field label={t('API URL')} hint={source.url ? t`Leave empty to use ${source.url}; anything filled in is used as a reverse proxy` : t('An OpenAI-compatible API, usually ending in /v1')}>
             <TextInput value={conn.baseUrl} placeholder={source.url || 'http://localhost:1234/v1'} onCommit={v => setConn({ baseUrl: v.trim() })} />
           </Field>
-          <Field label="API 密钥" hint="存在扩展设置里，随请求发给服务端">
+          <Field label={t('API key')} hint={t('Kept in the extension settings and sent to the server with requests')}>
             <TextInput type="password" value={conn.key} onCommit={v => setConn({ key: v.trim() })} />
           </Field>
         </>
       ) : null}
-      <Field label="模型">
+      <Field label={t('Model')}>
         <div className="flex-container flexNoWrap alignItemsCenter">
           <div className="flex1"><TextInput value={conn.model} onCommit={v => setConn({ model: v.trim() })} /></div>
-          <Button icon={busy === 'models' ? 'fa-spinner fa-spin' : 'fa-list'} title="获取模型列表" onClick={() => !busy && void loadModels()}>{''}</Button>
+          <Button icon={busy === 'models' ? 'fa-spinner fa-spin' : 'fa-list'} title={t('Get model list')} onClick={() => !busy && void loadModels()}>{''}</Button>
         </div>
         {models.length ? (
-          <Select value={conn.model} options={[...(models.includes(conn.model) ? [] : [{ value: conn.model, label: conn.model || '（选择模型）' }]), ...models.map(m => ({ value: m, label: m }))]} onChange={v => setConn({ model: v })} />
+          <Select value={conn.model} options={[...(models.includes(conn.model) ? [] : [{ value: conn.model, label: conn.model || t('(choose a model)') }]), ...models.map(m => ({ value: m, label: m }))]} onChange={v => setConn({ model: v })} />
         ) : null}
       </Field>
       <div className="flex-container">
-        <Field label="提示词后处理">
-          <Select value={conn.postProcessing || 'none'} options={POST_PROCESSING} onChange={v => setConn({ postProcessing: v })} />
+        <Field label={t('Prompt Post-Processing')}>
+          <Select value={conn.postProcessing || 'none'} options={POST_PROCESSING.map(o => ({ ...o, label: t(o.label) }))} onChange={v => setConn({ postProcessing: v })} />
         </Field>
-        <Field label="最大回复 tokens" hint="0 表示不限制">
+        <Field label={t('Max response tokens')} hint={t('0 means no limit')}>
           <NumberInput value={s.summary_max_tokens} min={0} max={65536} onChange={v => set({ summary_max_tokens: Math.floor(v) })} />
         </Field>
       </div>
       <div className="flex-container">
-        <Button icon={busy === 'test' ? 'fa-spinner fa-spin' : 'fa-plug'} onClick={() => !busy && void test()}>测试连接</Button>
+        <Button icon={busy === 'test' ? 'fa-spinner fa-spin' : 'fa-plug'} onClick={() => !busy && void test()}>{t('Test connection')}</Button>
       </div>
     </div>
   );
 }
 
 const POSITIONS = [
-  { value: 2, label: '主提示词之前' },
-  { value: 0, label: '主提示词之后' },
-  { value: 1, label: '聊天中 @ 深度' },
+  { value: 2, label: 'Before the main prompt' },
+  { value: 0, label: 'After the main prompt' },
+  { value: 1, label: 'In chat @ depth' },
 ];
 
 export function VectorsSettings() {
@@ -193,99 +194,99 @@ export function VectorsSettings() {
   const s = vectorSettings();
   const set = (change: Partial<VectorSettings>) => saveVectorSettings(change);
   return (
-    <InlineDrawer title="向量存储" id="mt_vectors_settings">
+    <InlineDrawer title={t('Vector Storage')} id="mt_vectors_settings">
       <div className="flex-container flexFlowColumn mt-vectors">
-        <Field label="向量化来源" hint="更换来源或模型后索引分开保存，需要重新向量化">
-          <Select value={s.source} options={[...(sourceInfo(s.source) ? [] : [{ value: s.source, label: `${s.source}（myTavern 不支持）` }]), ...SOURCES.map(x => ({ value: x.value, label: x.label }))]} onChange={v => set({ source: v })} />
+        <Field label={t('Vectorization source')} hint={t('Indexes are kept separately per source and model, so switching means vectorizing again')}>
+          <Select value={s.source} options={[...(sourceInfo(s.source) ? [] : [{ value: s.source, label: t`${s.source} (not supported in myTavern)` }]), ...SOURCES.map(x => ({ value: x.value, label: t(x.label) }))]} onChange={v => set({ source: v })} />
         </Field>
         <SourceOptions s={s} set={set} />
 
         <div className="flex-container">
-          <Field label="查询消息数" hint="用最近几条消息作为检索内容">
+          <Field label={t('Query messages')} hint={t('How many recent messages to search with')}>
             <NumberInput value={s.query} min={1} max={99} onChange={v => set({ query: v })} />
           </Field>
-          <Field label="相似度阈值" hint="0–1，低于此分数的结果被忽略">
+          <Field label={t('Score threshold')} hint={t('0–1; results scoring below it are ignored')}>
             <NumberInput value={s.score_threshold} min={0} max={1} step={0.05} onChange={v => set({ score_threshold: v })} />
           </Field>
         </div>
-        <Field label="分块边界" hint="切分文本时优先使用的自定义分隔符（可选）">
-          <TextInput value={s.force_chunk_delimiter} placeholder="例如 ###" onCommit={v => set({ force_chunk_delimiter: v })} />
+        <Field label={t('Chunk boundary')} hint={t('A custom separator preferred when splitting text (optional)')}>
+          <TextInput value={s.force_chunk_delimiter} placeholder={t('e.g. ###')} onCommit={v => set({ force_chunk_delimiter: v })} />
         </Field>
-        <Checkbox label="插入的内容参与世界书扫描" checked={s.include_wi} onChange={v => set({ include_wi: v })} />
+        <Checkbox label={t('Include in World Info Scanning')} checked={s.include_wi} onChange={v => set({ include_wi: v })} />
 
         <hr className="sysHR" />
-        <h4 className="margin0">世界书</h4>
-        <Checkbox label="启用世界书向量检索" checked={s.enabled_world_info} onChange={v => set({ enabled_world_info: v })} />
+        <h4 className="margin0">{t('World Info')}</h4>
+        <Checkbox label={t('Enable for World Info')} checked={s.enabled_world_info} onChange={v => set({ enabled_world_info: v })} />
         {s.enabled_world_info ? (
           <>
-            <small className="mt-hint">在世界书条目的状态中选择“🔗 向量化”，与最近消息最相似的条目会被激活（关键词规则照常生效）。</small>
-            <Checkbox label="对所有条目启用（不只是向量化条目）" checked={s.enabled_for_all} onChange={v => set({ enabled_for_all: v })} />
-            <Field label="最多激活条目数">
+            <small className="mt-hint">{t('Set a lorebook entry\'s status to "🔗 Vectorized", and the entries most similar to the latest messages are activated (keyword rules still apply).')}</small>
+            <Checkbox label={t('Enable for all entries (not only vectorized ones)')} checked={s.enabled_for_all} onChange={v => set({ enabled_for_all: v })} />
+            <Field label={t('Max entries')}>
               <NumberInput value={s.max_entries} min={1} max={9999} onChange={v => set({ max_entries: v })} />
             </Field>
           </>
         ) : null}
 
         <hr className="sysHR" />
-        <h4 className="margin0">聊天向量化</h4>
-        <Checkbox label="启用聊天向量化" checked={s.enabled_chats} onChange={v => set({ enabled_chats: v })} />
+        <h4 className="margin0">{t('Chat vectorization')}</h4>
+        <Checkbox label={t('Enable for chat messages')} checked={s.enabled_chats} onChange={v => set({ enabled_chats: v })} />
         {s.enabled_chats ? (
           <>
-            <small className="mt-hint">较早的相关消息从本次请求的聊天记录中取出，按模板插入到指定位置。聊天文件本身不变。</small>
-            <Checkbox label="包括隐藏的消息" checked={s.keep_hidden} onChange={v => set({ keep_hidden: v })} />
-            <Field label="插入模板" hint="{{text}} 为检索到的消息">
+            <small className="mt-hint">{t('Relevant earlier messages are taken out of this request\'s chat history and inserted at the chosen position with the template. The chat file itself does not change.')}</small>
+            <Checkbox label={t('Include hidden messages')} checked={s.keep_hidden} onChange={v => set({ keep_hidden: v })} />
+            <Field label={t('Injection Template')} hint={t('{{text}} is the retrieved messages')}>
               <TextArea rows={3} value={s.template} onCommit={v => set({ template: v })} />
             </Field>
-            <Field label="插入位置">
+            <Field label={t('Injection Position')}>
               <div className="flex-container flexFlowColumn">
                 {POSITIONS.map(p => (
                   <label key={p.value} className="checkbox_label">
                     <input type="radio" name="mt_vectors_position" checked={s.position === p.value} onChange={() => set({ position: p.value })} />
-                    <span>{p.label}</span>
+                    <span>{t(p.label)}</span>
                   </label>
                 ))}
               </div>
             </Field>
             {s.position === 1 ? (
               <div className="flex-container">
-                <Field label="深度">
+                <Field label={t('Depth')}>
                   <NumberInput value={s.depth} min={0} max={999} onChange={v => set({ depth: v })} />
                 </Field>
-                <Field label="身份">
-                  <Select value={s.depth_role} options={[{ value: 0, label: '系统' }, { value: 1, label: '用户' }, { value: 2, label: 'AI' }]} onChange={v => set({ depth_role: v })} />
+                <Field label={t('Role')}>
+                  <Select value={s.depth_role} options={[{ value: 0, label: t('System') }, { value: 1, label: t('User') }, { value: 2, label: 'AI' }]} onChange={v => set({ depth_role: v })} />
                 </Field>
               </div>
             ) : null}
             <div className="flex-container">
-              <Field label="保留最近消息数" hint="最近这些消息不会被取出">
+              <Field label={t('Retain#')} hint={t('The latest this many messages are never taken out')}>
                 <NumberInput value={s.protect} min={1} max={9999} onChange={v => set({ protect: v })} />
               </Field>
-              <Field label="插入消息数">
+              <Field label={t('Insert#')}>
                 <NumberInput value={s.insert} min={1} max={9999} onChange={v => set({ insert: v })} />
               </Field>
-              <Field label="分块大小（字符）" hint="0 表示不分块">
+              <Field label={t('Chunk size (chars)')} hint={t('0 means no chunking')}>
                 <NumberInput value={s.message_chunk_size} min={0} max={99999} onChange={v => set({ message_chunk_size: v })} />
               </Field>
             </div>
 
-            <Checkbox label="向量化前先摘要消息" checked={s.summarize} onChange={v => set({ summarize: v })} />
+            <Checkbox label={t('Summarize chat messages for vector generation')} checked={s.summarize} onChange={v => set({ summarize: v })} />
             {s.summarize ? (
               <>
-                <Checkbox label="检索时也摘要最近的消息" checked={s.summarize_sent} onChange={v => set({ summarize_sent: v })} />
-                <Field label="摘要来源">
+                <Checkbox label={t('Summarize chat messages when sending')} checked={s.summarize_sent} onChange={v => set({ summarize_sent: v })} />
+                <Field label={t('Summary source')}>
                   <Select value={s.summary_source}
-                    options={[{ value: 'main', label: '主 API（当前聊天连接）' }, { value: 'custom', label: '自定义连接' }, ...(['main', 'custom'].includes(s.summary_source) ? [] : [{ value: s.summary_source, label: `${s.summary_source}（myTavern 不支持）` }])]}
+                    options={[{ value: 'main', label: t('Main API (the current chat connection)') }, { value: 'custom', label: t('Custom connection') }, ...(['main', 'custom'].includes(s.summary_source) ? [] : [{ value: s.summary_source, label: t`${s.summary_source} (not supported in myTavern)` }])]}
                     onChange={v => set({ summary_source: v })} />
                 </Field>
                 {s.summary_source === 'custom' ? <SummaryConnection s={s} set={set} /> : null}
-                <Field label="摘要提示词">
+                <Field label={t('Summary prompt')}>
                   <TextArea rows={4} value={s.summary_prompt} onCommit={v => set({ summary_prompt: v })} />
                 </Field>
                 <div className="flex-container">
-                  <Field label="最短长度" hint="短于此字符数的消息不摘要">
+                  <Field label={t('Minimum length')} hint={t('Messages shorter than this many characters are not summarized')}>
                     <NumberInput value={s.summary_threshold} min={0} max={99999} onChange={v => set({ summary_threshold: Math.floor(v) })} />
                   </Field>
-                  <Field label="重试次数">
+                  <Field label={t('Retries')}>
                     <NumberInput value={s.summary_retries} min={1} max={10} onChange={v => set({ summary_retries: Math.max(1, Math.floor(v)) })} />
                   </Field>
                 </div>
@@ -293,17 +294,17 @@ export function VectorsSettings() {
             ) : null}
 
             <div className="flex-container">
-              <Button icon="fa-database" onClick={() => void vectorizeAll()} title="把当前聊天的全部消息向量化">全部向量化</Button>
-              <Button icon="fa-chart-simple" onClick={() => void viewStats()}>查看统计</Button>
-              <Button icon="fa-eraser" onClick={async () => { if (await confirmPopup('删除当前聊天的所有向量？之后可以重新向量化。', '清除向量')) await purgeChat(); }}>清除向量</Button>
+              <Button icon="fa-database" onClick={() => void vectorizeAll()} title={t('Vectorize all messages of the current chat')}>{t('Vectorize All')}</Button>
+              <Button icon="fa-chart-simple" onClick={() => void viewStats()}>{t('View Stats')}</Button>
+              <Button icon="fa-eraser" onClick={async () => { if (await confirmPopup(t('Delete all vectors of the current chat? You can vectorize again later.'), t('Purge Vectors'))) await purgeChat(); }}>{t('Purge Vectors')}</Button>
             </div>
-            {progress.running ? <small>正在向量化：{progress.percent}%{progress.eta !== null ? `，预计还需 ${progress.eta} 秒` : ''}</small> : null}
+            {progress.running ? <small>{t`Vectorizing: ${progress.percent}%`}{progress.eta !== null ? t`, ${t`about ${progress.eta} s left`}` : ''}</small> : null}
           </>
         ) : null}
 
         <hr className="sysHR" />
         <div className="flex-container">
-          <Button icon="fa-skull" className="redOverlayGlow" title="删除所有来源、所有聊天和世界书的向量索引" onClick={async () => { if (await confirmPopup('删除 myTavern 保存的全部向量索引？此操作不可撤销。', '清除所有向量索引')) await purgeEverything(); }}>清除所有索引</Button>
+          <Button icon="fa-skull" className="redOverlayGlow" title={t('Delete the vector indexes of every source, chat and lorebook')} onClick={async () => { if (await confirmPopup(t('Delete all vector indexes myTavern has saved? This cannot be undone.'), t('Purge all vector indexes'))) await purgeEverything(); }}>{t('Purge all indexes')}</Button>
         </div>
       </div>
     </InlineDrawer>

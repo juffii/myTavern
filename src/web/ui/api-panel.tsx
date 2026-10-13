@@ -1,17 +1,18 @@
 /** ST's profile recording, source forms and explicit Connect workflow. */
 import { useEffect, useRef, useState } from 'react';
 import { parse as parseYaml } from 'yaml';
-import { COMPLETION_SOURCES, connectionSettings, recordConnection, sourcePatch, normalizeEndpoint, sourceOf, type CompletionSource } from '@core/llm/connections';
+import { COMPLETION_SOURCES, OPENROUTER_PROVIDERS, OPENROUTER_QUANTIZATIONS, OPENROUTER_WEBSITE_MODEL, connectionSettings, recordConnection, sourcePatch, normalizeEndpoint, sourceEndpoint, sourceOf, sourceUrl, usesProxy, type CompletionSource } from '@core/llm/connections';
 import type { ConnectionSettings } from '@core/llm/types';
 import { st } from '../st/state';
 import { eventSource, event_types } from '../st/bus';
 import { callGenericPopup, Popup, POPUP_TYPE, POPUP_RESULT } from '../st/popup';
 import { copyText, uuidv4 } from '../st/util';
-import { api, type Profile } from '../api';
+import { api, type OpenRouterModel, type Profile } from '../api';
 import { activeProfile, notify, persistSettings, refreshSession, saveSettings, useApp } from '../store';
 import { t } from '../i18n';
-import { useVersion } from './kit';
+import { Select2, useVersion } from './kit';
 import { extensionEnabled } from '../st/extensions';
+import { exchangeOpenRouterCode, openRouterAuthUrl } from '../openrouter-oauth';
 
 export { sourceOf } from '@core/llm/connections';
 function report(error: unknown) { notify('error', (error as Error).message); }
@@ -28,13 +29,15 @@ function IconButton({ id, icon, title, disabled = false, onClick }: { id: string
 }
 
 const PROFILE_FIELDS: Array<[keyof ConnectionSettings, string]> = [
-  ['source', 'API'], ['baseUrl', 'Server URL'], ['model', 'Model'], ['presetName', 'Settings Preset'],
+  ['source', 'API'], ['baseUrl', 'Server URL'], ['endpoint', 'Endpoint'], ['model', 'Model'], ['presetName', 'Settings Preset'],
   ['keyId', 'Secret'],
   ['proxyPresetId', 'Proxy Preset'],
   ['postProcessing', 'Prompt Post-Processing'],
-  ['cacheMode', '缓存模式'],
+  ['cacheMode', 'Cache mode'],
   ['extraBody', 'Additional Body Parameters'], ['extraHeaders', 'Additional HTTP Headers'], ['excludeBody', 'Excluded Body Parameters'],
   ['bypassStatusCheck', 'Bypass API status check'], ['showExternalModels', 'Show "External" models (provided by API)'],
+  ['openrouterUseFallback', 'Allow fallback models'], ['openrouterProviders', 'Model Providers'],
+  ['openrouterAllowFallbacks', 'Allow fallback providers'], ['openrouterQuantizations', 'Model Quantizations'],
 ];
 
 function profilePopup(profile: Profile) {
@@ -297,12 +300,12 @@ function EndpointForm({ profile, src, password, onPassword }: { profile: Profile
         if (!selectedProxy || selectedProxy.id === 'none') return;
         if (await callGenericPopup(t('Delete Proxy?'), POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return;
         acceptProxySettings(await api.deleteProxy(selectedProxy.id));
-        await updateProfile(profile.id, { baseUrl: src.url, proxyPresetId: 'none' });
+        await updateProfile(profile.id, { baseUrl: sourceUrl(profile), proxyPresetId: 'none' });
         if (current()) onPassword(null);
       }
     } catch (err) { report(err); } finally { setProxyBusy(false); }
   };
-  const proxied = !!src.url && normalizeEndpoint(profile.baseUrl) !== normalizeEndpoint(src.url);
+  const proxied = usesProxy(profile);
   if (src.id === 'custom') return <>
     <h4><label htmlFor="custom_api_url_text">{t('Custom Endpoint (Base URL)')}</label></h4>
     <input id="custom_api_url_text" className="text_pole wide100p" autoComplete="off" placeholder={t('Example: http://localhost:1234/v1')} value={profile.baseUrl} onChange={e => void updateProfile(profile.id, { baseUrl: e.target.value })} />
@@ -315,7 +318,7 @@ function EndpointForm({ profile, src, password, onPassword }: { profile: Profile
       <div className="flex-container">
         <select id="openai_proxy_preset" className="text_pole flex1" aria-label={t('Proxy Preset')} value={profile.proxyPresetId ?? ''} onChange={e => {
           const proxy = proxies.find(p => p.id === e.target.value); if (!proxy) return;
-          onPassword(null); void updateProfile(profile.id, { baseUrl: proxy.url || src.url, proxyPresetId: proxy.id });
+          onPassword(null); void updateProfile(profile.id, { baseUrl: proxy.url || sourceUrl(profile), proxyPresetId: proxy.id });
         }}><option value="">{t('Proxy Preset')}</option>{proxies.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
         <IconButton id="save_proxy" icon="fa-save" title="Save Proxy" disabled={proxyBusy} onClick={() => void proxyAction('save')} />
         <IconButton id="delete_proxy" icon="fa-trash" title="Delete Proxy" disabled={proxyBusy || !selectedProxy || selectedProxy.id === 'none'} onClick={() => void proxyAction('delete')} />
@@ -325,7 +328,7 @@ function EndpointForm({ profile, src, password, onPassword }: { profile: Profile
       <input id="openai_reverse_proxy_name" className="text_pole wide100p" placeholder="..." value={proxyName} onChange={e => setProxyName(e.target.value)} />
       <label htmlFor="openai_reverse_proxy" className="range-block-title justifyLeft">{t('Proxy Server URL')}</label>
       <div className="toggle-description justifyLeft wide100p">{t('Alternative server URL (leave empty to use the default value).')}</div>
-      <input id="openai_reverse_proxy" type="text" className="text_pole wide100p" placeholder={src.url} value={proxied ? profile.baseUrl : ''} onChange={e => void updateProfile(profile.id, { baseUrl: e.target.value || src.url, proxyPresetId: undefined })} />
+      <input id="openai_reverse_proxy" type="text" className="text_pole wide100p" placeholder={sourceUrl(profile)} value={proxied ? profile.baseUrl : ''} onChange={e => void updateProfile(profile.id, { baseUrl: e.target.value || sourceUrl(profile), proxyPresetId: undefined })} />
       {src.provider === 'openai' ? <CompletionsNote /> : null}
       <label htmlFor="openai_proxy_password" className="range-block-title justifyLeft">{t('Proxy Password')}</label>
       <div className="toggle-description justifyLeft">{t('Will be used as a password for the proxy instead of API key.')}</div>
@@ -340,13 +343,17 @@ function EndpointForm({ profile, src, password, onPassword }: { profile: Profile
 
 function ModelPicker({ profile, models, catalog }: { profile: Profile; models: string[]; catalog: Array<{ id: string; name: string }> }) {
   const src = sourceOf(profile);
-  // the models the connection reports; SillyTavern's built-in list lags behind (and a reverse proxy may offer others)
-  const list = models.map(id => ({ id, name: catalog.find(m => m.id === id)?.name ?? id }));
+  // OpenAI, like ST: the built-in list, and the API's other models under "External" when asked for
+  const builtIn = src.id === 'openai';
+  // elsewhere the models the connection reports; SillyTavern's built-in list lags behind (and a reverse proxy may offer others)
+  const list = builtIn ? catalog : models.map(id => ({ id, name: catalog.find(m => m.id === id)?.name ?? id }));
+  const external = builtIn && profile.showExternalModels ? models.filter(id => !catalog.some(m => m.id === id)) : [];
   const update = (model: string) => void updateProfile(profile.id, { model });
   const pickerId = `model_${src.id === 'makersuite' ? 'google' : src.id}_select`;
   const picker = <select id={pickerId} className="text_pole model_custom_select" aria-label={t(src.id === 'custom' ? 'Available Models' : src.modelLabel)} value={profile.model} onChange={e => e.target.value && update(e.target.value)}>
-    {!list.some(m => m.id === profile.model) ? <option value={profile.model}>{profile.model || t('-- Connect to the API --')}</option> : null}
+    {!list.some(m => m.id === profile.model) && !external.includes(profile.model) ? <option value={profile.model}>{profile.model || t('-- Connect to the API --')}</option> : null}
     {list.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+    {external.length ? <optgroup id="openai_external_category" label={t('External')}>{external.map(id => <option key={id} value={id}>{id}</option>)}</optgroup> : null}
   </select>;
   return <>
     <h4><label htmlFor={src.id === 'custom' ? 'custom_model_id' : list.length ? pickerId : `model_${src.id}_id`}>{t(src.modelLabel)}</label></h4>
@@ -354,6 +361,158 @@ function ModelPicker({ profile, models, catalog }: { profile: Profile; models: s
     <datalist id="model_custom_select_fill">{models.map(m => <option key={m} value={m} />)}</datalist>
     {src.id === 'custom' ? <><h4>{t('Available Models')}</h4><div className="flex-container">{picker}</div></> : null}
   </>;
+}
+
+/** ST's SiliconFlow / Z.AI endpoint select; a reverse proxy, when one is set, stays in front of it. */
+function SourceEndpointPicker({ profile, src }: { profile: Profile; src: CompletionSource }) {
+  const endpoints = src.endpoints!;
+  const id = `${src.id}_endpoint`;
+  return <>
+    <h4><label htmlFor={id}>{t(`${src.label.replace(/ \(.*\)$/, '')} Endpoint`)}</label></h4>
+    <select id={id} className="text_pole" value={sourceEndpoint(profile)!.id} onChange={e => {
+      const endpoint = endpoints.find(x => x.id === e.target.value)!;
+      void updateProfile(profile.id, { endpoint: endpoint.id, ...(usesProxy(profile) ? {} : { baseUrl: endpoint.url }) });
+    }}>
+      {endpoints.map(e => <option key={e.id} value={e.id}>{e.host ? `${t(e.label)} (${e.host})` : t(e.label)}</option>)}
+    </select>
+  </>;
+}
+
+/** ST #cc_sort_models: value and label. */
+const MODEL_SORTS: Array<[string, string]> = [
+  ['alphabetically', 'Alphabetically'], ['pricing.prompt', 'Prompt Price (cheapest)'], ['pricing.completion', 'Completion Price (cheapest)'], ['context_length', 'Context Size'],
+];
+
+/** ST sortModelsBy (OpenRouter): after the id order, by name, price or context size. */
+function sortModels(models: OpenRouterModel[], by: string): OpenRouterModel[] {
+  const price = (value?: string) => parseFloat(value || '0') || 0;
+  return [...models].sort((a, b) => a.id.localeCompare(b.id)).sort((a, b) =>
+    by === 'context_length' ? (b.context_length || 0) - (a.context_length || 0)
+      : by === 'pricing.prompt' ? price(a.pricing?.prompt) - price(b.pricing?.prompt)
+        : by === 'pricing.completion' ? price(a.pricing?.completion) - price(b.pricing?.completion)
+          : a.name.localeCompare(b.name));
+}
+
+/** ST's #openrouter_form model select: the account default, then OpenRouter's models, optionally grouped by vendor. */
+function OpenRouterModelPicker({ profile, models }: { profile: Profile; models: OpenRouterModel[] }) {
+  const s = st.settings!;
+  const sorted = sortModels(models, s.sortModels ?? 'alphabetically');
+  const vendors = new Map<string, OpenRouterModel[]>();
+  if (s.groupModels) for (const m of sorted) vendors.set(m.id.split('/')[0], [...(vendors.get(m.id.split('/')[0]) ?? []), m]);
+  const option = (m: OpenRouterModel) => <option key={m.id} value={m.id} title={m.id}>{m.name}</option>;
+  return <div>
+    <h4><label htmlFor="model_openrouter_select">{t('OpenRouter Model')}</label></h4>
+    <select id="model_openrouter_select" className="text_pole" value={profile.model} onChange={e => void updateProfile(profile.id, { model: e.target.value })}>
+      {profile.model !== OPENROUTER_WEBSITE_MODEL && !models.some(m => m.id === profile.model) ? <option value={profile.model}>{profile.model || t('-- Connect to the API --')}</option> : null}
+      <option value={OPENROUTER_WEBSITE_MODEL}>{t('Use OpenRouter website setting')}</option>
+      {s.groupModels ? [...vendors].map(([vendor, list]) => <optgroup key={vendor} label={vendor}>{list.map(option)}</optgroup>) : sorted.map(option)}
+    </select>
+  </div>;
+}
+
+/** ST's OpenRouter key note: where to get a key, and the remaining credits of the saved one. */
+function OpenRouterKeyNote({ profile }: { profile: Profile }) {
+  const [credits, setCredits] = useState('');
+  const view = async () => {
+    setCredits(t('Loading…'));
+    try {
+      const { remaining } = await api.openRouterCredits(profile.id);
+      setCredits(`$${remaining.toFixed(2)}`);
+    } catch (err) {
+      console.error('Failed to fetch OpenRouter credits:', err);
+      setCredits('');
+      notify('error', t('Could not fetch OpenRouter credits. Please try again.'));
+    }
+  };
+  return <div>
+    <small>{t('Click Authorize below or get the key from', 'Click "Authorize" below or get the key from')}</small> <a target="_blank" rel="noopener noreferrer" href="https://openrouter.ai/keys/">OpenRouter</a>.
+    <br />
+    <a href="https://openrouter.ai/settings/credits" target="_blank" rel="noopener noreferrer" className="openrouter_view_credits" onClick={e => { e.preventDefault(); void view(); }}>{t('View Remaining Credits')}</a>
+    <span className="openrouter_credits_display marginLeft5">{credits}</span>
+  </div>;
+}
+
+/** ST's OpenRouter routing: fallback models, provider order with its fallbacks, quantizations. */
+function OpenRouterRouting({ profile }: { profile: Profile }) {
+  // ST syncOpenRouterProvidersForModel: providers that don't serve the model are disabled
+  const [serving, setServing] = useState<string[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    setServing(null);
+    if (profile.model.includes('/')) void api.openRouterProviders(profile.model).then(list => { if (live) setServing(list.length ? list : null); }).catch(() => {});
+    return () => { live = false; };
+  }, [profile.model]);
+  const providers = profile.openrouterProviders ?? [];
+  const allowFallbacks = profile.openrouterAllowFallbacks ?? true;
+  const inapplicable = (name: string) => !!serving && !serving.includes(name);
+  const warning = !allowFallbacks && providers.length > 0 && providers.every(inapplicable);
+  return <>
+    <label htmlFor="openrouter_use_fallback" className="checkbox_label marginTopBot5" title={t('Allow fallback routes Description', "Automatically chooses an alternative model if the chosen model can't serve your request.")}>
+      <input id="openrouter_use_fallback" type="checkbox" checked={!!profile.openrouterUseFallback} onChange={e => void updateProfile(profile.id, { openrouterUseFallback: e.target.checked })} />
+      <span>{t('Allow fallback models')}</span>
+    </label>
+    <div>
+      <h4>
+        <span>{t('Model Providers')}</span>
+        {warning ? <> <i id="openrouter_provider_warning_chat" className="fa-solid fa-circle-exclamation" title={t('Deselect inapplicable provider(s) or select an applicable provider to avoid a 404 error.')} /></> : null}
+      </h4>
+      <Select2 id="openrouter_providers_chat" className="openrouter_providers" value={providers} placeholder={t('Select providers. No selection = all providers.')}
+        options={OPENROUTER_PROVIDERS.map(name => ({ value: name, label: name, disabled: inapplicable(name) }))}
+        onChange={value => void updateProfile(profile.id, { openrouterProviders: value })} />
+      <label className="checkbox_label marginTopBot5" htmlFor="openrouter_allow_fallbacks" title={t("Automatically chooses an alternative provider if chosen providers can't serve your request.")}>
+        <input id="openrouter_allow_fallbacks" type="checkbox" checked={allowFallbacks} onChange={e => void updateProfile(profile.id, { openrouterAllowFallbacks: e.target.checked })} />
+        <span>{t('Allow fallback providers')}</span>
+      </label>
+    </div>
+    <div>
+      <h4>{t('Model Quantizations')}</h4>
+      <Select2 id="openrouter_quantizations_chat" className="openrouter_quantizations" value={profile.openrouterQuantizations ?? []} placeholder={t('Select quantizations. No selection = all quantizations.')}
+        options={OPENROUTER_QUANTIZATIONS.map(([value, label]) => ({ value, label: t(label) }))}
+        onChange={value => void updateProfile(profile.id, { openrouterQuantizations: value })} />
+    </div>
+  </>;
+}
+
+/** ST #model_sorting_form: how lists with prices and context sizes are ordered. */
+function ModelSorting() {
+  const s = st.settings!;
+  const [open, setOpen] = useState(false);
+  return <div id="model_sorting_form" className="inline-drawer wide100p">
+    <button type="button" className="inline-drawer-header mt-click-header mt-api-drawer-toggle" aria-expanded={open} onClick={() => setOpen(!open)}><b>{t('Model Sorting')}</b><span className={`fa-solid inline-drawer-icon ${open ? 'fa-circle-chevron-up up' : 'fa-circle-chevron-down down'}`} /></button>
+    {open ? <div className="inline-drawer-content m-b-1" style={{ display: 'block' }}>
+      <div className="marginTopBot5">
+        <label htmlFor="cc_sort_models" className="checkbox_label">
+          <select id="cc_sort_models" value={s.sortModels ?? 'alphabetically'} onChange={e => void saveSettings({ sortModels: e.target.value })}>
+            {MODEL_SORTS.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="marginTopBot5">
+        <label htmlFor="cc_group_models" className="checkbox_label"><input id="cc_group_models" type="checkbox" checked={!!s.groupModels} onChange={e => void saveSettings({ groupModels: e.target.checked })} /><span>{t('Group by vendors')}</span></label>
+        <div className="toggle-description justifyLeft wide100p"><span>{t('Group by vendors Description', 'Put OpenAI models in one group, Anthropic models in other group, etc. Can be combined with sorting.')}</span></div>
+      </div>
+    </div> : null}
+  </div>;
+}
+
+/** ST authorizeOpenRouter: off to openrouter.ai, which sends the browser back to /callback/openrouter. */
+async function authorizeOpenRouter(profile: Profile) {
+  if (profile.hasKey && await Popup.show.confirm(t('OpenRouter API key already exists'), t('Do you really wish to create a new OpenRouter key? Your existing key will not be deleted.')) !== POPUP_RESULT.AFFIRMATIVE) return;
+  await persistSettings();
+  location.href = await openRouterAuthUrl(profile.id);
+}
+
+/** ST checkOpenRouterAuth: the key for the code OpenRouter came back with is added to the connection that asked for it. */
+export async function finishOpenRouterAuth(code: string) {
+  try {
+    const { key, profileId } = await exchangeOpenRouterCode(code);
+    const id = st.settings!.profiles.some(p => p.id === profileId) ? profileId : activeProfile().id;
+    acceptKeys(await api.addKey(id, key, 'OpenRouter OAuth', 'openrouter'));
+    notify('success', t('OpenRouter token saved'));
+  } catch (err) {
+    console.error('OpenRouter OAuth error:', err);
+    notify('error', t('Could not verify OpenRouter token. Please try again.'));
+  }
 }
 
 async function additionalParameters(profile: Profile) {
@@ -387,6 +546,7 @@ export function ApiPanel() {
   useVersion();
   const [models, setModels] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<Record<string, Array<{ id: string; name: string }>>>({});
+  const [openRouterModels, setOpenRouterModels] = useState<OpenRouterModel[]>([]);
   const [status, setStatus] = useState<Status>({ ok: false, text: '' });
   const [busy, setBusy] = useState<'connect' | 'test' | null>(null);
   const [key, setKey] = useState('');
@@ -407,6 +567,10 @@ export function ApiPanel() {
     return () => { ++requestNumber.current; operation.current?.abort(); };
   }, []);
   useEffect(() => { cancel(); setModels([]); setStatus({ ok: false, text: '' }); }, [identity]);
+  // OpenRouter's list is public: names, prices and context sizes before connecting, as ST keeps them
+  useEffect(() => {
+    if (src?.id === 'openrouter' && !openRouterModels.length) void api.openRouterModels().then(setOpenRouterModels).catch(report);
+  }, [src?.id]);
   useEffect(() => {
     if (busy === 'test') { cancel(); setStatus({ ok: false, text: '' }); }
   }, [p?.model]);
@@ -449,7 +613,7 @@ export function ApiPanel() {
         let url: URL;
         try { url = new URL(endpoint); } catch { throw new Error(t('Please enter a valid API URL.')); }
         if (!['http:', 'https:'].includes(url.protocol)) throw new Error(t('Please enter a valid API URL.'));
-        if (!live.hasKey && source.id !== 'custom' && !(source.proxy && endpoint !== normalizeEndpoint(source.url))) throw new Error(t('Missing key'));
+        if (!live.hasKey && source.id !== 'custom' && !(source.proxy && usesProxy(live))) throw new Error(t('Missing key'));
       }
       if (kind === 'connect') {
         const canBypass = source.id === 'custom' || (source.id === 'openai' && live.bypassStatusCheck);
@@ -491,6 +655,7 @@ export function ApiPanel() {
     cancel();
     const patch = sourcePatch(p, id);
     if (!patch.model && catalog[id]?.length) patch.model = catalog[id][0].id;
+    if (!patch.model && id === 'openrouter') patch.model = OPENROUTER_WEBSITE_MODEL;
     if (p.id === 'mock' && id !== 'mock') {
       const draft: Profile = { id: uuidv4(), name: '<None>', draft: true, provider: 'openai', baseUrl: '', model: '', ...patch };
       await saveSettings({ profiles: [...s.profiles.filter(x => !x.draft), draft], activeProfile: draft.id }, { reload: true });
@@ -506,22 +671,29 @@ export function ApiPanel() {
       <select id="chat_completion_source" value={src.id} onChange={e => void changeSource(e.target.value).catch(report)}>
         <optgroup>{COMPLETION_SOURCES.slice(0, 2).map(source => <option key={source.id} value={source.id}>{t(source.label)}</option>)}</optgroup>
         <optgroup>{COMPLETION_SOURCES.slice(2, -1).map(source => <option key={source.id} value={source.id}>{source.label}</option>)}</optgroup>
-        <optgroup><option value="mock">{t('Mock (offline test)', '模拟（离线测试）')}</option></optgroup>
+        <optgroup><option value="mock">{t('Mock (offline test)')}</option></optgroup>
       </select>
       {src.id !== 'mock' ? <form key={`${p.id}:${src.id}`} id={`${src.id}_form`} onSubmit={e => { e.preventDefault(); void request('connect'); }}>
         <EndpointForm profile={p} src={src} password={proxyPassword} onPassword={value => { proxyDraft.current = value; setProxyPassword(value); keyChanged(); }} />
-        <h4>{src.keyUrl ? <a href={src.keyUrl} target="_blank" rel="noopener noreferrer">{t(src.keyLabel)}</a> : <label htmlFor={`api_key_${src.id}`}>{t(src.keyLabel)}</label>} {src.id === 'custom' ? <small>{t('(Optional)')}</small> : null}</h4>
+        {src.id === 'openrouter' ? <><h4><label htmlFor="api_key_openrouter">{t(src.keyLabel)}</label></h4><OpenRouterKeyNote profile={p} /></>
+          : <h4>{src.keyUrl ? <a href={src.keyUrl} target="_blank" rel="noopener noreferrer">{t(src.keyLabel)}</a> : <label htmlFor={`api_key_${src.id}`}>{t(src.keyLabel)}</label>} {src.id === 'custom' ? <small>{t('(Optional)')}</small> : null}</h4>}
+        {src.id === 'openai' ? <div><a id="openai_api_usage" href="https://platform.openai.com/account/usage" target="_blank" rel="noopener noreferrer">{t('View API Usage Metrics')}</a></div> : null}
         <div className="flex-container">
           <input id={`api_key_${src.id}`} name={`api_key_${src.id}`} className="text_pole flex1" type="text" autoComplete="off" aria-label={t(src.keyLabel)} placeholder={p.hasKey ? `✔️ ${t('Key saved')}` : `❌ ${t('Missing key')}`} value={key} onChange={e => { keyDraft.current = e.target.value; setKey(e.target.value); keyChanged(); }} />
           <button type="button" title={t('Manage API keys')} aria-label={t('Manage API keys')} className="menu_button fa-solid fa-key fa-fw manage-api-keys" onClick={() => void manageKeys(p, keyChanged).catch(report)} />
         </div>
         {key ? <div data-for={`api_key_${src.id}`} className="neutral_warning">{t("For privacy reasons, your API key will be hidden after you click 'Connect'.")}</div> : null}
-        <ModelPicker profile={p} models={models} catalog={catalog[src.id] ?? []} />
+        {src.endpoints ? <SourceEndpointPicker profile={p} src={src} /> : null}
+        {src.id === 'openrouter' && openRouterModels.length ? <OpenRouterModelPicker profile={p} models={openRouterModels} /> : <ModelPicker profile={p} models={models} catalog={catalog[src.id] ?? []} />}
+        {src.id === 'openrouter' ? <OpenRouterRouting profile={p} /> : null}
         {src.id === 'openai' ? <>
-          <label className="checkbox_label" htmlFor="openai_bypass_status_check"><input id="openai_bypass_status_check" type="checkbox" checked={!!p.bypassStatusCheck} onChange={e => void updateProfile(p.id, { bypassStatusCheck: e.target.checked })} /><span>{t('Bypass API status check')}</span></label>        </> : null}
+          <label className="checkbox_label" htmlFor="openai_bypass_status_check"><input id="openai_bypass_status_check" type="checkbox" checked={!!p.bypassStatusCheck} onChange={e => void updateProfile(p.id, { bypassStatusCheck: e.target.checked })} /><span>{t('Bypass API status check')}</span></label>
+          <label className="checkbox_label" htmlFor="openai_show_external_models"><input id="openai_show_external_models" type="checkbox" checked={!!p.showExternalModels} onChange={e => void updateProfile(p.id, { showExternalModels: e.target.checked })} /><span>{t('Show External models (provided by API)', 'Show "External" models (provided by API)')}</span></label>
+        </> : null}
         <button type="submit" hidden aria-hidden="true" />
       </form> : null}
-      {src.id === 'custom' ? <div id="prompt_post_processing_form">
+      {src.id === 'openrouter' ? <ModelSorting /> : null}
+      <div id="prompt_post_processing_form">
         <h4><label htmlFor="custom_prompt_post_processing">{t('Prompt Post-Processing')}</label> <a href="https://docs.sillytavern.app/usage/api-connections/openai/#prompt-post-processing" target="_blank" rel="noopener noreferrer" className="notes-link"><span className="fa-solid fa-circle-question note-link-span" /></a></h4>
         <select id="custom_prompt_post_processing" className="text_pole" title={t('Applies additional processing to the prompt before sending it to the API.')} value={p.postProcessing ?? 'none'} onChange={e => void updateProfile(p.id, { postProcessing: e.target.value })}>
           <option value="none">{t('prompt_post_processing_none', 'None')}</option>
@@ -537,10 +709,11 @@ export function ApiPanel() {
             <option value="single">{t('prompt_post_processing_single', 'Single user message (no tools)')}</option>
           </optgroup>
         </select>
-      </div> : null}
+      </div>
       <div className="flex-container mt-api-actions">
         {busy ? <button type="button" className="api_loading menu_button menu_button_icon" onClick={() => { cancel(); setStatus({ ok: false, text: '' }); }}><i className="fa-solid fa-spinner fa-spin" />{t('Cancel')}</button> : <button type="button" id="api_button_openai" className="api_button menu_button menu_button_icon" onClick={() => void request('connect')}>{t('Connect')}</button>}
         {src.id === 'custom' ? <button type="button" id="customize_additional_parameters" className="menu_button menu_button_icon" onClick={() => void additionalParameters(p).catch(report)}>{t('Additional Parameters')}</button> : null}
+        {src.id === 'openrouter' ? <button type="button" className="menu_button menu_button_icon openrouter_authorize" title={t('Get your OpenRouter API token using OAuth flow. You will be redirected to openrouter.ai')} onClick={() => void authorizeOpenRouter(p).catch(report)}>{t('Authorize')}</button> : null}
         <button type="button" id="test_api_button" className="menu_button menu_button_icon" disabled={!!busy} title={t("Verifies your API connection by sending a short test message. Be aware that you'll be credited for it!")} onClick={() => void request('test')}>{t('Test Message')}</button>
       </div>
       <div className="online_status" role="status" aria-live="polite"><div className={`online_status_indicator${status.ok ? ' success' : ''}`} /><div className="online_status_text">{status.text || t('No connection...')}</div></div>

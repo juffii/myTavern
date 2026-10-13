@@ -26,7 +26,7 @@ describe('world-book activation compatibility', () => {
     expect(r.examples).toEqual([]);
   });
 
-  it('attaches green entries regardless of their saved message depth and identity', () => {
+  it('attaches green entries regardless of their saved position and message depth', () => {
     const r = scan([{ key: ['dragon'], position: 4, depth: 99, role: 2, content: 'Green' }]);
     expect(r.conditional.map(e => e.content)).toEqual(['Green']);
     expect(r.inChat).toEqual([]);

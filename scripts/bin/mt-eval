@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node "${MYTAVERN_ROOT:-$(dirname "$0")/../..}/scripts/mt-eval.mjs" "$@"

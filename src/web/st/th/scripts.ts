@@ -7,6 +7,8 @@ import { cloneDeep, debounce, isEqual } from 'lodash-es';
 import { st, extensionSettings } from '../state';
 import { extensionEnabled } from '../extensions';
 import { saveCharacterDebounced, savePresetData } from '../data';
+import { asWriteOwner, writeOwner } from '../write-owner';
+import type { AgentToolCall } from '@core/st/types';
 import { getButtonId } from './frame';
 import { uuidv4 } from '../util';
 import './logs';
@@ -248,15 +250,22 @@ export async function setSourceEnabled(source: ScriptSource, enabled: boolean): 
   await runtime.reload();
 }
 
+/** the tool call a delayed preset save was asked for during, which its write is recorded on */
+let presetOwner: AgentToolCall | undefined;
 const persistPreset = debounce(() => {
-  if (st.preset && st.presetName) void savePresetData(st.presetName, st.preset).catch(err => console.error('[myTavern] saving preset failed', err));
+  const owner = presetOwner;
+  presetOwner = undefined;
+  if (st.preset && st.presetName) void asWriteOwner(owner, () => savePresetData(st.presetName, st.preset!)).catch(err => console.error('[myTavern] saving preset failed', err));
 }, 1500);
 const persistGlobal = debounce(() => void st.saveSettings({ extensionSettings: extensionSettings() }), 1000);
 
 export function persist(source: ScriptSource): void {
   if (source === 'global') persistGlobal();
   else if (source === 'character') saveCharacterDebounced();
-  else persistPreset();
+  else {
+    presetOwner = writeOwner() ?? presetOwner;
+    persistPreset();
+  }
 }
 
 // ---- runtime ----------------------------------------------------------------------------

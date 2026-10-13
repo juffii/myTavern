@@ -124,10 +124,12 @@ export function precacheVariables(msgId?: number, swId?: number): Record<string,
     STATE.cacheVars = {};
     return STATE.cacheVars;
   }
-  clonePreviousMessage(msgId ?? msgs.length - 1);
   STATE.messageId = msgId ?? msgs.length - 1;
   if (STATE.messageId < 0) STATE.messageId = msgs.length + STATE.messageId;
   if (STATE.messageId >= msgs.length) STATE.messageId = msgs.length - 1;
+  // resolved first: myTavern adds the reply's message before the prompt is ready (ST adds it after),
+  // so at -1 a generation meets that empty message, which must take over the previous floor's variables
+  clonePreviousMessage(STATE.messageId);
   STATE.swipeId = swId ?? msgs[STATE.messageId].swipe_id ?? 0;
   const msgVars = ensureVariable(STATE.messageId, STATE.swipeId);
   STATE.cacheVars = _.cloneDeep(Object.assign({}, globals(), STATE.initialVariables, chatMetadata().variables ?? {}, msgVars ?? {}, { _trace_id: STATE.traceId++, _modify_id: 0 }));
@@ -1203,6 +1205,8 @@ export async function evalTemplateHandler(content: string, env: Record<string, u
     return await evalTemplate(content, env, { ...opt, logging: false, options: { strict: settings().with_context_disabled ?? false, debug: settings().debug_enabled ?? false, ...(opt.options || {}) } });
   } catch (err: any) {
     if (err instanceof SyntaxError) err.message += getSyntaxErrorInfo(content);
+    // a prompt preview runs again and again: its errors are reported when the prompt is sent
+    if (previewing) { console.debug(`[Prompt Template] preview: ${where}`, err.message); return null; }
     console.error(`[Prompt Template] ${where}`, err);
     (window as any).toastr?.error(err.message, 'EJS Error', { onclick: () => void copyText(`Error: ${err.message}\n\nPrompt:\n${content}\n\nSourcecode:\n${err.src}`) });
   }
@@ -1635,21 +1639,31 @@ async function handleWorldInfoLoaded(data: Record<string, PTEntry[]>) {
   });
 }
 
-async function processGenerateAfter(messages: any[], type = generateType): Promise<any[]> {
+/**
+ * The templates of the prompt, at CHAT_COMPLETION_SETTINGS_READY. With `preview` (previewPromptTemplates)
+ * nothing is written and nothing a generation keeps is cleared, and @@generate_before is evaluated here.
+ */
+async function processGenerateAfter(messages: any[], type = generateType, preview = false): Promise<any[]> {
   if (!settings().enabled) return messages;
-  deactivateRegex({ basic: true });
-  activatedWorldEntries.clear();
+  if (!preview) {
+    deactivateRegex({ basic: true });
+    activatedWorldEntries.clear();
+  }
   if (!settings().generate_enabled) return messages;
-  STATE.isDryRun = false;
+  STATE.isDryRun = preview;
   const entries = await getEnabledWorldInfoEntries();
-  const env = await prepareContext(-1 - Number(STATE.isInPlace), { runType: 'generate', runID: runID++, isDryRun: false, generateType: type, generateData: messages });
+  const env = await prepareContext(-1 - Number(STATE.isInPlace), { runType: 'generate', runID: runID++, isDryRun: preview, generateType: type, generateData: messages });
   return withTemplateEnvironment(env, async () => {
-  let collected = generateBefore;
+  const head = !preview ? generateBefore : settings().generate_loader_enabled
+    ? await evaluateWIEntities(env, { decorator: '@@generate_before', comment: '[GENERATE:BEFORE]' }).catch(() => '')
+    : '';
+  let collected = head;
   forceOutlet = true;
   const loader = settings().generate_loader_enabled;
   try {
     for (const [idx, message] of messages.entries()) {
-      if (message.frozen) { collected += message.content ?? ''; continue; }
+      // tool results are data (a file read by a card-writing tool may hold EJS source), not templates
+      if (message.frozen || message.role === 'tool') { collected += message.content ?? ''; continue; }
       const before = loader ? await evaluateWIEntities(env, { comment: `[GENERATE:${idx}:BEFORE]`, decorator: `@@generate_before ${idx}`, entries, buffer: collected }) : '';
       if (typeof message.content === 'string') {
         const prompt = await evalTemplateHandler(applyRegex(env, message.content, { generate: true, role: message.role }), env, `message #${idx + 1}(${message.role})`);
@@ -1660,11 +1674,11 @@ async function processGenerateAfter(messages: any[], type = generateType): Promi
         }
       }
     }
-    const after = loader ? await evaluateWIEntities(env, { decorator: '@@generate_after', comment: '[GENERATE:AFTER]', content: collected, entries, buffer: generateBefore + collected }) : '';
+    const after = loader ? await evaluateWIEntities(env, { decorator: '@@generate_after', comment: '[GENERATE:AFTER]', content: collected, entries, buffer: head + collected }) : '';
     collected += after;
-    if (generateBefore.trim() && messages.length) {
-      if (messages[0].frozen) messages.unshift({ role: 'system', content: generateBefore });
-      else if (typeof messages[0].content === 'string') messages[0].content = generateBefore + messages[0].content;
+    if (head.trim() && messages.length) {
+      if (messages[0].frozen) messages.unshift({ role: 'system', content: head });
+      else if (typeof messages[0].content === 'string') messages[0].content = head + messages[0].content;
     }
     if (after.trim() && messages.length) {
       if (messages[messages.length - 1].frozen) messages.push({ role: 'system', content: after });
@@ -1690,6 +1704,7 @@ async function processGenerateAfter(messages: any[], type = generateType): Promi
     }
     messages = applyTemplateInjections(messages, injections);
   }
+  if (preview) return messages;
   generateBefore = '';
   await checkAndSave();
   updateTokens(collected, 'send');
@@ -1699,6 +1714,60 @@ async function processGenerateAfter(messages: any[], type = generateType): Promi
   STATE.isInPlace = false;
   return messages;
   });
+}
+
+// ---- prompt previews ----------------------------------------------------------------------------------
+
+let previewing: Promise<unknown> | null = null;
+/** handlers changing the template state that are running (a preview waits for none, they wait for it) */
+let activeRuns = 0;
+
+/**
+ * Runs a handler that changes the template state after a running preview. The wait is bounded: a
+ * template of the preview may itself trigger one of these handlers.
+ */
+function afterPreview<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+  return async (...args) => {
+    if (previewing) await Promise.race([previewing, new Promise(resolve => setTimeout(resolve, 3000))]);
+    activeRuns++;
+    try { return await fn(...args); } finally { activeRuns--; }
+  };
+}
+
+/**
+ * The prompt's templates evaluated as a generation would, so a preview matches what will be sent
+ * (the prompt cache prediction compares it with the last request). Variables are not written, and
+ * what a generation keeps (activated entries, injections, regexes, the template state) is restored
+ * afterwards. Null when templates are off, or while a generation or render is running.
+ */
+export async function previewPromptTemplates<M extends { content?: unknown }>(messages: M[]): Promise<M[] | null> {
+  if (!settings().enabled || !settings().generate_enabled || activeRuns > 0 || previewing) return null;
+  const state = { ...STATE };
+  const activated = new Map(activatedWorldEntries);
+  const injected = new Map([...promptInjected].map(([key, inner]) => [key, new Map([...inner].map(([uid, p]) => [uid, { ...p }]))]));
+  const regexes = { generate: new Map(REGEX.generate), message: new Map(REGEX.message) };
+  const global = st.session?.config.regex.global;
+  const globalList = global ? [...global] : null;
+  const run = processGenerateAfter(messages.map(m => ({ ...m })), generateType, true);
+  previewing = run;
+  try {
+    return await run;
+  } catch (err) {
+    console.warn('[Prompt Template] preview failed', err);
+    return null;
+  } finally {
+    previewing = null;
+    Object.assign(STATE, state);
+    activatedWorldEntries.clear();
+    for (const [k, v] of activated) activatedWorldEntries.set(k, v);
+    promptInjected.clear();
+    for (const [k, v] of injected) promptInjected.set(k, v);
+    for (const kind of ['generate', 'message'] as const) {
+      REGEX[kind].clear();
+      for (const [k, v] of regexes[kind]) REGEX[kind].set(k, v);
+    }
+    if (global && globalList) global.splice(0, global.length, ...globalList);
+  }
 }
 
 async function handleChatCompletionReady(data: { messages: any[]; type?: string }) {
@@ -1717,6 +1786,8 @@ export async function handleMessageRender(messageId: number | string, type?: str
   const depth = chatDepths(msgs).depthOf(idx);
   if (f.depth_limit > -1 && depth > f.depth_limit) return;
   const message = msgs[idx];
+  // a record of tool calls shows their results, which are data rather than templates
+  if (message.extra?.tool_invocations?.length) return;
   const parent = chatRenderer.messageElement(idx);
   const container = parent?.querySelector<HTMLElement>('.mes_text');
   if (!container?.textContent || !message.mes || message.mes === '...' || message.mes === message.swipes?.[(message.swipe_id ?? 0) - 1]) return;
@@ -1870,24 +1941,25 @@ export function installPromptTemplate(): void {
   installed = true;
   window.addEventListener('pagehide', () => workerCompiler.dispose());
   void loadEjsLibrary();
-  eventSource.makeLast(event_types.CHAT_CHANGED, (chatFile: string) => handlePreloadWorldInfo(chatFile));
+  // the handlers below change the template state: they wait for a running prompt preview
+  eventSource.makeLast(event_types.CHAT_CHANGED, afterPreview((chatFile: string) => handlePreloadWorldInfo(chatFile)));
   eventSource.on(event_types.GENERATION_AFTER_COMMANDS, handleFilterInstall);
-  eventSource.on(event_types.WORLDINFO_UPDATED, handleRefreshWorldInfo);
-  eventSource.on(event_types.GENERATION_AFTER_COMMANDS, handleGenerateBefore);
-  eventSource.on(event_types.CHAT_COMPLETION_SETTINGS_READY, handleChatCompletionReady);
-  for (const e of [event_types.MESSAGE_UPDATED, event_types.MESSAGE_SWIPED, event_types.USER_MESSAGE_RENDERED]) eventSource.on(e, (id: number) => handleMessageRender(id));
-  eventSource.on(event_types.WORLDINFO_ENTRIES_LOADED, handleWorldInfoLoaded);
-  for (const e of [event_types.MESSAGE_SENT, event_types.MESSAGE_RECEIVED, event_types.MESSAGE_SWIPED]) eventSource.on(e, handleMessageCreated);
-  eventSource.makeFirst(event_types.CHARACTER_MESSAGE_RENDERED, (id: number, type?: string) => handleMessageRender(id, type));
-  eventSource.on('js_generation_before_end', handleCustomGenerated);
-  eventSource.on(event_types.MESSAGE_SWIPE_DELETED, handleSwipeDeleted);
+  eventSource.on(event_types.WORLDINFO_UPDATED, afterPreview(handleRefreshWorldInfo));
+  eventSource.on(event_types.GENERATION_AFTER_COMMANDS, afterPreview(handleGenerateBefore));
+  eventSource.on(event_types.CHAT_COMPLETION_SETTINGS_READY, afterPreview(handleChatCompletionReady));
+  for (const e of [event_types.MESSAGE_UPDATED, event_types.MESSAGE_SWIPED, event_types.USER_MESSAGE_RENDERED]) eventSource.on(e, afterPreview((id: number) => handleMessageRender(id)));
+  eventSource.on(event_types.WORLDINFO_ENTRIES_LOADED, afterPreview(handleWorldInfoLoaded));
+  for (const e of [event_types.MESSAGE_SENT, event_types.MESSAGE_RECEIVED, event_types.MESSAGE_SWIPED]) eventSource.on(e, afterPreview(handleMessageCreated));
+  eventSource.makeFirst(event_types.CHARACTER_MESSAGE_RENDERED, afterPreview((id: number, type?: string) => handleMessageRender(id, type)));
+  eventSource.on('js_generation_before_end', afterPreview(handleCustomGenerated));
+  eventSource.on(event_types.MESSAGE_SWIPE_DELETED, afterPreview(handleSwipeDeleted));
 
   (window as any).EjsTemplate = {
-    evalTemplate: async (code: string, context: Record<string, unknown> | null = null, options: Record<string, unknown> = {}) => {
+    evalTemplate: afterPreview(async (code: string, context: Record<string, unknown> | null = null, options: Record<string, unknown> = {}) => {
       STATE.isDryRun = false;
       context = context ?? (await prepareContext());
       return evalTemplate(code, context, { logging: false, options });
-    },
+    }),
     prepareContext: async (context: Record<string, unknown> = {}, end = -1) => prepareContext(end, context),
     getSyntaxErrorInfo,
     setFeatures,

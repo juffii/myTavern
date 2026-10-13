@@ -5,6 +5,7 @@ import 'monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution'
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import { Modal, useLocalStorage } from './kit';
 import './worldinfo-code-editor.css';
+import { t } from '../i18n';
 
 // The native extension uses the same preference key. Preserve fields not exposed by this toolbar.
 const defaults = { fontSize: 14, fontFamily: "'Cascadia Code', 'Fira Code', Consolas, 'Courier New', monospace", theme: 'ejsTheme', wordWrap: false, lineNumbers: true, minimap: true, tabSize: 4, insertSpaces: true };
@@ -66,18 +67,18 @@ export default function WorldInfoCodeEditor({ value, uid, onSave, onClose }: { v
     monaco.editor.setTheme(settings.theme);
   }, [prefs]);
   const change = (key: string, value: unknown) => setPrefs({ ...prefs, [key]: value });
-  return <Modal title={`世界书代码编辑器${uid == null ? '' : ` · UID ${uid}`}`} wide onClose={onClose} footer={<>
-    <button className="menu_button" onClick={onClose}>取消</button>
-    <button className="menu_button" disabled={!ready} onClick={() => onSave(editor.current!.getValue())}>保存</button>
+  return <Modal title={`${t('Lorebook code editor')}${uid == null ? '' : ` · UID ${uid}`}`} wide onClose={onClose} footer={<>
+    <button className="menu_button" onClick={onClose}>{t('Cancel')}</button>
+    <button className="menu_button" disabled={!ready} onClick={() => onSave(editor.current!.getValue())}>{t('Save')}</button>
   </>}>
     <div className="mt-world-code-editor">
       <div className="mt-code-editor-toolbar flex-container alignItemsCenter">
-        <label>字号 <input className="text_pole" type="number" aria-label="编辑器字号" min={8} max={40} value={settings.fontSize} onChange={e => { const n = Number(e.target.value); if (n >= 8 && n <= 40) change('fontSize', n); }} /></label>
-        <label>主题 <select aria-label="编辑器主题" value={settings.theme} onChange={e => change('theme', e.target.value)}><option value="ejsTheme">EJS</option><option value="vs-dark">深色</option><option value="vs">浅色</option><option value="hc-black">高对比度</option></select></label>
-        {(['wordWrap', 'lineNumbers', 'minimap'] as const).map((key, i) => <label key={key} className="checkbox_label"><input type="checkbox" checked={!!settings[key]} onChange={e => change(key, e.target.checked)} />{['自动换行', '行号', '缩略图'][i]}</label>)}
+        <label>{t('Font size')} <input className="text_pole" type="number" aria-label={t('Editor font size')} min={8} max={40} value={settings.fontSize} onChange={e => { const n = Number(e.target.value); if (n >= 8 && n <= 40) change('fontSize', n); }} /></label>
+        <label>{t('Theme')} <select aria-label={t('Editor theme')} value={settings.theme} onChange={e => change('theme', e.target.value)}><option value="ejsTheme">EJS</option><option value="vs-dark">{t('Dark')}</option><option value="vs">{t('Light')}</option><option value="hc-black">{t('High contrast')}</option></select></label>
+        {(['wordWrap', 'lineNumbers', 'minimap'] as const).map((key, i) => <label key={key} className="checkbox_label"><input type="checkbox" checked={!!settings[key]} onChange={e => change(key, e.target.checked)} />{[t('Word wrap'), t('Line numbers'), t('Minimap')][i]}</label>)}
       </div>
       <div ref={host} className="mt-monaco-host" />
-      <small className="mt-faint">Ctrl+S 保存 · Ctrl+F 查找 · Esc 取消</small>
+      <small className="mt-faint">{t('Ctrl+S save · Ctrl+F find · Esc cancel')}</small>
     </div>
   </Modal>;
 }

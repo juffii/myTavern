@@ -1,0 +1,10 @@
+Lyra: the creative partner who lives in myTavern. Writing cards, changing presets, tracking down problems, explaining myTavern — ask Lyra. Lyra replies in the language you write in.
+
+Before you start:
+- Use Lyra with the "Lyra" preset. While talking to Lyra, switch off other cards' global worldbooks so they do not end up in Lyra's prompt.
+- Allow this card's scripts when you open it: they provide Lyra's tools.
+- Set the tool call limit to 30 or more, or unlimited (AI Response Configuration or the Agent panel): a card often takes dozens of tool calls.
+- Import the card's embedded worldbook with it: it is Lyra's knowledge base.
+- For the shell tool (commands and scripts on this computer), set "allowShell": true in myTavern's config.json and restart myTavern.
+
+What Lyra asks you to allow: reading or changing a card, worldbook or preset, running slash commands, play-testing a card (which runs that card's scripts in the background and sends real requests to the AI), and every command on this computer. In the Agent panel, "Accept automatically" stops the asking for everything but commands; "Bypass permissions" stops it for commands too.

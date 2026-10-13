@@ -3,11 +3,12 @@ import { extensionSettings } from '../state';
 import { normalizeSettings, type ContextManagerSettings } from '@core/context/settings';
 import type { ContextPreview } from './preview';
 import type { CompressionJob } from './compress';
+import { t } from '../../i18n';
 
 export const CONTEXT_MANAGER = 'context-manager';
 const SETTINGS_KEY = 'context_manager';
 
-export const toast = (kind: 'info' | 'success' | 'warning' | 'error', text: string, title = '上下文压缩') => (window as any).toastr?.[kind]?.(text, title);
+export const toast = (kind: 'info' | 'success' | 'warning' | 'error', text: string, title = t('Context compression')) => (window as any).toastr?.[kind]?.(text, title);
 
 // ---- settings ------------------------------------------------------------------------------------
 

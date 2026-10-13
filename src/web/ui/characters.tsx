@@ -6,16 +6,16 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { convertCharacterBook } from '@core/st/card';
 import { TokenCount, useTokenCounts } from './token-count';
 import type { Character, CharacterSummary } from '@core/st/types';
 import { api } from '../api';
 import { t } from '../i18n';
 import { st, powerUser, chatMetadata } from '../st/state';
-import { saveCharacter, saveCharacterDebounced, saveWorldInfo, worldNames } from '../st/data';
+import { saveCharacterDebounced, worldNames } from '../st/data';
 import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { escapeHtml, pickFile, download } from '../st/util';
 import { setCurrentCharLorebooks } from '../st/th/worldbook';
+import { importEmbeddedWorld, offerEmbeddedImports } from '../st/embedded';
 import { createPersona } from '../st/th/character';
 import { useApp, selectCharacter, refreshCharacters, closeChat, notify, saveSettings, refreshSession } from '../store';
 import { Modal, Select2, useLocalStorage, useVersion } from './kit';
@@ -41,35 +41,13 @@ const SORTS: Record<string, Sort> = {
   random: { label: 'Random', fn: () => Math.random() - 0.5 },
 };
 
-/** ST importEmbeddedWorldInfo */
-export async function importEmbeddedWorld(character: Character, ask = true): Promise<void> {
-  const book = character.data.character_book;
-  if (!book?.entries?.length) return;
-  const name = (book.name as string | undefined) || `${character.name}'s Lorebook`;
-  if (ask) {
-    if (powerUser().world_import_dialog === false) {
-      notify('info', 'To import and use it, select "Import Card Lore" in the "More..." dropdown menu on the character panel.', `${character.name} has an embedded World/Lorebook`);
-      return;
-    }
-    const html = `<h3>This character has an embedded World/Lorebook.</h3><h3>Would you like to import it now?</h3><div class="m-b-1">If you want to import it later, select "Import Card Lore" in the "More..." dropdown menu on the character panel.</div>`;
-    if (!(await callGenericPopup(html, POPUP_TYPE.CONFIRM, '', { okButton: 'Yes' }))) return;
-  } else if (!(await callGenericPopup(t("Are you sure you want to import '${0}'?").replace('${0}', name), POPUP_TYPE.CONFIRM, '', worldNames.includes(name) ? { okButton: t('Yes') } : {}))) return;
-  const world = convertCharacterBook(book, name);
-  await saveWorldInfo(name, { entries: world.entries });
-  character.data.extensions ??= {} as any;
-  character.data.extensions.world = name;
-  await saveCharacter(character);
-  if (st.character?.avatar === character.avatar) await refreshSession();
-  notify('success', t("The world '${0}' has been imported and linked to the character successfully.").replace('${0}', name), t('World/Lorebook imported'));
-}
-
 async function importCharacters(): Promise<void> {
   const files = await pickFile('.json,image/png,.yaml,.yml,.charx,.byaf', true);
   for (const f of files) {
     try {
       const r = await api.importCharacter(f, f.name);
       notify('success', t('Character Created: ${0}').replace('${0}', r.name));
-      if (r.hasBook) await importEmbeddedWorld(await api.character(r.avatar));
+      await offerEmbeddedImports(r);
     } catch (err) {
       notify('error', `${f.name}: ${(err as Error).message}`);
     }
@@ -664,10 +642,8 @@ function CharacterEditor({ avatar }: { avatar: string }) {
   };
   const onMore = (v: string) => {
     if (v === 'world') setModal('world');
-    else if (v === 'importLore') {
-      if (d.character_book?.entries?.length) void importEmbeddedWorld(character, false);
-      
-    } else if (v === 'persona') void convertToPersona();
+    else if (v === 'importLore') void importEmbeddedWorld(character, false);
+    else if (v === 'persona') void convertToPersona();
     else if (v === 'rename') void rename();
     else if (v === 'assistant') toggleAssistant();
   };

@@ -252,8 +252,10 @@ try {
     await page.waitForFunction(() => document.querySelector('#custom_model_id')?.value === 'gemini-2.5-pro', null, { timeout: 5000 });
     // Token requests are still held open, yet an unrelated drawer can already be opened.
     await page.waitForFunction(() => document.querySelector('#connection_profiles')?.value === 'phone-gemini');
-    await page.locator('#ai-config-button .drawer-toggle').click({ timeout: 5000 });
+    // the new profile's token counts are requested (and held open) before the drawer is opened
+    for (let i = 0; i < 100 && !tokenRequests; i++) await page.waitForTimeout(50);
     assert(tokenRequests > 0, 'The regression must exercise a cold remote tokenizer');
+    await page.locator('#ai-config-button .drawer-toggle').click({ timeout: 5000 });
     assert.deepEqual(await page.evaluate(() => window.__syncTokenizerRequests), [], 'UI token counts never issue synchronous network requests');
   } finally { releaseTokens(); }
   await page.waitForFunction(() => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === '17');

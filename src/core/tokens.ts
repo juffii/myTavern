@@ -92,24 +92,28 @@ export function decodeText(ids: number[], model?: string): string {
 export interface TokenMessage {
   role?: string; content?: string | null; name?: string; tool_calls?: unknown;
   tool_call_id?: string; blocks?: unknown; reasoning?: string;
+  reasoningSignature?: string; reasoningTokens?: number;
 }
 export function countMessageTokens(m: TokenMessage, model?: string, count = countTokens): number {
   const selected = getTokenizerModel(model ?? currentModel());
+  // a signed thinking replay costs the thinking the provider reported, not its (summary) text
+  const thinking = m.reasoningSignature && m.reasoningTokens ? m.reasoningTokens : 0;
+  const reasoning = thinking ? '' : m.reasoning ?? '';
   const content = (m.blocks ? JSON.stringify(m.blocks) : m.content ?? '')
-    + (m.tool_calls ? JSON.stringify(m.tool_calls) : '') + (m.reasoning ?? '');
+    + (m.tool_calls ? JSON.stringify(m.tool_calls) : '') + reasoning;
   if (isTiktokenModel(selected)) {
     const legacy = selected === 'gpt-3.5-turbo-0301';
-    return (legacy ? 4 + 9 : 3) + count(m.role ?? '', selected)
+    return thinking + (legacy ? 4 + 9 : 3) + count(m.role ?? '', selected)
       + count(m.blocks ? JSON.stringify(m.blocks) : m.content ?? '', selected)
-      + count(m.tool_calls ? JSON.stringify(m.tool_calls) : '', selected) + count(m.reasoning, selected)
+      + count(m.tool_calls ? JSON.stringify(m.tool_calls) : '', selected) + count(reasoning, selected)
       + (m.name ? count(m.name, selected) + (legacy ? -1 : 1) : 0)
       + count(m.tool_call_id, selected);
   }
   if (['llama', 'mistral', 'yi', 'gemma', 'jamba', 'nerdstash', 'nerdstash_v2'].includes(selected)) {
-    return Math.max(0, count([m.role, content, m.name, m.tool_call_id].filter(x => x !== undefined).join('\n\n'), selected) - 3);
+    return thinking + Math.max(0, count([m.role, content, m.name, m.tool_call_id].filter(x => x !== undefined).join('\n\n'), selected) - 3);
   }
   // ST counts each message through its legacy Claude conversion: the first role becomes user.
-  return Math.max(0, count(`\n\nHuman: ${m.name ? `${m.name}: ` : ''}${content}`, selected) - (selected === 'claude' ? 1 : 3));
+  return thinking + Math.max(0, count(`\n\nHuman: ${m.name ? `${m.name}: ` : ''}${content}`, selected) - (selected === 'claude' ? 1 : 3));
 }
 export function countMessagesTokens(messages: TokenMessage[], model?: string): number {
   return 3 + messages.reduce((total, m) => total + countMessageTokens(m, model), 0);

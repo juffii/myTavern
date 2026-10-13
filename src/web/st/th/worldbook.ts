@@ -4,6 +4,7 @@ import { promptState as st, chatMetadata, charaFileName } from '../state';
 import { worldNames, loadWorldInfo, saveWorldInfo, createNewWorldInfo, deleteWorldInfo } from '../data';
 import { parseRegexFromString } from '../util';
 import { findCharacter } from './character';
+import { t } from '../../i18n';
 
 // ---- binding ----------------------------------------------------------------------------
 
@@ -24,7 +25,7 @@ export function getCharLorebooks({ name = 'current' }: { name?: string; type?: s
   const books = { primary: null as string | null, additional: [] as string[] };
   if (!character) {
     if (name === 'current') return books;
-    throw Error(`未找到名为 '${name}' 的角色卡`);
+    throw Error(t`No character card named '${name}' was found`);
   }
   const world = character.data?.extensions?.world;
   if (world) books.primary = world || null;
@@ -44,9 +45,9 @@ export function getCurrentCharPrimaryLorebook(): string | null {
 
 export async function setCurrentCharLorebooks(books: { primary?: string | null; additional?: string[] }): Promise<void> {
   const c = st.character;
-  if (!c) throw Error('未打开任何角色卡');
+  if (!c) throw Error(t('No character card is open'));
   const missing = [...(books.primary ? [books.primary] : []), ...(books.additional ?? [])].filter(b => !worldNames.includes(b));
-  if (missing.length) throw Error(`尝试修改 '${charaFileName()}' 绑定的世界书, 但未找到以下世界书: ${missing}`);
+  if (missing.length) throw Error(t`Tried to change the lorebooks bound to '${charaFileName()}', but these lorebooks were not found: ${missing}`);
   if (books.primary !== undefined) {
     c.data.extensions ??= {};
     if (books.primary) c.data.extensions.world = books.primary;
@@ -71,12 +72,12 @@ export async function setCurrentCharLorebooks(books: { primary?: string | null; 
 }
 
 export async function rebindCharWorldbooks(name: string, books: { primary: string | null; additional: string[] }): Promise<void> {
-  if (name !== 'current') throw Error('目前不支持对非当前角色卡调用 bindCharWorldbooks');
+  if (name !== 'current') throw Error(t('bindCharWorldbooks only supports the current character card for now'));
   return setCurrentCharLorebooks(books);
 }
 
 export function getChatLorebook(): string | null {
-  if (!st.session) throw Error('未打开任何聊天, 不可获取聊天世界书');
+  if (!st.session) throw Error(t('No chat is open, so there is no chat lorebook'));
   const md = chatMetadata();
   const book = md.world_info as string;
   if (book && worldNames.includes(book)) return book;
@@ -88,7 +89,7 @@ export async function setChatLorebook(book: string | null): Promise<void> {
   const md = chatMetadata();
   if (book === null) delete md.world_info;
   else {
-    if (!worldNames.includes(book)) throw new Error(`尝试为角色卡绑定聊天世界书, 但该世界书 '${book}' 不存在`);
+    if (!worldNames.includes(book)) throw new Error(t`Tried to bind a chat lorebook, but the lorebook '${book}' does not exist`);
     md.world_info = book;
   }
   await st.session?.flush();
@@ -100,7 +101,7 @@ export async function getOrCreateChatLorebook(book?: string): Promise<string> {
   if (existing) return existing;
   let name = book;
   if (name) {
-    if (worldNames.includes(name)) throw new Error(`尝试创建聊天世界书, 但该名称 '${name}' 已存在`);
+    if (worldNames.includes(name)) throw new Error(t`Tried to create a chat lorebook, but the name '${name}' already exists`);
   } else {
     name = `Chat Book ${st.session?.file ?? ''}`.replace(/[^a-z0-9]/gi, '_').replace(/_{2,}/g, '_').substring(0, 64);
   }
@@ -110,15 +111,15 @@ export async function getOrCreateChatLorebook(book?: string): Promise<string> {
 }
 
 export function getChatWorldbookName(chatName = 'current'): string | null {
-  if (chatName !== 'current') throw Error('目前不支持对非当前聊天调用 getChatWorldbookName');
+  if (chatName !== 'current') throw Error(t('getChatWorldbookName only supports the current chat for now'));
   return getChatLorebook();
 }
 export async function rebindChatWorldbook(chatName: string, name: string): Promise<void> {
-  if (chatName !== 'current') throw Error('目前不支持对非当前聊天调用 rebindChatWorldbook');
+  if (chatName !== 'current') throw Error(t('rebindChatWorldbook only supports the current chat for now'));
   await setChatLorebook(name);
 }
 export async function getOrCreateChatWorldbook(chatName: string, name?: string): Promise<string> {
-  if (chatName !== 'current') throw Error('目前不支持对非当前聊天调用 getOrCreateChatWorldbook');
+  if (chatName !== 'current') throw Error(t('getOrCreateChatWorldbook only supports the current chat for now'));
   return getOrCreateChatLorebook(name);
 }
 
@@ -172,6 +173,8 @@ export function toWorldbookEntry(e: any): any {
     effect: { sticky: positive(e.sticky), cooldown: positive(e.cooldown), delay: positive(e.delay) },
   };
   if (e.extra) out.extra = e.extra;
+  // myTavern's own settings (lifecycle) survive a script's read-modify-write
+  if (e.mytavern) out.mytavern = cloneDeep(e.mytavern);
   return merge(out, pick(e, Object.keys(IMPLICIT_DEFAULTS)));
 }
 
@@ -204,6 +207,7 @@ export function fromWorldbookEntry(entry: any, displayIndex: number): any {
     delay: entry.effect?.delay ?? null,
   };
   if (entry.extra) out.extra = entry.extra;
+  if (entry.mytavern) out.mytavern = cloneDeep(entry.mytavern);
   return merge(out, cloneDeep(IMPLICIT_DEFAULTS), pick(entry, Object.keys(IMPLICIT_DEFAULTS)));
 }
 
@@ -219,7 +223,7 @@ function resolveUidCollision(entries: any[]): any[] {
 }
 
 export async function getWorldbook(name: string): Promise<any[]> {
-  if (!worldNames.includes(name)) throw Error(`未能找到世界书 '${name}'`);
+  if (!worldNames.includes(name)) throw Error(t`Lorebook '${name}' not found`);
   const book = await loadWorldInfo(name);
   return cloneDeep(sortBy(Object.values(book?.entries ?? {}), 'displayIndex').map(toWorldbookEntry));
 }
@@ -251,7 +255,7 @@ export async function deleteWorldbook(name: string): Promise<boolean> {
 }
 
 export async function replaceWorldbook(name: string, worldbook: any[], options?: { render?: string }): Promise<void> {
-  if (!worldNames.includes(name)) throw Error(`未能找到世界书 '${name}'`);
+  if (!worldNames.includes(name)) throw Error(t`Lorebook '${name}' not found`);
   await createOrReplaceWorldbook(name, worldbook, options);
 }
 
@@ -311,7 +315,7 @@ export function getLorebookSettings() {
 export async function setLorebookSettings(settings: Record<string, any>): Promise<void> {
   if (settings.selected_global_lorebooks) {
     const missing = settings.selected_global_lorebooks.filter((b: string) => !worldNames.includes(b));
-    if (missing.length) throw Error(`尝试修改要全局启用的世界书, 但未找到以下世界书: ${JSON.stringify(missing)}`);
+    if (missing.length) throw Error(t`Tried to change the globally enabled lorebooks, but these lorebooks were not found: ${JSON.stringify(missing)}`);
   }
   const s = st.settings;
   if (!s) return;
@@ -372,6 +376,7 @@ function toLorebookEntry(e: any): any {
     sticky: e.sticky || null,
     cooldown: e.cooldown || null,
     delay: e.delay || null,
+    ...(e.mytavern ? { mytavern: cloneDeep(e.mytavern) } : {}),
   };
 }
 
@@ -416,6 +421,7 @@ function fromLorebookEntry(entry: any): any {
     sticky: v => ({ sticky: v === null ? 0 : v }),
     cooldown: v => ({ cooldown: v === null ? 0 : v }),
     delay: v => ({ delay: v === null ? 0 : v }),
+    mytavern: v => ({ mytavern: cloneDeep(v) }),
   };
   return merge(
     {},
@@ -427,7 +433,7 @@ function fromLorebookEntry(entry: any): any {
 }
 
 export async function getLorebookEntries(name: string, { filter = 'none' }: { filter?: 'none' | Record<string, any> } = {}): Promise<any[]> {
-  if (!worldNames.includes(name)) throw Error(`未能找到世界书 '${name}'`);
+  if (!worldNames.includes(name)) throw Error(t`Lorebook '${name}' not found`);
   const book = await loadWorldInfo(name);
   let entries = Object.values(book?.entries ?? {}).map(toLorebookEntry);
   if (filter !== 'none') {
@@ -444,7 +450,7 @@ export async function getLorebookEntries(name: string, { filter = 'none' }: { fi
 }
 
 export async function replaceLorebookEntries(name: string, entries: any[]): Promise<void> {
-  if (!worldNames.includes(name)) throw Error(`未能找到世界书 '${name}'`);
+  if (!worldNames.includes(name)) throw Error(t`Lorebook '${name}' not found`);
   let maxIndex = max(entries.map(e => e.display_index ?? -1)) ?? -1;
   const withIds = resolveUidCollision(entries).map(e => ({ ...e, display_index: e.display_index ?? ++maxIndex }));
   const out: Record<string, any> = {};

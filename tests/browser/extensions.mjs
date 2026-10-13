@@ -23,7 +23,8 @@ const entries = [
   { comment: '@INJECT regex="original tail",at=before', content: 'REGEX', order: 30 },
   { comment: '@INJECT pos=0', content: '<% window.__zeroProbability = true %>BAD_PROBABILITY', useProbability: true, probability: 0 },
   { comment: '@INJECT pos=0', content: '@@if false\nBAD_CONDITION' },
-  { comment: '[GENERATE:BEFORE]', content: '<% window.__before = (window.__before || 0) + 1 %>GEN_BEFORE ' },
+  // counts real generations: prompt previews (dry runs) evaluate it in the background too
+  { comment: '[GENERATE:BEFORE]', content: '<% if (!isDryRun) window.__before = (window.__before || 0) + 1 %>GEN_BEFORE ' },
 ];
 await data.saveWorld('Templates', { entries: Object.fromEntries(entries.map((entry, uid) => [uid, normalizeWorldEntry({ uid, constant: true, disable: true, ...entry }, uid)])) });
 for (const [folder, manifest] of Object.entries({
@@ -115,12 +116,12 @@ try {
   assert.equal(missing.status, 404);
   assert(!(missing.headers.get('content-type') || '').includes('text/html'));
   await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-    activeProfile: 'mock', presetName: 'Default', extensionSettings: { variables: { global: {} }, disabledExtensions: ['third-party/OffExt'], EjsTemplate: { unknown_field: 'preserve', cache_hasher: 'h64ToString' } },
+    activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', extensionSettings: { variables: { global: {} }, disabledExtensions: ['third-party/OffExt'], EjsTemplate: { unknown_field: 'preserve', cache_hasher: 'h64ToString' } },
   }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE to an installed Chromium browser');
   browser = await chromium.launch({ executablePath, headless: true });
-  page = await browser.newPage({ viewport: { width: 1458, height: 1100 } });
+  page = await browser.newPage({ viewport: { width: 1458, height: 1100 }, locale: 'en-US' });
   // Test assets need the real compatibility prelude, but no external UI libraries or network access.
   await page.route('https://testingcf.jsdelivr.net/**', route => route.fulfill({ status: 200, contentType: route.request().url().endsWith('.css') ? 'text/css' : 'text/javascript', body: '' }));
   const errors = []; page.on('pageerror', error => errors.push(error.stack || String(error)));
@@ -278,18 +279,18 @@ try {
   const worldEntry = page.locator('.world_entry[data-uid="0"]');
   await worldEntry.locator('.inline-drawer-icon').click();
   const originalContent = await worldEntry.locator('#world_entry_content_0').inputValue();
-  await worldEntry.getByRole('button', { name: '代码编辑器', exact: true }).click();
+  await worldEntry.getByRole('button', { name: 'Code editor', exact: true }).click();
   const editorInput = page.locator('.mt-world-code-editor .monaco-editor textarea');
   await editorInput.waitFor(); await editorInput.focus();
   await page.keyboard.press('Control+A'); await page.keyboard.insertText('CANCELLED');
-  await page.locator('.mt-modal').getByRole('button', { name: '取消', exact: true }).click();
+  await page.locator('.mt-modal').getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(await worldEntry.locator('#world_entry_content_0').inputValue(), originalContent);
-  await worldEntry.getByRole('button', { name: '代码编辑器', exact: true }).click();
+  await worldEntry.getByRole('button', { name: 'Code editor', exact: true }).click();
   await editorInput.waitFor(); await editorInput.focus();
   const edited = 'EDITOR_SAVED';
   await page.keyboard.press('Control+A'); await page.keyboard.insertText(edited);
   await page.waitForFunction(() => document.querySelector('.mt-world-code-editor .view-lines')?.textContent.includes('EDITOR_SAVED'));
-  await page.locator('.mt-world-code-editor').getByLabel('自动换行', { exact: true }).check();
+  await page.locator('.mt-world-code-editor').getByLabel('Word wrap', { exact: true }).check();
   await editorInput.focus();
   const [savedResponse] = await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/worlds/Templates') && response.request().method() === 'PUT' && response.request().postDataJSON()?.entries?.[0]?.content === edited),
@@ -306,12 +307,12 @@ try {
   const storedEntry = () => fetch(`${url}/api/worlds/Templates`).then(r => r.json()).then(book => book.entries[0]);
   const waitStored = async test => { for (let i = 0; i < 50 && !test(await storedEntry()); i++) await page.waitForTimeout(100); assert(test(await storedEntry()), JSON.stringify(await storedEntry())); };
   const originalPosition = (await storedEntry()).position;
-  const position = worldEntry.getByLabel('插入位置');
-  const lifetime = worldEntry.getByLabel('生命周期');
-  const depth = worldEntry.getByLabel('插入深度');
-  const role = worldEntry.getByLabel('插入身份');
-  assert.equal(await position.locator('option[value="4"]').textContent(), '聊天历史 @D');
-  assert.deepEqual(await role.locator('option').allTextContents(), ['系统 ⚙️', '用户 👤', 'AI 🤖']);
+  const position = worldEntry.getByLabel('Position');
+  const lifetime = worldEntry.getByLabel('Lifespan');
+  const depth = worldEntry.getByLabel('Insertion depth');
+  const role = worldEntry.getByLabel('Insertion role');
+  assert.equal(await position.locator('option[value="4"]').textContent(), 'Chat history @D');
+  assert.deepEqual(await role.locator('option').allTextContents(), ['System ⚙️', 'User 👤', 'AI 🤖']);
   assert.equal(await lifetime.isVisible(), false);
   assert.equal(await depth.isVisible(), false);
   await position.selectOption('4');
@@ -344,7 +345,9 @@ try {
   await strategy.selectOption('normal');
   assert.equal(await position.isVisible(), false);
   assert.equal(await depth.isVisible(), false);
-  assert.equal(await role.isVisible(), false);
+  // a triggered (green) entry goes in after the latest user message, with its own identity and lifecycle
+  assert.equal(await role.isVisible(), true);
+  assert.equal(await role.isEnabled(), true);
   assert.equal(await lifetime.isVisible(), true);
   assert.equal(await lifetime.isEnabled(), true);
   assert.equal(await lifetime.inputValue(), 'persistent');
@@ -377,52 +380,52 @@ try {
   await page.locator('#extensions_details').press('Enter');
   const manager = page.locator('#mt-extension-manager'); await manager.locator('[data-group="builtin"] [data-name="ST-Prompt-Template"]').waitFor();
   const templateRow = await manager.locator('[data-group="builtin"] [data-name="ST-Prompt-Template"]').innerText();
-  assert(templateRow.includes('已启用') && templateRow.includes('已安装的「Prompt Template」不会加载'), templateRow);
+  assert(templateRow.includes('Enabled') && templateRow.includes('The installed "Prompt Template" won\'t load'), templateRow);
   assert.equal(await manager.locator('[data-name="Unsupported"] a').count(), 0);
   assert.equal(await manager.locator('[data-name="StOnly"]').count(), 0, 'Extensions installed in SillyTavern are not listed');
   const status = async name => (await manager.locator(`[data-group="third-party"] [data-name="${name}"] .mt-ext-status`).innerText()).trim();
   const source = name => manager.locator(`[data-group="third-party"] [data-name="${name}"] .mt-ext-source`);
   // An installed copy of a ported extension stays on disk, can be deleted, but never loads.
-  assert.equal(await status('ST-Prompt-Template'), '由内置「提示词模板」代替，不会加载');
-  assert.equal(await manager.getByLabel('启用 Prompt Template').count(), 0);
-  assert.match(await source('ModernExt').innerText(), /ModernExt · 不是 Git 安装，无法更新/);
-  assert.equal(await status('ModernExt'), '已加载');
-  assert.equal(await status('BrokenExt'), '加载失败：boom at load');
-  assert.equal(await status('NeedsMissing'), '未加载：依赖的扩展不可用或已停用：third-party/Nowhere');
-  assert.equal(await status('OffExt'), '已停用');
-  await manager.getByLabel('搜索扩展').fill('Modern Author'); assert.equal(await manager.locator('.extension_block').count(), 1);
-  await manager.getByLabel('扩展筛选').selectOption('builtin'); assert((await manager.innerText()).includes('没有匹配的扩展'));
-  await manager.getByLabel('搜索扩展').fill(''); await manager.getByLabel('扩展筛选').selectOption('problem');
+  assert.equal(await status('ST-Prompt-Template'), 'Replaced by the built-in "Prompt Template", not loaded');
+  assert.equal(await manager.locator('[data-group="third-party"] [data-name="ST-Prompt-Template"]').getByLabel('Enable Prompt Template', { exact: true }).count(), 0);
+  assert.match(await source('ModernExt').innerText(), /ModernExt · Not a Git install, cannot update/);
+  assert.equal(await status('ModernExt'), 'Loaded');
+  assert.equal(await status('BrokenExt'), 'Failed to load: boom at load');
+  assert.equal(await status('NeedsMissing'), 'Not loaded: Required extensions are unavailable or disabled: third-party/Nowhere');
+  assert.equal(await status('OffExt'), 'Disabled');
+  await manager.getByLabel('Search extensions').fill('Modern Author'); assert.equal(await manager.locator('.extension_block').count(), 1);
+  await manager.getByLabel('Extension filter').selectOption('builtin'); assert((await manager.innerText()).includes('No matching extensions'));
+  await manager.getByLabel('Search extensions').fill(''); await manager.getByLabel('Extension filter').selectOption('problem');
   assert.deepEqual(await manager.locator('.extension_block').evaluateAll(rows => rows.map(r => r.dataset.name)), ['BrokenExt', 'NeedsMissing']);
-  await manager.getByLabel('扩展筛选').selectOption('all'); assert(await manager.locator('[data-name="Unsupported"]').isVisible());
+  await manager.getByLabel('Extension filter').selectOption('all'); assert(await manager.locator('[data-name="Unsupported"]').isVisible());
   // Switching an extension on only takes effect after a reload, which closing the manager performs.
-  await manager.getByLabel('启用 Off Extension').check();
-  assert.equal(await status('OffExt'), '重新载入后生效');
-  await manager.getByLabel('启用 Off Extension').uncheck();
-  assert.equal(await status('OffExt'), '已停用');
+  await manager.getByLabel('Enable Off Extension').check();
+  assert.equal(await status('OffExt'), 'Takes effect after reloading');
+  await manager.getByLabel('Enable Off Extension').uncheck();
+  assert.equal(await status('OffExt'), 'Disabled');
   assert.equal(await page.locator('.mt-modal-footer').count(), 0);
   // Git: install loads the extension right away; check for updates, update, delete (as ST's manager).
-  await manager.getByRole('button', { name: '安装扩展' }).click();
-  await manager.getByLabel('扩展的 Git 地址').fill(`${gitBase}/GitExt.git`);
+  await manager.getByRole('button', { name: 'Install extension' }).click();
+  await manager.getByLabel('The extension\'s Git URL').fill(`${gitBase}/GitExt.git`);
   await manager.locator('#mt-extension-install button[type=submit]').click();
   await page.waitForFunction(() => window.__gitExtRuns === 1);
-  assert.equal(await status('GitExt'), '已加载');
+  assert.equal(await status('GitExt'), 'Loaded');
   assert.equal(await manager.locator('#mt-extension-install').count(), 0);
   await page.waitForFunction(commit => document.querySelector('[data-name="GitExt"] .mt-ext-source')?.textContent === `GitExt · main @ ${commit}`, firstCommit);
-  await manager.getByRole('button', { name: '安装扩展' }).click();
-  await manager.getByLabel('扩展的 Git 地址').fill(`${gitBase}/GitExt.git`);
+  await manager.getByRole('button', { name: 'Install extension' }).click();
+  await manager.getByLabel('The extension\'s Git URL').fill(`${gitBase}/GitExt.git`);
   await manager.locator('#mt-extension-install button[type=submit]').click();
-  await page.locator('.toast-error').filter({ hasText: '已有同名扩展文件夹：GitExt' }).waitFor();
-  await manager.getByRole('button', { name: '取消' }).click();
+  await page.locator('.toast-error').filter({ hasText: 'An extension folder with this name exists: GitExt' }).waitFor();
+  await manager.getByRole('button', { name: 'Cancel' }).click();
   const secondCommit = publish('1.1.0', 'window.__gitExtRuns = 100;');
-  await manager.getByRole('button', { name: '检查更新' }).click();
-  await page.waitForFunction(() => document.querySelector('[data-name="GitExt"] .mt-ext-source')?.textContent.endsWith('有 1 个新提交'));
-  await manager.getByLabel('更新 Git Extension').click();
-  await page.waitForFunction(commit => document.querySelector('[data-name="GitExt"] .mt-ext-status')?.textContent === `已更新到 ${commit}，重新载入后生效`, secondCommit);
+  await manager.getByRole('button', { name: 'Check for updates' }).click();
+  await page.waitForFunction(() => document.querySelector('[data-name="GitExt"] .mt-ext-source')?.textContent.endsWith('1 new commits'));
+  await manager.getByLabel('Update Git Extension').click();
+  await page.waitForFunction(commit => document.querySelector('[data-name="GitExt"] .mt-ext-status')?.textContent === `Updated to ${commit}; takes effect after reloading`, secondCommit);
   assert.equal((await manager.locator('[data-name="GitExt"] .extension_version').innerText()), 'v1.1.0');
   assert.equal(await page.evaluate(() => window.__gitExtRuns), 1, 'Updated code runs after a reload');
-  assert((await page.locator('.mt-modal-footer').innerText()).includes('关闭后将重新载入页面'));
-  await manager.getByLabel('删除 Git Extension').click();
+  assert((await page.locator('.mt-modal-footer').innerText()).includes('The page reloads when closed'));
+  await manager.getByLabel('Delete Git Extension').click();
   await page.locator('dialog.popup .popup-button-ok').click();
   await manager.locator('[data-name="GitExt"]').waitFor({ state: 'detached' });
   assert(!fs.existsSync(path.join(extensionsDir, 'GitExt')), 'Deleting removes the folder');
@@ -440,7 +443,7 @@ try {
   assert.equal(await page.evaluate(() => window.__hits), 1);
   const macroResult = () => page.evaluate(async () => { const c = window.SillyTavern.getContext(); const data = { prompt: [{ role: 'user', content: 'FRONTEND_MACRO' }] }; await c.eventSource.emit(c.event_types.GENERATE_AFTER_DATA, data, false); return data.prompt[0].content; });
   assert.equal(await macroResult(), 'OWNED_MACRO');
-  const rendererSwitch = page.locator('.th-row').filter({ hasText: '启用渲染器' }).getByRole('switch');
+  const rendererSwitch = page.locator('.th-row').filter({ hasText: 'Enable renderer' }).getByRole('switch');
   const depthInput = page.locator('.th-depth-input');
   await depthInput.fill('1');
   assert.equal(await page.evaluate(() => window.__loads), 1);

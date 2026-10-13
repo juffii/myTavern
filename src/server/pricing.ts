@@ -43,7 +43,7 @@ export class PricingStore {
       }
       return upgraded;
     } catch (err) {
-      throw new Error(`定价文件不是有效的 JSON：${(err as Error).message}`);
+      throw new Error(`The pricing file is not valid JSON: ${(err as Error).message}`);
     }
   }
 
@@ -73,7 +73,7 @@ export class PricingStore {
       if (!res.ok) throw new Error(`models.dev ${res.status}`);
       const text = await res.text();
       const models = flattenCatalog(JSON.parse(text));
-      if (!models.length) throw new Error('models.dev 返回的目录为空');
+      if (!models.length) throw new Error('models.dev returned an empty catalog');
       this.catalog = { at: Date.now(), models };
       void fsp.writeFile(this.cacheFile, text, 'utf8').catch(() => {});
       return models;
@@ -88,7 +88,7 @@ export class PricingStore {
       } catch { /* no cached copy */ }
       // The bundled catalog still makes model selection usable on the first offline launch.
       if (!force) return structuredClone(BUILTIN_CATALOG);
-      throw new Error(`无法获取 models.dev 定价：${(err as Error).message}`);
+      throw new Error(`Could not get models.dev pricing: ${(err as Error).message}`);
     }
   }
 

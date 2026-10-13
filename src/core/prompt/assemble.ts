@@ -15,7 +15,8 @@ import type { VariableStore } from '../vars';
 import { swipeIndex } from '../st/chat';
 import { chatDepths, toolHistory } from '../st/history';
 import type { GenerationType, PlanExample, PlanInjection, PlanMessage, PlanSection, PromptPlan, SectionKind } from './plan';
-import { lifecycleOf, messageDepth, migratePromptLifecycle } from './lifecycle';
+import { lifecycleOf, messageDepth, migratePromptLifecycle, roleFromNumber } from './lifecycle';
+import { SUMMARY_MESSAGE_ID } from '../context/compress';
 
 export interface ScriptInjection {
   id: string;
@@ -94,7 +95,6 @@ const markerKind: Record<string, SectionKind> = {
 
 const DYNAMIC_MACRO = /\{\{\s*(?:random|roll|pick|time|date|weekday|isotime|isodate|datetimeformat|idle_?duration|lastMessage|lastUserMessage|lastCharMessage|lastMessageId|getvar|getglobalvar|[.$]|get_\w+_variable|format_\w+_variable)|<%/i;
 
-const roleFromNumber = (n: unknown): Role => (n === 1 || n === '1' ? 'user' : n === 2 || n === '2' ? 'assistant' : 'system');
 const roleFromString = (s: unknown): Role => (s === 'user' || s === 'assistant' ? s : 'system');
 
 /** The prompt order ST uses: the global order (character_id 100001) unless a per-character order exists. */
@@ -227,7 +227,8 @@ export function assemble(input: AssembleInput): AssembleResult {
   // Depth counts units back from the end of the completed history. The response being generated
   // (a continued reply, or the steps of a tool operation) is not counted: it sits at depth -1.
   const depths = chatDepths(chat, { completed: true, continuing: isContinue });
-  // ST media_inlining (image_inlining before 1.19): a message's pictures go with it; a gallery sends the one shown
+  // ST media_inlining (image_inlining before 1.19): a message's pictures, video and audio go with it; a gallery
+  // sends the one shown. The server leaves out what the connection or model cannot take.
   const inlineImages = (preset.media_inlining ?? preset.image_inlining ?? true) !== false;
   const imageDetail = String(preset.inline_image_quality ?? 'auto');
   const imagesOf = (m: ChatMessage) => {
@@ -235,7 +236,8 @@ export function assemble(input: AssembleInput): AssembleResult {
     if (!inlineImages || !media.length) return undefined;
     const index = Number(m.extra?.media_index ?? 0);
     const shown = m.extra?.media_display === 'gallery' ? [media[index >= 0 && index < media.length ? index : 0]] : media;
-    const images = shown.filter(x => x?.url && (x.type ?? 'image') === 'image').map(x => ({ url: x.url, detail: imageDetail }));
+    const images = shown.filter(x => x?.url && ['image', 'video', 'audio'].includes(x.type ?? 'image'))
+      .map(x => ({ url: x.url, detail: imageDetail, type: (x.type ?? 'image') as 'image' | 'video' | 'audio' }));
     return images.length ? images : undefined;
   };
   const unitOf = new Map(depths.units.flatMap((unit, u) => unit.map(i => [i, u] as const)));
@@ -268,6 +270,7 @@ export function assemble(input: AssembleInput): AssembleResult {
       toolSteps: m.extra?.agent?.steps,
       injectedLore: m.extra?.agent?.injected,
       images: imagesOf(m),
+      ...(m.extra?.mytavern?.id === SUMMARY_MESSAGE_ID ? { frozen: true } : {}),
     };
   });
 
@@ -545,7 +548,9 @@ export function assemble(input: AssembleInput): AssembleResult {
       custom: new Map([...(env.custom ?? new Map()), ['lastchatmessage', () => String(last.content).trim()]]),
     });
   }
-  if (preset.assistant_prefill) plan.assistantPrefill = sub(preset.assistant_prefill);
+  // ST: impersonation has its own prefill, and quiet generations get none
+  const prefill = input.type === 'impersonate' ? preset.assistant_impersonation : input.type === 'quiet' ? undefined : preset.assistant_prefill;
+  if (prefill) plan.assistantPrefill = sub(prefill);
 
   return { plan, env, substitute: sub };
 }

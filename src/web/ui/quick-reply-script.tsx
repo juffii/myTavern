@@ -3,6 +3,7 @@ import { indentScript, tokenizeScript } from '@core/slash-editor';
 import { completeScript, completionText } from '../st/slash-completion';
 import { powerUser } from '../st/state';
 import { Checkbox, useLocalStorage } from './kit';
+import { t } from '../i18n';
 
 export function QuickReplyScriptEditor({ value, onChange, textarea, readOnly, executeShortcut, setExecuteShortcut }: {
   value: string; onChange: (value: string) => void; textarea: RefObject<HTMLTextAreaElement | null>; readOnly: boolean;
@@ -44,14 +45,14 @@ export function QuickReplyScriptEditor({ value, onChange, textarea, readOnly, ex
     replace(next, completion.start + inserted.length, completion.start + inserted.length);
   };
   return <div className="mt-script-editor">
-    <label htmlFor="qr--modal-message">消息／STscript</label>
+    <label htmlFor="qr--modal-message">{t('Message / Command')}</label>
     <div className="qr--modal-editorSettings flex-container">
-      <Checkbox id="qr--modal-wrap" label="自动换行" checked={!!wrap} onChange={setWrap} />
-      <label htmlFor="qr--modal-tabSize">Tab 宽度</label><input id="qr--modal-tabSize" type="number" className="text_pole" min={1} max={9} value={tabSize} onChange={e => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 9) setTabSize(n); }} />
-      <Checkbox id="qr--modal-executeShortcut" label="Ctrl+Enter 执行" checked={executeShortcut} onChange={setExecuteShortcut} />
-      <Checkbox id="qr--modal-syntax" label="语法高亮" checked={!!syntax} onChange={setSyntax} />
+      <Checkbox id="qr--modal-wrap" label={t('Word wrap')} checked={!!wrap} onChange={setWrap} />
+      <label htmlFor="qr--modal-tabSize">{t('Tab size')}</label><input id="qr--modal-tabSize" type="number" className="text_pole" min={1} max={9} value={tabSize} onChange={e => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 9) setTabSize(n); }} />
+      <Checkbox id="qr--modal-executeShortcut" label={t('Ctrl+Enter to execute')} checked={executeShortcut} onChange={setExecuteShortcut} />
+      <Checkbox id="qr--modal-syntax" label={t('Syntax highlight')} checked={!!syntax} onChange={setSyntax} />
     </div>
-    <small>Tab／Shift+Tab 缩进 · Ctrl+Space 命令补全</small>
+    <small>{t('Tab / Shift+Tab indent · Ctrl+Space command completion')}</small>
     <div id="qr--modal-messageHolder" className={syntax ? 'mt-script-highlight' : 'qr--noSyntax'} style={{ tabSize, whiteSpace: wrap ? 'pre-wrap' : 'pre', overflowWrap: wrap ? 'anywhere' : 'normal' }}>
       {syntax && <pre id="qr--modal-messageSyntax" ref={highlighted} aria-hidden="true"><code id="qr--modal-messageSyntaxInner">{tokens.map((token, i) => token.kind === 'text' ? token.text : <span key={i} className={`hljs-${token.kind}`}>{token.text}</span>)}{value.endsWith('\n') ? ' ' : ''}</code></pre>}
       <textarea ref={textarea} id="qr--modal-message" className="text_pole" spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap={wrap ? 'soft' : 'off'} rows={12} readOnly={readOnly} value={value}
@@ -73,7 +74,7 @@ export function QuickReplyScriptEditor({ value, onChange, textarea, readOnly, ex
           } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Escape'].includes(e.key)) setCompletion(undefined);
         }} />
     </div>
-    {!!completion?.names.length && <div id="qr--modal-completions" ref={suggestions} role="listbox" aria-label="斜杠命令补全" className={`mt-script-completions mt-completion-${preferences.style ?? 'theme'}`} style={{ fontSize: `${preferences.font?.scale ?? 0.8}em` }}>
+    {!!completion?.names.length && <div id="qr--modal-completions" ref={suggestions} role="listbox" aria-label={t('Slash command completion')} className={`mt-script-completions mt-completion-${preferences.style ?? 'theme'}`} style={{ fontSize: `${preferences.font?.scale ?? 0.8}em` }}>
       {completion.names.map((name, index) => <button key={name} id={`qr--command-option-${index}`} title={completion.descriptions?.[name]} tabIndex={-1} type="button" role="option" aria-selected={index === active} className={index === active ? 'active' : ''} onMouseDown={e => e.preventDefault()} onClick={() => accept(name)}>{completion.kind === 'command' ? '/' : completion.kind === 'macro' ? '{{' : ''}{name}{completion.kind === 'macro' ? '}}' : ''}</button>)}
     </div>}
   </div>;

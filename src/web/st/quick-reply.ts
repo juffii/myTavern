@@ -15,6 +15,7 @@ import { QuickReplyApi } from '@core/quick-reply-api';
 import { transferQuickReply } from '@core/quick-reply-transfer';
 import { installQuickReplyApi } from './quick-reply-api';
 import { installQuickReplyCommands } from './quick-reply-commands';
+import { t } from '../i18n';
 export type { QuickReply, QuickReplySet } from '@core/quick-reply';
 
 export const qrSets: QuickReplySet[] = [];
@@ -63,7 +64,7 @@ export const quickReplyApi = new QuickReplyApi({
   deleteSet: name => deleteQuickReplySet(name),
   saveConfig: () => saveQuickReplyConfig(),
   changed: () => { renderQuickReplyBar(); changed(); },
-  failed: error => (window as any).toastr?.error(error.message, '快速回复保存失败'),
+  failed: error => (window as any).toastr?.error(error.message, t('Could not save quick replies')),
   execute: (set, qr, args, options) => executeQuickReply(set, qr, args, options),
   executeIndex: index => executeQuickReplyByIndex(index),
 });
@@ -151,7 +152,7 @@ export async function executeQuickReply(set: QuickReplySet, qr: QuickReply, args
       if (r.isAborted) { controller.stop(); controller.check(); }
       if (r.isError) throw new Error(r.errorMessage);
     }
-    if (r.isError) (window as any).toastr?.error(r.errorMessage, `QR 执行失败: ${qr.label}`);
+    if (r.isError) (window as any).toastr?.error(r.errorMessage, t`Quick reply failed: ${qr.label}`);
     return String(r.pipe);
   }
   message = message.replace(/\{\{arg::([^}]+)\}\}/gi, (_match, key: string) => args[key] ?? '');
@@ -197,7 +198,7 @@ export async function runQuickReply(setName: string, label: string, args: Record
       }
     }
   }
-  if (!set || !qr) throw new Error(`找不到快速回复: ${setName ? setName + '.' : ''}${label}`);
+  if (!set || !qr) throw new Error(t`Quick reply not found: ${setName ? setName + '.' : ''}${label}`);
   return executeQuickReply(set, qr, args, { ...options, isRun: true });
 }
 
@@ -207,7 +208,7 @@ export async function executeQuickReplyByIndex(index: number): Promise<string> {
   const links: SetLink[] = [...q.config.setList, ...(chatMetadata().quickReply?.setList ?? [])];
   const replies = links.flatMap(link => { const set = getSet(link.set); return set ? set.qrList.map(qr => ({ set, qr })) : []; });
   const found = Number.isInteger(index) && index >= 0 ? replies[index] : undefined;
-  if (!found) throw new Error(`找不到索引为 ${index} 的快速回复`);
+  if (!found) throw new Error(t`No quick reply at index ${index}`);
   return executeQuickReply(found.set, found.qr);
 }
 
@@ -264,7 +265,7 @@ function showContext(set: QuickReplySet, qr: QuickReply, anchor: HTMLElement): v
         if (sub.children.length) {
           li.classList.add('ctx-has-children');
           const expander = document.createElement('button'); expander.className = 'ctx-expander menu_button';
-          expander.textContent = '⋮'; expander.setAttribute('aria-label', `${item.label} 子菜单`); expander.setAttribute('aria-expanded', 'false');
+          expander.textContent = '⋮'; expander.setAttribute('aria-label', t`${item.label} submenu`); expander.setAttribute('aria-expanded', 'false');
           expander.onclick = e => { e.stopPropagation(); sub.hidden = !sub.hidden; expander.setAttribute('aria-expanded', String(!sub.hidden)); };
           li.append(expander, sub);
         }
@@ -278,7 +279,7 @@ function showContext(set: QuickReplySet, qr: QuickReply, anchor: HTMLElement): v
   menu.querySelector<HTMLButtonElement>('button')?.focus();
 }
 
-const reportError = (err: unknown) => (window as any).toastr?.error((err as Error).message, '快速回复执行失败');
+const reportError = (err: unknown) => (window as any).toastr?.error((err as Error).message, t('Quick reply failed'));
 function renderSet(set: QuickReplySet): HTMLElement {
   const group = document.createElement('div'); group.className = 'qr--buttons';
   if (set.color && set.color !== 'transparent') {
@@ -305,7 +306,7 @@ function renderSet(set: QuickReplySet): HTMLElement {
     if (qr.contextList?.some(link => getSet(link.set))) {
       button.classList.add('qr--hasCtx');
       const expander = document.createElement('div'); expander.className = 'qr--button-expander'; expander.textContent = '⋮'; expander.tabIndex = 0;
-      expander.setAttribute('role', 'button'); expander.setAttribute('aria-label', `${qr.label} 上下文菜单`);
+      expander.setAttribute('role', 'button'); expander.setAttribute('aria-label', t`${qr.label} context menu`);
       expander.onclick = e => { e.stopPropagation(); showContext(set, qr, button); };
       expander.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); expander.click(); } };
       button.append(expander);
@@ -331,7 +332,7 @@ export function renderQuickReplyBar(): void {
     root.id = 'qr--popout'; root.className = 'qr--popout draggable mt-qr-popout';
     root.style.left = `${popoutPosition.left}px`; root.style.top = `${popoutPosition.top}px`;
     const header = document.createElement('div'); header.className = 'qr--header';
-    header.innerHTML = '<div class="qr--controls panelControlBar flex-container"><div id="qr--popoutheader" class="fa-solid fa-grip drag-grabber hoverglow"></div><div class="qr--close fa-solid fa-circle-xmark hoverglow" role="button" tabindex="0" title="收回快速回复"></div></div>';
+    header.innerHTML = `<div class="qr--controls panelControlBar flex-container"><div id="qr--popoutheader" class="fa-solid fa-grip drag-grabber hoverglow"></div><div class="qr--close fa-solid fa-circle-xmark hoverglow" role="button" tabindex="0" title="${t('Pop the quick replies back in')}"></div></div>`;
     const close = header.querySelector<HTMLElement>('.qr--close')!;
     close.onclick = () => { q.isPopout = false; void saveQuickReplyConfig(); };
     close.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); close.click(); } };
@@ -351,7 +352,7 @@ export function renderQuickReplyBar(): void {
     if (q.showPopoutButton) {
       root.classList.add('popoutVisible');
       const trigger = document.createElement('div'); trigger.id = 'qr--popoutTrigger'; trigger.className = 'menu_button fa-solid fa-window-restore';
-      trigger.title = '弹出快速回复'; trigger.tabIndex = 0; trigger.setAttribute('role', 'button');
+      trigger.title = t('Pop out the quick replies'); trigger.tabIndex = 0; trigger.setAttribute('role', 'button');
       trigger.onclick = () => { q.isPopout = true; void saveQuickReplyConfig(); };
       trigger.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); trigger.click(); } };
       root.append(trigger);

@@ -8,7 +8,7 @@ export interface ScriptFrame extends ScriptLocation {
   variables: Record<string, unknown>;
   line: number;
 }
-export class ScriptStopped extends Error { constructor() { super('脚本已停止'); } }
+export class ScriptStopped extends Error { constructor() { super('Script stopped'); } }
 
 /** Execution control shared by nested closures, /run and loops. It never evaluates macros. */
 export class ScriptExecutionController {

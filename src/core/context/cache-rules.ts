@@ -77,9 +77,9 @@ export const overriddenCacheRules = (): ReadonlySet<string> => new Set(USER.over
 function addedRule(rule: CompiledUserRule, svc: CompiledService | undefined, c: ConnectionIdentity): CacheRule {
   return {
     ...userCapabilities(rule), tokenStep: 1, ...connectionFields(c),
-    id: rule.id, service: svc?.name ?? (c.host || '自定义接口'), vendor: '自定义', models: rule.models || '自定义规则', routes: rule.routes,
+    id: rule.id, service: svc?.name ?? (c.host || 'Custom API'), vendor: 'Custom', models: rule.models || 'Custom rule', routes: rule.routes,
     supportedModes: rule.mode === 'implicit' || rule.mode === 'explicit' ? [rule.mode] : [],
-    sourceIds: [], verifiedAt: null, note: rule.note || '自定义规则', custom: 'added',
+    sourceIds: [], verifiedAt: null, note: rule.note || 'Custom rule', custom: 'added',
   };
 }
 
@@ -109,7 +109,7 @@ const connectionFields = (c: ConnectionIdentity): Pick<CacheRule, 'streamUsage' 
 function unknownRule(note: string, c?: ConnectionIdentity, sourceIds: readonly string[] = []): CacheRule {
   return {
     mode: 'unknown', minTokens: null, tokenStep: 1, ttl: null, ttlKind: 'unknown', refreshOnRead: null, maxBreakpoints: 0, breakpoints: 'tail',
-    id: 'unknown', service: c ? c.name : '未知接口或模型', vendor: '', models: '未登记', routes: [], note,
+    id: 'unknown', service: c ? c.name : 'Unknown API or model', vendor: '', models: 'Not registered', routes: [], note,
     ...(c ? connectionFields(c) : {}), sourceIds, docs: docsOf(sourceIds), verifiedAt: cacheRuleReview(sourceIds).verifiedAt,
   };
 }
@@ -142,13 +142,13 @@ export function recognizeCacheRule(profile: CacheConnection, model = profile.mod
   // the user's rules come first and may name endpoints no service is recognized for
   const added = USER.added.find(r => userRuleMatches(r, c.route, profile.baseUrl, c.canonicalModel));
   if (added) return { ...base, confidence: 'high', rule: addedRule(added, svc, c) };
-  if (!svc) return { ...base, confidence: 'unknown', rule: unknownRule('不能仅凭模型名称推断中转接口的缓存能力；可填写时长用于估算。') };
+  if (!svc) return { ...base, confidence: 'unknown', rule: unknownRule('A relay API\'s caching can\'t be inferred from the model name alone; you can fill in a lifetime for estimates.') };
   // A native protocol adapter cannot send another protocol's cache markers or routing fields.
-  if (!c.protocolSupported) return { ...base, confidence: 'unknown', rule: unknownRule(`${svc.name} 的缓存规则不适用于当前接口协议（${c.protocol}），不会发送缓存参数。`, c) };
+  if (!c.protocolSupported) return { ...base, confidence: 'unknown', rule: unknownRule(`${svc.name}'s cache rules don't apply to this API protocol (${c.protocol}); no cache parameters are sent.`, c) };
   const row = T.rules.find(r => r.routePatterns.some(p => routeMatches(p, c.route)) && r.re.test(c.canonicalModel));
   if (!row) {
     const own = serviceSource(svc.id);
-    return { ...base, confidence: 'unknown', rule: unknownRule('这个服务未登记该模型的缓存规则；不能仅凭模型名称推断，可填写时长用于估算。', c, own ? [own] : []) };
+    return { ...base, confidence: 'unknown', rule: unknownRule('This service has no cache rule registered for the model; it can\'t be inferred from the model name alone, but you can fill in a lifetime for estimates.', c, own ? [own] : []) };
   }
   let rule = ruleFor(row, svc, c);
   const override = USER.overrides.get(row.id);
@@ -160,7 +160,7 @@ export function recognizeCacheRule(profile: CacheConnection, model = profile.mod
   if (requested && requested !== 'auto' && requested !== rule.mode && (rule.mode === 'implicit' || rule.mode === 'explicit')) {
     rule = row.supportedModes.includes(requested)
       ? { ...rule, ...row.modes?.[requested], mode: requested }
-      : { ...unknownRule('当前模型或协议未登记所选缓存模式；不会发送不受支持的缓存参数。', c, rule.sourceIds), service: rule.service, supportedModes: row.supportedModes };
+      : { ...unknownRule('The chosen cache mode is not registered for this model or protocol; unsupported cache parameters are not sent.', c, rule.sourceIds), service: rule.service, supportedModes: row.supportedModes };
   }
   const confidence = rule.mode === 'unknown' ? 'unknown'
     : rule.mode === 'none' || (c.matchedBy === 'endpoint' && row.match && !c.upstreamOpen) ? 'high'
@@ -188,7 +188,9 @@ export function resolveCachePolicy(profile: CacheConnection, request: Pick<LLMRe
   const rule = found.rule;
   const long = rule.long ? LONG[rule.long] : undefined;
   const predictable = !['messages', 'system', 'tools', 'model'].some(field => (field !== 'model' && Object.hasOwn(extra, field)) || profile.excludeBody?.includes(field));
-  const renewable = rule.adapterSupported !== false && !found.connection.upstreamOpen;
+  // an open router upstream (OpenRouter without a pinned provider) routes a repeated cached request to the
+  // same provider (sticky routing); a renewal that lands elsewhere reads nothing and stops renewing
+  const renewable = rule.adapterSupported !== false;
   const policy: CachePolicy = { ...found, seconds: rule.ttl ?? 0, from: long ? 'request' : rule.custom ? 'rule' : 'builtin', settable: !!long, estimated: rule.ttlKind !== 'documented', refreshOnRead: rule.refreshOnRead, predictable, renewable };
   if (rule.maxRetention) policy.maxRetentionSeconds = rule.maxRetention;
   if (rule.mode === 'none') return policy;
@@ -220,8 +222,19 @@ export function resolveCachePolicy(profile: CacheConnection, request: Pick<LLMRe
   return policy;
 }
 /** OpenRouter emits only these message breakpoints; use the same selection in diagnostics. */
+/**
+ * Claude through OpenRouter: a top-level `cache_control` puts one breakpoint on the last cacheable block,
+ * which reaches the tool results ending an agent step (an explicit one cannot be placed on those).
+ */
+export const routerAutoCache = (rule: CacheRule) =>
+  rule.mode === 'explicit' && rule.long === 'openrouter-anthropic' && rule.maxBreakpoints > 1 && rule.adapterSupported !== false;
+/** Explicit breakpoints for a router; automatic caching takes one of them and covers the last message. */
 export function routerCacheBreakpoints(rule: CacheRule, messages: LLMMessage[]): number[] {
   if (rule.mode !== 'explicit' || !rule.maxBreakpoints || rule.adapterSupported === false) return [];
+  if (routerAutoCache(rule)) {
+    rule = { ...rule, maxBreakpoints: rule.maxBreakpoints - 1 };
+    messages = messages.slice(0, -1);
+  }
   if (rule.breakpoints === 'first-last') return openaiCacheBreakpoints(rule, messages);
   const lastTurn = messages.findLastIndex(m => m.role !== 'system');
   const lastSafeOnly = rule.breakpoints === 'last-safe';

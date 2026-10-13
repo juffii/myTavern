@@ -4,9 +4,9 @@ import { EventBus } from '../src/core/events';
 import { DEFAULT_WI_SETTINGS } from '../src/core/worldinfo/scan';
 import type { LLMMessage, LLMRequest, LLMStreamEvent } from '../src/core/llm/types';
 import type { Character, ChatMessage, Preset } from '../src/core/st/types';
-import { DEFAULT_SETTINGS, normalizeSettings, normalizeEntries, allPrompts, entriesKey, BUILTIN_PROMPTS, type PromptEntry } from '../src/core/context/settings';
+import { DEFAULT_SETTINGS, normalizeSettings, normalizeEntries, allPrompts, presetKey, presetBody, BUILTIN_PROMPTS, type PromptEntry } from '../src/core/context/settings';
 import {
-  applyPending, applySummary, chatState, cleanSummary, clearToolResults, compactionMessages, coverage, fingerprint, lastSettled, measure, peekState, renderPrompt, roundsAfter, undoApplied,
+  applyPending, applySummary, chatState, cleanSummary, clearToolResults, compactionMessages, coverage, fingerprint, lastSettled, measure, peekState, renderPrompt, roundsAfter, settledBefore, undoApplied,
   NO_TOOLS_NOTE, SUMMARY_MESSAGE_ID, STATE_KEY, type ChatContextState, type Summary,
 } from '../src/core/context/compress';
 import { inlineProfile } from '../src/core/llm/connections';
@@ -26,42 +26,38 @@ const summary = (over: Partial<Summary> & Pick<Summary, 'toId'>): Summary => ({
 });
 const stateOf = (over: Partial<ChatContextState> = {}): ChatContextState => ({ version: 2, summaries: [], ...over });
 const applyOpts = { inHistory: true, role: 'system' as const, template: '<s>{{summary}}</s>', userName: 'Alice', charName: 'Knight' };
+/** A step or tool floor of reply `r`, written by its swipe `op`, and the reply showing swipe `op`. */
+const stepOf = (id: string, op: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ ...msg(1), mes: id, extra: { mytavern: { schemaVersion: 1, id, responseId: 'r', operationId: op, intermediate: true } }, ...over });
+const replyOf = (op: string): ChatMessage => ({ ...msg(1), mes: `reply ${op}`, extra: { mytavern: { schemaVersion: 1, id: 'r', responseId: 'r', operationId: op } } });
 
 describe('context manager settings', () => {
   it('fills defaults, clamps thresholds and keeps the optional parameters only when they are numbers', () => {
     const s = normalizeSettings({
       occupancy: { hud: false, cacheTtl: 5 }, cache: { long: true, ttl: { a: 5, b: 'x', c: 600 }, renewal: { enabled: true, before: 1, maxItems: 99, retention: 5, requireReported: false, notify: 'loud' } }, usage: { retentionDays: -2 },
       compression: {
-        prepareAt: { value: 0, unit: 'percent' }, applyAfter: { value: 250, unit: 'percent' }, notify: 'x', injection: { mode: 'in_chat', role: 'narrator' },
+        notify: 'x',
         api: { mode: 'other', temperature: 'hot', topK: 40, maxTokens: 'x', retries: 9, connection: { source: 'nowhere', postProcessing: 'odd', extraHeaders: { 'X-A': '1', bad: 2 }, extraBody: { seed: 7 } } },
-        toolClearing: { batch: 0, keep: -1 },
+        preset: { prepareAt: { value: 0, unit: 'percent' }, applyAfter: { value: 250, unit: 'percent' }, injection: { mode: 'in_chat', role: 'narrator' }, toolClearing: { batch: 0, keep: -1 } },
       },
     });
     expect(s.occupancy).toEqual({ hud: false });
     expect(s.cache).toEqual({ ttl: { a: 30, c: 600 }, renewal: { enabled: true, before: 5, autoAdd: false, maxItems: 20, retention: 60, requireReported: false, notify: 'failure' } });
     expect(s.usage.retentionDays).toBe(0);
     expect(s.compression.notify).toBe(true);
-    expect(s.compression.prepareAt).toEqual({ value: 1, unit: 'percent' });
-    expect(s.compression.applyAfter).toEqual({ value: 100, unit: 'percent' });
-    expect(s.compression.injection).toMatchObject({ mode: 'history', role: 'system' });
-    expect(s.compression.toolClearing).toMatchObject({ batch: 1, keep: 0 });
+    expect(s.compression.preset.prepareAt).toEqual({ value: 1, unit: 'percent' });
+    expect(s.compression.preset.applyAfter).toEqual({ value: 100, unit: 'percent' });
+    expect(s.compression.preset.injection).toMatchObject({ mode: 'history', role: 'system' });
+    expect(s.compression.preset.toolClearing).toMatchObject({ batch: 1, keep: 0 });
     const api = s.compression.api;
     expect(api).toMatchObject({ mode: 'chat', temperature: null, topK: 40, maxTokens: DEFAULT_SETTINGS.compression.api.maxTokens, retries: 5 });
     expect(api.connection).toMatchObject({ source: 'custom', postProcessing: 'none', extraHeaders: { 'X-A': '1' }, extraBody: { seed: 7 }, key: '' });
-    expect(normalizeSettings({ compression: { applyAfter: { value: 12.6, unit: 'rounds' }, prepareAt: { value: 5, unit: 'weeks' } } }).compression)
+    expect(normalizeSettings({ compression: { preset: { applyAfter: { value: 12.6, unit: 'rounds' }, prepareAt: { value: 5, unit: 'weeks' } } } }).compression.preset)
       .toMatchObject({ applyAfter: { value: 13, unit: 'rounds' }, prepareAt: { value: 5, unit: 'percent' } });
   });
 
-  it('turns the first version’s single instruction and connection into the new shape', () => {
-    const s = normalizeSettings({
-      compression: { api: { profileId: 'p1', model: 'm', temperature: 0.3 }, prompt: { id: 'story', role: 'system', text: 'Summarize.' } },
-      prompts: [{ id: 'mine', name: 'Mine', text: 'Short.' }],
-    });
-    expect(s.compression.prompt.entries.map(e => [e.marker ?? false, e.role, e.content])).toEqual([[true, 'system', ''], [false, 'system', 'Summarize.']]);
-    expect('text' in s.compression.prompt || 'profileId' in s.compression.api || 'model' in s.compression.api).toBe(false);
-    expect(s.compression.api.mode).toBe('chat');
-    expect(s.prompts[0].entries.at(-1)).toMatchObject({ role: 'user', content: 'Short.' });
-    expect(normalizeSettings({}).compression.prompt.entries).toEqual(BUILTIN_PROMPTS[0].entries);
+  it('offers one built-in preset per kind of chat', () => {
+    expect(BUILTIN_PROMPTS.map(p => [p.id, p.name])).toEqual([['story', 'Story'], ['chat', 'Chat'], ['agent', 'Agent session']]);
+    expect(normalizeSettings({}).compression.preset).toEqual({ id: 'story', ...presetBody(BUILTIN_PROMPTS[0]) });
   });
 
   it('keeps one context marker in a prompt and lists built-in prompts before custom ones', () => {
@@ -70,7 +66,24 @@ describe('context manager settings', () => {
     expect(normalizeEntries([{ role: 'user', content: 'x' }])[0].marker).toBe(true);
     const s = normalizeSettings({ prompts: [{ id: 'mine', name: 'Mine', entries: [] }, { id: 'story', name: 'shadow', entries: [] }, { bad: true }] });
     expect(allPrompts(s).map(p => p.id)).toEqual([...BUILTIN_PROMPTS.map(p => p.id), 'mine']);
-    expect(entriesKey(BUILTIN_PROMPTS[0].entries)).toBe(entriesKey(structuredClone(BUILTIN_PROMPTS[0].entries).map(e => ({ ...e, id: 'other' }))));
+    const body = presetBody(BUILTIN_PROMPTS[0]);
+    expect(presetKey(BUILTIN_PROMPTS[0])).toBe(presetKey({ ...body, entries: body.entries.map(e => ({ ...e, id: 'other' })) }));
+    expect(presetKey(BUILTIN_PROMPTS[0])).not.toBe(presetKey({ ...body, targetLength: 99 }));
+    // a preset loaded and normalized, or with its keys set in another order, is not changed
+    const agent = BUILTIN_PROMPTS[2];
+    const loaded = normalizeSettings(JSON.parse(JSON.stringify({ compression: { preset: { id: 'agent', ...presetBody(agent) } } }))).compression.preset;
+    expect(presetKey(loaded)).toBe(presetKey(agent));
+    expect(presetKey({ ...body, prepareAt: { unit: body.prepareAt.unit, value: body.prepareAt.value } })).toBe(presetKey(body));
+  });
+
+  it('keeps thresholds, placement, tool clearing, the prompt and its variables in the preset', () => {
+    const agent = BUILTIN_PROMPTS.find(p => p.id === 'agent')!;
+    expect(agent).toMatchObject({ targetLength: 4000, toolClearing: { enabled: true, params: true } });
+    expect(agent.injection.template).toContain('{{summary}}');
+    // a stored preset lacking settings takes them from the built-in it was loaded from
+    expect(normalizeSettings({ compression: { preset: { id: 'agent', entries: agent.entries } } }).compression.preset).toMatchObject({ id: 'agent', targetLength: 4000, toolClearing: { enabled: true } });
+    const s = normalizeSettings({ prompts: [{ id: 'mine', name: 'Mine', entries: agent.entries, prepareAt: { value: 40, unit: 'percent' }, toolClearing: { enabled: true, keep: 9 } }] });
+    expect(s.prompts[0]).toMatchObject({ id: 'mine', name: 'Mine', prepareAt: { value: 40 }, toolClearing: { enabled: true, keep: 9 }, targetLength: 1200 });
   });
 });
 
@@ -95,6 +108,15 @@ describe('applying a summary', () => {
     expect(applySummary(chat, { ...state, disabled: true }, applyOpts).chat).toBe(chat);
     expect(applySummary(chat, stateOf({ summaries: [summary({ toId: 'm3', text: '  ' })] }), applyOpts).chat).toBe(chat);
   });
+
+  it('is in effect only while its last message belongs to the swipe shown', () => {
+    // a summary made between the tool steps of swipe A, then swipe B shown
+    const chat = [...chatOf(4), stepOf('a1', 'A'), stepOf('b1', 'B'), replyOf('B')];
+    const state = stateOf({ summaries: [summary({ toId: 'm2', text: 'old' }), summary({ toId: 'a1', text: 'swipe A' })] });
+    expect(coverage(chat, state)).toMatchObject({ boundary: 2, summary: { text: 'old' } });
+    chat[6] = replyOf('A');
+    expect(coverage(chat, state)).toMatchObject({ boundary: 4, summary: { text: 'swipe A' } });
+  });
 });
 
 describe('pending summaries', () => {
@@ -115,6 +137,15 @@ describe('pending summaries', () => {
     expect(coverage(chat, { ...state, summaries: [summary({ toId: 'm8' })] }).pending?.outdated).toBe('covered');
   });
 
+  it('may start at a step of a swipe not shown, and are gone when they end in one', () => {
+    const chat = [...chatOf(4), stepOf('a1', 'A'), stepOf('b1', 'B'), replyOf('B')];
+    const pending = (toId: string) => summary({ id: 'p', toId, fromId: 'a1', toIndex: 6, fingerprint: fingerprint(chat, 4, 6) });
+    const state = stateOf({ summaries: [summary({ toId: 'm3' })], pending: pending('r') });
+    expect(coverage(chat, state).pending).toMatchObject({ to: 6 });
+    expect(coverage(chat, state).pending?.outdated).toBeUndefined();
+    expect(coverage(chat, { ...state, pending: pending('a1') }).pending).toMatchObject({ to: -1, outdated: 'gone' });
+  });
+
   it('take effect when applied and undo to the one before', () => {
     const chat = chatOf(12);
     const state = stateOf({ summaries: [summary({ toId: 'm3', text: 'first' })], pending: pendingOf(chat, 9, 4) });
@@ -127,6 +158,17 @@ describe('pending summaries', () => {
     expect(undoApplied(state, chat)?.text).toBe('first');
     expect(undoApplied(state, chat)).toBeNull();
     expect(applyPending(state)).toBeNull();
+  });
+
+  it('are all kept once applied, so a fallback is never dropped', () => {
+    const state = stateOf({ summaries: [summary({ toId: 'm1', text: 'first' })] });
+    // summaries whose last message is gone (replies regenerated after being compressed midway)
+    for (let i = 0; i < 9; i++) {
+      state.pending = summary({ id: `gone${i}`, toId: `gone${i}` });
+      applyPending(state);
+    }
+    expect(state.summaries).toHaveLength(10);
+    expect(coverage(chatOf(6), state)).toMatchObject({ boundary: 1, summary: { text: 'first' } });
   });
 
   it('migrates the first version’s summaries into one applied summary', () => {
@@ -162,6 +204,15 @@ describe('compression thresholds', () => {
     // a response with tool steps counts as one reply
     expect(roundsAfter([...steps, { ...msg(5), extra: { mytavern: { schemaVersion: 1, id: 'final', responseId: 'r1' } } }], 3)).toBe(1);
   });
+
+  it('ends a summary made between tool steps before the latest record, past another swipe’s records', () => {
+    const tool = (id: string, op: string) => stepOf(id, op, { is_system: true, mes: '', extra: { tool_invocations: [{ id, name: 'look', parameters: '{}', result: 'x' }], mytavern: { schemaVersion: 1, id, responseId: 'r', operationId: op, intermediate: true } } });
+    // swipe B's first tool record follows swipe A's; B's reply is being written
+    const chat = [...chatOf(4), tool('a1', 'A'), tool('b1', 'B'), replyOf('B')];
+    expect(settledBefore(chat, 'b1')).toBe(3);
+    expect(settledBefore([...chat.slice(0, 6), stepOf('b2', 'B'), tool('b3', 'B'), replyOf('B')], 'b3')).toBe(6);
+    expect(settledBefore(chat, 'missing')).toBe(-1);
+  });
 });
 
 describe('the summarizing request', () => {
@@ -187,7 +238,7 @@ describe('the summarizing request', () => {
     expect(built).toMatchObject({ prefill: '<summary>', before: 1 });
     // the chat's own message objects are passed through
     expect(built.messages[1]).toBe(context[0]);
-    expect(compactionMessages(BUILTIN_PROMPTS[1].entries, context, { instructions: '', targetLength: 50 })).toMatchObject({ prefill: '', before: 0 });
+    for (const p of BUILTIN_PROMPTS) expect(compactionMessages(p.entries, context, { instructions: '', targetLength: 50 })).toMatchObject({ prefill: '', before: 0 });
   });
 
   it('extracts the summary from a reply', () => {
@@ -226,6 +277,39 @@ describe('tool result clearing', () => {
     expect(clearToolResults(chat.slice(0, 5), opts)).toMatchObject({ cleared: 0 });
     expect(clearToolResults([...chat, tool(6)], { ...opts, batch: 1 }).cleared).toBe(4);
   });
+
+  it('clears a result with pictures, whatever the length of its text, and the pictures with it', () => {
+    const shot = (i: number) => { const t = tool(i, 'The picture'); t.extra!.tool_invocations![0].images = ['/user/images/tool-results/a.png']; return t; };
+    const out = clearToolResults([msg(0), shot(1), shot(2), shot(3), tool(4), tool(5)], opts);
+    expect(out.chat[1].extra!.tool_invocations![0]).toEqual({ id: 't1', name: 'look1', parameters: '{}', result: '[cleared look1]' });
+  });
+
+  it('counts only the records of the swipe shown', () => {
+    const swiped = (i: number, op: string): ChatMessage => {
+      const t = tool(i);
+      t.extra!.mytavern = { schemaVersion: 1, id: `tool${i}`, responseId: 'r', operationId: op, intermediate: true };
+      return t;
+    };
+    // two records sent, two kept: nothing to clear
+    const chat = [msg(0), tool(1), swiped(2, 'A'), swiped(3, 'B'), replyOf('B')];
+    expect(clearToolResults(chat, { ...opts, batch: 1 }).cleared).toBe(0);
+    expect(clearToolResults([...chat, tool(4)], { ...opts, batch: 1 }).chat[1].extra!.tool_invocations![0].result).toBe('[cleared look1]');
+  });
+
+  it('also clears long string arguments when asked', () => {
+    const write = (i: number): ChatMessage => ({
+      name: 'System', is_user: false, is_system: true, mes: '',
+      extra: { tool_invocations: [{ id: `w${i}`, name: 'write_file', parameters: JSON.stringify({ path: 'a.txt', content: 'c'.repeat(300) }), result: 'ok' }], mytavern: { schemaVersion: 1, id: `w${i}` } },
+    });
+    const chat = [write(1), write(2), write(3), write(4), write(5)];
+    expect(clearToolResults(chat, opts).cleared).toBe(0);
+    const out = clearToolResults(chat, { ...opts, params: true });
+    expect(out.cleared).toBe(3);
+    const args = JSON.parse(out.chat[0].extra!.tool_invocations![0].parameters);
+    expect(args).toEqual({ path: 'a.txt', content: '[较早的调用参数已清理，原有 300 字]' });
+    expect(out.chat[0].extra!.tool_invocations![0].result).toBe('ok');
+    expect(out.chat[4]).toBe(chat[4]);
+  });
 });
 
 describe('cache diagnostics', () => {
@@ -242,6 +326,10 @@ describe('cache diagnostics', () => {
     expect(analyzePrefix({ messages: [m('a')], tools: [{ name: 't', description: '', parameters: {} }] }, { messages: [m('a')] }, count).kind).toBe('tools');
     expect(analyzePrefix({ messages: [m('a'), m('b')] }, { messages: [m('a')] }, count).kind).toBe('removed');
     expect(analyzePrefix({ messages: [m('a')] }, { messages: [m('a', true)] }, count).kind).toBe('identical');
+    // a picture is a part of the sent message and still `images` in a preview
+    const sent: LLMMessage = { role: 'user', content: 'look', blocks: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'user/images/a.png', detail: 'auto' } }] };
+    expect(analyzePrefix({ messages: [sent] }, { messages: [{ role: 'user', content: 'look', images: [{ url: 'user/images/a.png' }] }, m('b')] }, count).kind).toBe('appended');
+    expect(analyzePrefix({ messages: [sent] }, { messages: [m('look')] }, count).kind).toBe('changed');
   });
 
   it('shows where two texts differ', () => {
@@ -402,7 +490,8 @@ describe('compression in a generation', () => {
     expect(sent).toContain('<s>They met and fought a dragon.</s>');
     expect(sent.some(c => c.includes('message 3'))).toBe(false);
     expect(sent.filter(c => /^message [67]$/.test(c))).toHaveLength(2);
-    expect(requests[0].messages.find(m => m.content.startsWith('<s>'))?.role).toBe('system');
+    // sent as it is: template engines leave it alone (an agent's summary may quote EJS source)
+    expect(requests[0].messages.find(m => m.content.startsWith('<s>'))).toMatchObject({ role: 'system', frozen: true });
     // the chat itself keeps every message
     expect(session.messages.slice(0, 8).map(m => m.mes)).toEqual(chatOf(8).map(m => m.mes));
   });

@@ -46,21 +46,21 @@ export interface UsageRecord {
 }
 
 export const SOURCE_LABELS: Record<string, string> = {
-  chat: '聊天生成',
-  impersonate: '代拟',
-  quiet: '静默生成',
-  script: '脚本请求',
-  extension: '扩展请求',
-  compress: '上下文压缩',
-  vectors: '向量存储摘要',
-  keepalive: '缓存续期',
-  test: '连接测试',
-  'st-api': 'ST 接口',
+  chat: 'Chat generation',
+  impersonate: 'Impersonation',
+  quiet: 'Quiet generation',
+  script: 'Script request',
+  extension: 'Extension request',
+  compress: 'Context compression',
+  vectors: 'Vector Storage summary',
+  keepalive: 'Cache renewal',
+  test: 'Connection test',
+  'st-api': 'ST API',
 };
 
 export const sourceLabel = (s: string) => SOURCE_LABELS[s] ?? s;
 /** The model a record is shown under: the one that answered. */
-export const shownModel = (r: Pick<UsageRecord, 'model' | 'responseModel'>) => r.responseModel || r.model || '（未知）';
+export const shownModel = (r: Pick<UsageRecord, 'model' | 'responseModel'>) => r.responseModel || r.model || '(unknown)';
 
 export interface UsageTotals {
   requests: number;

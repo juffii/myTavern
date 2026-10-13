@@ -18,6 +18,7 @@ import { eventSource, event_types } from './bus';
 import { api } from '../api';
 import { addLocaleData, currentLanguage } from '../i18n';
 import { planExtensions, sameExtension, type ExtensionEntry, type ExtensionVersion, type PlanState } from '@core/st/extensions';
+import { t } from '../i18n';
 
 export interface BuiltinExtension {
   /** SillyTavern's internal name of the extension this ports (`third-party/<folder>` or `<folder>`) */
@@ -33,14 +34,14 @@ export interface BuiltinExtension {
 }
 
 export const BUILTIN_EXTENSIONS: BuiltinExtension[] = [
-  { name: 'expressions', displayName: '角色表情', description: '角色表情图片、主 API 情绪识别、自定义表情与服装切换', replaces: ['expressions'], target: 'expression_settings', homePage: 'https://docs.sillytavern.app/extensions/expression-images/' },
-  { name: 'third-party/JS-Slash-Runner', displayName: '酒馆助手', description: '脚本库、消息前端、变量、音频与工具', replaces: ['JS-Slash-Runner'], target: 'tavern_helper_panel', homePage: 'https://github.com/N0VI028/JS-Slash-Runner' },
-  { name: 'third-party/ST-Prompt-Template', displayName: '提示词模板', description: '提示词与消息模板、世界书编辑和模板设置', replaces: ['ST-Prompt-Template'], target: 'prompt_template_settings', homePage: 'https://github.com/zonde306/ST-Prompt-Template' },
-  { name: 'quick-reply', displayName: '快速回复', description: '回复集、自动执行、上下文、STscript 编辑与调试', replaces: ['quick-reply'], target: 'qr--settings' },
-  { name: 'regex', displayName: '正则', description: '全局／预设／局部脚本、预设、排序、批量操作与调试', replaces: ['regex'], target: 'regex_container' },
-  { name: 'connection-manager', displayName: '连接管理器', description: '保存、恢复连接配置与脚本请求', replaces: ['connection-manager'], target: 'connection_manager', drawer: 'rm_api_block' },
-  { name: 'vectors', displayName: '向量存储', description: '聊天消息与世界书的向量检索（Vector Storage）', replaces: ['vectors'], target: 'mt_vectors_settings', homePage: 'https://docs.sillytavern.app/extensions/chat-vectorization/' },
-  { name: 'context-manager', displayName: '上下文管理', description: '上下文占用与缓存预测、使用统计与成本定价、上下文压缩', replaces: [], target: 'mt_context_manager' },
+  { name: 'expressions', displayName: 'Character Expressions', description: 'Character expression images, classification with the main API, custom expressions and costume switching', replaces: ['expressions'], target: 'expression_settings', homePage: 'https://docs.sillytavern.app/extensions/expression-images/' },
+  { name: 'third-party/JS-Slash-Runner', displayName: 'Tavern Helper', description: 'Script library, message frontends, variables, audio and tools', replaces: ['JS-Slash-Runner'], target: 'tavern_helper_panel', homePage: 'https://github.com/N0VI028/JS-Slash-Runner' },
+  { name: 'third-party/ST-Prompt-Template', displayName: 'Prompt Template', description: 'Prompt and message templates, lorebook editing and template settings', replaces: ['ST-Prompt-Template'], target: 'prompt_template_settings', homePage: 'https://github.com/zonde306/ST-Prompt-Template' },
+  { name: 'quick-reply', displayName: 'Quick Replies', description: 'Reply sets, auto-execute, context menus, STscript editing and debugging', replaces: ['quick-reply'], target: 'qr--settings' },
+  { name: 'regex', displayName: 'Regex', description: 'Global / preset / scoped scripts, presets, ordering, bulk actions and debugging', replaces: ['regex'], target: 'regex_container' },
+  { name: 'connection-manager', displayName: 'Connection Profiles', description: 'Saving and restoring connection settings, and script requests', replaces: ['connection-manager'], target: 'connection_manager', drawer: 'rm_api_block' },
+  { name: 'vectors', displayName: 'Vector Storage', description: 'Vector retrieval for chat messages and lorebooks', replaces: ['vectors'], target: 'mt_vectors_settings', homePage: 'https://docs.sillytavern.app/extensions/chat-vectorization/' },
+  { name: 'context-manager', displayName: 'Context Manager', description: 'Context usage and cache prediction, usage stats and pricing, context compression', replaces: [], target: 'mt_context_manager' },
 ];
 
 export const builtinExtension = (name: string) => BUILTIN_EXTENSIONS.find(b => sameExtension(b.name, name) || b.replaces.some(r => sameExtension(r, name)));
@@ -99,7 +100,7 @@ export function onExtensionsChanged(fn: () => void): () => void {
 export const extensionRecords = (): readonly ExtensionRecord[] => records;
 export const safeMode = (): boolean => new URLSearchParams(location.search).has('safemode');
 
-const describe = (err: unknown) => (err instanceof Error ? err.message : String(err ?? '未知错误'));
+const describe = (err: unknown) => (err instanceof Error ? err.message : String(err ?? t('Unknown error')));
 const timeout = (ms: number) => new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), ms));
 const extensionUrl = (record: ExtensionEntry, file: string) => new URL(file, `${location.origin}/scripts/extensions/${record.name.split('/').map(encodeURIComponent).join('/')}/`).href;
 
@@ -119,7 +120,7 @@ function addStyle(record: ExtensionRecord): Promise<unknown> {
   const id = `${record.name}-css`.replace(/[^a-z0-9_-]/gi, '_');
   if (document.getElementById(id)) return Promise.resolve();
   const loaded = new Promise((resolve, reject) => {
-    const link = Object.assign(document.createElement('link'), { id, rel: 'stylesheet', type: 'text/css', href, onload: resolve, onerror: () => reject(new Error(`样式表加载失败：${record.manifest.css}`)) });
+    const link = Object.assign(document.createElement('link'), { id, rel: 'stylesheet', type: 'text/css', href, onload: resolve, onerror: () => reject(new Error(t`Could not load the stylesheet: ${record.manifest.css}`)) });
     document.head.appendChild(link);
   });
   return Promise.race([loaded, timeout(LOAD_TIMEOUT)]);
@@ -151,7 +152,7 @@ async function activate(record: ExtensionRecord): Promise<void> {
     if (outcome === 'failed') return;
     if (outcome === 'timeout') {
       // ST waits indefinitely; the page does not, the extension may still finish
-      record.warning = '加载超时，仍在后台继续';
+      record.warning = t('Loading timed out; still going in the background');
       loading.then(async () => { record.status = 'active'; record.warning = undefined; await callHook(record, 'activate'); changed(); },
         err => { record.status = 'failed'; record.error = describe(err); changed(); });
       return;

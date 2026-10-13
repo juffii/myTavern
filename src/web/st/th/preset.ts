@@ -3,9 +3,10 @@ import { cloneDeep, defaultsDeep, partition, snakeCase } from 'lodash-es';
 import type { Preset } from '@core/st/types';
 import { st } from '../state';
 import { presetNames, loadPresetData, savePresetData, deletePresetData } from '../data';
-import { api } from '../../api';
+import { api, checkAccess, checkAccessSync } from '../../api';
 import { toTavernRegex, fromTavernRegex } from './character';
 import { uuidv4 } from '../util';
+import { t } from '../../i18n';
 
 const SYSTEM_IDS = ['main', 'nsfw', 'jailbreak', 'enhanceDefinitions'];
 const PLACEHOLDER_IDS = ['worldInfoBefore', 'personaDescription', 'charDescription', 'charPersonality', 'scenario', 'worldInfoAfter', 'dialogueExamples', 'chatHistory'];
@@ -69,6 +70,8 @@ function toPresetPrompt(prompt: any, order: Array<{ identifier: string; enabled:
   out.role = prompt.role ?? 'system';
   if (!isPlaceholder) out.content = prompt.content ?? '';
   if (prompt.extra) out.extra = prompt.extra;
+  // myTavern's own settings (lifecycle) survive a script's read-modify-write
+  if (prompt.mytavern) out.mytavern = cloneDeep(prompt.mytavern);
   return out;
 }
 
@@ -87,6 +90,7 @@ function fromPresetPrompt(p: any): any {
   out.system_prompt = system || placeholder;
   out.marker = placeholder;
   if (p.extra) out.extra = p.extra;
+  if (p.mytavern) out.mytavern = cloneDeep(p.mytavern);
   out.forbid_overrides = false;
   return out;
 }
@@ -140,7 +144,7 @@ export function fromPreset(preset: any, base: any = {}): Preset {
         used.add(p.id);
         return p;
       }
-      if (!isPresetNormalPrompt(p)) throw Error(`修改的预设中存在重复的系统/占位提示词 '${p.id}'`);
+      if (!isPresetNormalPrompt(p)) throw Error(t`The changed preset has a duplicate system/placeholder prompt '${p.id}'`);
       const id = uuidv4();
       used.add(id);
       return { ...p, id };
@@ -203,18 +207,22 @@ export function loadPreset(name: string): boolean {
 }
 
 async function rawPreset(name: string): Promise<any | null> {
-  if (name === 'in_use') return st.preset;
+  if (name === 'in_use') {
+    await checkAccess({ kind: 'preset', name: st.presetName }, 'read');
+    return st.preset;
+  }
   return loadPresetData(name);
 }
 
 /** Synchronous for 'in_use' (as in TH); other presets must have been loaded once. */
 export function getPreset(name = 'in_use'): any {
+  checkAccessSync({ kind: 'preset', name: name === 'in_use' ? st.presetName : name }, 'read');
   if (name === 'in_use') {
-    if (!st.preset) throw Error(`预设 'in_use' 不存在`);
+    if (!st.preset) throw Error(t('The preset \'in_use\' doesn\'t exist'));
     return cloneDeep(toPreset(st.preset));
   }
   const cached = presetSync.get(name);
-  if (!cached) throw Error(`预设 '${name}' 不存在或尚未加载`);
+  if (!cached) throw Error(t`The preset '${name}' doesn't exist or isn't loaded yet`);
   return cloneDeep(toPreset(cached));
 }
 
@@ -271,12 +279,12 @@ export async function renamePreset(name: string, newName: string): Promise<boole
 }
 
 export async function replacePreset(name: string, preset: any, options: { render?: string } = {}): Promise<void> {
-  if (!getPresetNames().includes(name)) throw Error(`预设 '${name}' 不存在`);
+  if (!getPresetNames().includes(name)) throw Error(t`The preset '${name}' doesn't exist`);
   await createOrReplacePreset(name, preset, options);
 }
 
 export async function updatePresetWith(name: string, updater: (p: any) => any, options: { render?: string } = {}): Promise<any> {
-  if (!getPresetNames().includes(name)) throw Error(`预设 '${name}' 不存在`);
+  if (!getPresetNames().includes(name)) throw Error(t`The preset '${name}' doesn't exist`);
   if (name !== 'in_use' && !presetSync.has(name)) {
     const p = await loadPresetData(name);
     if (p) presetSync.set(name, p);

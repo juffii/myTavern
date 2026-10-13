@@ -123,16 +123,16 @@ export function applyRegexScripts(
 
 /** Shared by the execution pipeline and debugger so filtering stays identical. */
 export function regexSkipReason(script: RegexScript, placement: number, opts: RegexRunOptions = {}): string | null {
-  if (!script || script.disabled) return '脚本已禁用';
+  if (!script || script.disabled) return 'Script is disabled';
   const { isMarkdown, isPrompt, isEdit, depth } = opts;
   if (!((script.markdownOnly && isMarkdown) || (script.promptOnly && isPrompt)
-    || (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt))) return '不适用于当前处理阶段';
-  if (isEdit && !script.runOnEdit) return '未启用编辑时运行';
+    || (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt))) return 'Doesn\'t apply to this stage';
+  if (isEdit && !script.runOnEdit) return 'Run On Edit is off';
   if (typeof depth === 'number') {
-    if (typeof script.minDepth === 'number' && script.minDepth >= -1 && depth < script.minDepth) return '低于最小深度';
-    if (typeof script.maxDepth === 'number' && script.maxDepth >= 0 && depth > script.maxDepth) return '超过最大深度';
+    if (typeof script.minDepth === 'number' && script.minDepth >= -1 && depth < script.minDepth) return 'Below the min depth';
+    if (typeof script.maxDepth === 'number' && script.maxDepth >= 0 && depth > script.maxDepth) return 'Above the max depth';
   }
-  if (!Array.isArray(script.placement) || !script.placement.includes(placement)) return '不适用于当前作用范围';
+  if (!Array.isArray(script.placement) || !script.placement.includes(placement)) return 'Doesn\'t apply to this placement';
   return null;
 }
 

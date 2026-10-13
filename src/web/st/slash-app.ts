@@ -18,11 +18,12 @@ import { slashCommandReturnHelper } from './slash-return';
 import { currentGroup } from './groups';
 import { setOpenCharacter } from './state';
 import { runGenerationCommand } from './generation-command';
+import { t } from '../i18n';
 
 export type Register = (names: string | string[], handler: (ctx: Ctx, cmd: Command) => unknown, props?: Partial<SlashCommand>) => void;
 const truth = (value: string) => /^(true|on|yes|1)$/i.test(value);
 const falsity = (value: string) => /^(false|off|no|0)$/i.test(value);
-const current = () => { if (!st.session) throw new Error('未打开聊天'); return st.session; };
+const current = () => { if (!st.session) throw new Error(t('No chat is open')); return st.session; };
 const fold = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 const find = (name?: string) => name ? st.characters.find(c => fold(c.avatar) === fold(name) || fold(c.name) === fold(name)) : st.characters[st.thisChid ?? -1];
 const profile = () => { const s = st.settings; const p = s?.profiles.find(p => p.id === s.activeProfile) ?? s?.profiles[0]; if (!p) throw new Error('No connection profile'); return p; };
@@ -165,7 +166,7 @@ export function installAppSlashCommands(register: Register): void {
   register('char-delete', async (ctx, cmd) => {
     const target = find(ctx.arg(cmd, 'char')); if (!target) return 'false';
     const deleteChats = truth(ctx.arg(cmd, 'deleteChats'));
-    if (!truth(ctx.arg(cmd, 'silent')) && await callGenericPopup(`删除角色「${target.name}」${deleteChats ? '及其全部聊天' : ''}？`, POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return 'false';
+    if (!truth(ctx.arg(cmd, 'silent')) && await callGenericPopup(deleteChats ? t`Delete the character "${target.name}" and all its chats?` : t`Delete the character "${target.name}"?`, POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return 'false';
     const { closeChat } = await import('../store'); if (st.character?.avatar === target.avatar) await closeChat();
     await api.deleteCharacter(target.avatar, deleteChats); await st.refreshCharacters();
     await eventSource.emit(event_types.CHARACTER_DELETED, { id: target.avatar, character: target }); return 'true';
@@ -173,7 +174,7 @@ export function installAppSlashCommands(register: Register): void {
   register('rename-char', async (ctx, cmd) => {
     if (!st.character || st.groupId) return 'false';
     let name = ctx.text(cmd).trim();
-    if (!name && falsity(ctx.arg(cmd, 'silent', 'true'))) { const input = await callGenericPopup('角色名称', POPUP_TYPE.INPUT, st.character.name); if (typeof input === 'string') name = input.trim(); }
+    if (!name && falsity(ctx.arg(cmd, 'silent', 'true'))) { const input = await callGenericPopup(t('Character name'), POPUP_TYPE.INPUT, st.character.name); if (typeof input === 'string') name = input.trim(); }
     if (!name) return 'false';
     const avatar = st.character.avatar, file = st.session?.file;
     const { cancelCharacterSave } = await import('./data'); cancelCharacterSave(avatar); await saveCharacter(st.character); await st.session?.flush();
@@ -190,7 +191,7 @@ export function installAppSlashCommands(register: Register): void {
   register('closechat', async () => { const { closeChat } = await import('../store'); await closeChat(); return ''; });
   register('tempchat', async () => { const { openTemporaryChat } = await import('../store'); await openTemporaryChat(); return ''; });
   register('delchat', async () => {
-    const s = current(); if (await callGenericPopup(`删除聊天「${s.file}」？`, POPUP_TYPE.CONFIRM) === POPUP_RESULT.AFFIRMATIVE) {
+    const s = current(); if (await callGenericPopup(t`Delete the chat "${s.file}"?`, POPUP_TYPE.CONFIRM) === POPUP_RESULT.AFFIRMATIVE) {
       const { deleteChat } = await import('../store'); await deleteChat(s.file);
     } return '';
   });

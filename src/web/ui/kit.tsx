@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../store';
+import { t } from '../i18n';
 
 // Floating tools and their modal editors share a layer order.
 let windowLayer = 10000;
@@ -155,7 +156,7 @@ export function Modal({ title, onClose, children, wide = false, footer, classNam
       <div className={`mt-modal-body popup ${wide ? 'wide_dialogue_popup large_dialogue_popup' : ''} ${className}`}>
         <div className="mt-modal-header flex-container alignItemsCenter">
           <h3 className="margin0 flex1">{title}</h3>
-          <div className="fa-solid fa-circle-xmark mt-modal-close" title="关闭" onClick={onClose}></div>
+          <div className="fa-solid fa-circle-xmark mt-modal-close" title={t('Close')} onClick={onClose}></div>
         </div>
         <div className="mt-modal-content">{children}</div>
         {footer ? <div className="mt-modal-footer flex-container justifyCenter">{footer}</div> : null}
@@ -192,7 +193,7 @@ export function useLocalStorage<T>(key: string, initial: T): [T, (v: T) => void]
  * select2 owns the selection, React supplies the options and pushes `value` in after each render.
  * With `tags`, free text becomes a value (ST keyword fields).
  */
-export function Select2({ value, options, onChange, onChoiceClick, placeholder, tags = false, className = '', id }: { value: string[]; options: Array<{ value: string; label: string }>; onChange: (v: string[]) => void; onChoiceClick?: (label: string) => void; placeholder?: string; tags?: boolean; className?: string; id?: string }) {
+export function Select2({ value, options, onChange, onChoiceClick, placeholder, tags = false, className = '', id }: { value: string[]; options: Array<{ value: string; label: string; disabled?: boolean }>; onChange: (v: string[]) => void; onChoiceClick?: (label: string) => void; placeholder?: string; tags?: boolean; className?: string; id?: string }) {
   const ref = useRef<HTMLSelectElement>(null);
   const changed = useRef(onChange);
   changed.current = onChange;
@@ -204,7 +205,8 @@ export function Select2({ value, options, onChange, onChoiceClick, placeholder, 
     const el = ref.current;
     if (!$?.fn?.select2 || !el) return;
     $(el).select2({ width: '100%', placeholder, allowClear: !tags, closeOnSelect: tags, tags, tokenSeparators: tags ? [','] : [], language: { noResults: () => '—' } });
-    $(el).on('change.mt', () => changed.current(($(el).val() as string[] | null) ?? []));
+    // read from the options: jQuery's val() leaves out selected options that are disabled
+    $(el).on('change.mt', () => changed.current([...el.selectedOptions].map(o => o.value)));
     // ST select2ChoiceClickSubscribe: clicking a chip's label acts on it instead of opening the dropdown
     const container: HTMLElement | undefined = clickable ? $(el).next('span.select2-container')[0] : undefined;
     const onClick = (e: MouseEvent) => {
@@ -227,20 +229,25 @@ export function Select2({ value, options, onChange, onChoiceClick, placeholder, 
       }
     };
   }, [tags, placeholder, clickable]);
-  const all = [...options, ...value.filter(v => !options.some(o => o.value === v)).map(v => ({ value: v, label: v }))];
+  const all: Array<{ value: string; label: string; disabled?: boolean }> = [...options, ...value.filter(v => !options.some(o => o.value === v)).map(v => ({ value: v, label: v }))];
+  const disabled = all.filter(o => o.disabled).map(o => o.value).join('\u0001');
+  const shownDisabled = useRef(disabled);
   useEffect(() => {
     const $ = (window as any).jQuery;
     const el = ref.current;
     if (!$ || !el) return;
     // options select2 created for typed tags are now rendered by React
     $(el).find('option[data-select2-tag]').remove();
-    const current: string[] = $(el).val() ?? [];
+    const current = [...el.selectedOptions].map(o => o.value);
     if (current.join('\u0001') !== value.join('\u0001')) $(el).val(value).trigger('change.select2');
+    // select2 draws a disabled choice from the <option>, so it is redrawn when they change
+    else if (shownDisabled.current !== disabled) $(el).trigger('change.select2');
+    shownDisabled.current = disabled;
   });
   return (
     <select ref={ref} id={id} className={`${className} ${clickable ? 'select2_choice_clickable select2_choice_clickable_buttonstyle' : ''}`.trim()} multiple defaultValue={value}>
       {all.map(o => (
-        <option key={o.value} value={o.value}>
+        <option key={o.value} value={o.value} disabled={o.disabled}>
           {o.label}
         </option>
       ))}

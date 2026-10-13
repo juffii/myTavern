@@ -74,9 +74,9 @@ describe('QuickReplies disk persistence', () => {
     const { data } = await fixture();
     const set = normalizeQuickReplySet({ name: 'Existing', qrList: [] });
     await data.saveQuickReplySet(set, true);
-    await expect(data.saveQuickReplySet(set, true)).rejects.toThrow('已存在');
+    await expect(data.saveQuickReplySet(set, true)).rejects.toThrow('already exists');
     await data.saveQuickReplySet({ ...set, name: 'Other' }, true);
-    await expect(data.renameQuickReplySet('Other', 'Existing')).rejects.toThrow('已存在');
+    await expect(data.renameQuickReplySet('Other', 'Existing')).rejects.toThrow('already exists');
     await expect(data.saveQuickReplySet({ ...set, name: '../escape' })).rejects.toThrow();
     await expect(data.deleteQuickReplySet('../escape')).rejects.toThrow();
     await expect(data.saveQuickReplySet({ name: 'Existing', qrList: [null] })).rejects.toThrow();

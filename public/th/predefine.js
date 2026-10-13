@@ -36,6 +36,30 @@
     });
   }
 
+  // while an AI tool call runs, reading or changing cards, world books and presets asks the user first
+  // (myTavern's st/permissions.ts); a denied request rejects
+  var frameFetch = window.fetch;
+  // in a play-test's sandboxed app (src/web/st/sandbox-guard.ts) the frame reads and writes through the sandbox
+  var sandbox = parent.__mtSandbox;
+  if (sandbox) {
+    frameFetch = sandbox.fetch;
+    ['localStorage', 'sessionStorage'].forEach(function (key) {
+      try {
+        Object.defineProperty(window, key, { configurable: true, value: sandbox[key] });
+      } catch (_) {}
+    });
+  }
+  window.fetch = function (input, init) {
+    var guard = parent.__mtGuardRequest;
+    if (typeof guard !== 'function') return frameFetch.call(window, input, init);
+    var isRequest = typeof Request === 'function' && input instanceof Request;
+    var url = isRequest ? input.url : String(input);
+    var method = (init && init.method) || (isRequest ? input.method : 'GET');
+    return guard(method, url, init && init.body, iframeId).then(function () {
+      return frameFetch.call(window, input, init);
+    });
+  };
+
   ['EjsTemplate', 'TavernHelper', 'YAML', 'showdown', 'toastr', 'z'].forEach(function (key) {
     if (key in parent) window[key] = parent[key];
   });

@@ -47,7 +47,7 @@ try {
   const bootstrap = await fetch(`${url}/api/bootstrap`).then(r => r.json());
   assert.equal(path.resolve(bootstrap.st.dir), stDir);
   await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-    activeProfile: 'mock', presetName: 'Default', extensionSettings: { variables: { global: {} }, quickReplyV2: {
+    activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', extensionSettings: { variables: { global: {} }, quickReplyV2: {
       isEnabled: true, isCombined: false, showPopoutButton: true, isPopout: false,
       config: { setList: [{ set: 'Main', isVisible: true }, { set: 'Auto', isVisible: false }] }, characterConfigs: {},
     } },
@@ -55,7 +55,7 @@ try {
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE to an installed Chromium browser');
   browser = await chromium.launch({ executablePath, headless: true });
-  page = await browser.newPage({ viewport: { width: 1458, height: 1100 } });
+  page = await browser.newPage({ viewport: { width: 1458, height: 1100 }, locale: 'en-US' });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
   const errors = []; page.on('pageerror', e => errors.push(String(e)));
   await page.goto(url);
@@ -293,18 +293,18 @@ try {
   // Create and edit a reply with context options, preserving ST format.
   await page.locator('#qr--set-add').click(); await idle();
   const modal = page.locator('.mt-modal');
-  await modal.getByLabel('按钮标签', { exact: true }).fill('Menu');
-  await modal.getByLabel('消息／STscript', { exact: true }).fill('/echo parent');
-  await modal.getByRole('button', { name: '添加上下文回复集', exact: true }).click();
-  await modal.getByLabel('上下文回复集', { exact: true }).selectOption('Context');
-  await modal.getByRole('button', { name: '添加上下文回复集', exact: true }).click();
-  await modal.getByLabel('上下文回复集', { exact: true }).last().selectOption('Scripts');
+  await modal.getByLabel('Label', { exact: true }).fill('Menu');
+  await modal.getByLabel('Message / Command', { exact: true }).fill('/echo parent');
+  await modal.getByRole('button', { name: 'Add context set', exact: true }).click();
+  await modal.getByLabel('Context set', { exact: true }).selectOption('Context');
+  await modal.getByRole('button', { name: 'Add context set', exact: true }).click();
+  await modal.getByLabel('Context set', { exact: true }).last().selectOption('Scripts');
   await modal.locator('#qr--ctxEditor .drag-handle').last().press('ArrowUp');
-  assert.deepEqual(await modal.getByLabel('上下文回复集', { exact: true }).evaluateAll(els => els.map(el => el.value)), ['Scripts', 'Context']);
+  assert.deepEqual(await modal.getByLabel('Context set', { exact: true }).evaluateAll(els => els.map(el => el.value)), ['Scripts', 'Context']);
   await modal.locator('#qr--ctxEditor .drag-handle').first().press('ArrowDown');
   await modal.locator('#qr--ctxEditor .drag-handle').last().dragTo(modal.locator('#qr--ctxEditor .qr--ctxItem').first());
-  assert.deepEqual(await modal.getByLabel('上下文回复集', { exact: true }).evaluateAll(els => els.map(el => el.value)), ['Scripts', 'Context']);
-  await modal.getByRole('button', { name: '保存', exact: true }).click();
+  assert.deepEqual(await modal.getByLabel('Context set', { exact: true }).evaluateAll(els => els.map(el => el.value)), ['Scripts', 'Context']);
+  await modal.getByRole('button', { name: 'Save', exact: true }).click();
   await page.waitForSelector('.mt-modal', { state: 'detached' });
   await page.locator('#extensions-settings-button .drawer-toggle').click(); await settled();
   await qrButton('Menu').locator('.qr--button-expander').click();
@@ -312,7 +312,7 @@ try {
   assert.equal(await page.locator('#send_textarea').inputValue(), 'child of Menu', 'Context item uses the target set send settings and parent labels');
   await page.locator('#extensions-settings-button .drawer-toggle').click(); await settled();
   // Copy, keyboard order and editor cancellation.
-  await panel.getByRole('button', { name: '复制 Menu', exact: true }).click(); await idle();
+  await panel.getByRole('button', { name: 'Duplicate Menu', exact: true }).click(); await idle();
   const menuIds = await panel.locator('[data-qr-id]').evaluateAll(els => els.map(el => Number(el.dataset.qrId)));
   assert.equal(new Set(menuIds).size, menuIds.length);
   await panel.locator('[data-qr-id]').last().locator('.drag-handle').press('ArrowUp'); await idle();
@@ -334,32 +334,32 @@ try {
   const portableId = await page.evaluate(() => window.quickReplyApi.getQrByLabel('Main', 'Portable').id);
   assert.notEqual(portableId, portable.id);
   const portableRow = panel.locator(`[data-qr-id="${portableId}"]`);
-  const qrDownload = page.waitForEvent('download'); await portableRow.getByRole('button', { name: '导出 Portable', exact: true }).click();
+  const qrDownload = page.waitForEvent('download'); await portableRow.getByRole('button', { name: 'Export Portable', exact: true }).click();
   const portableFile = path.join(fixture, 'portable.qr.json'); await (await qrDownload).saveAs(portableFile);
   const exportedReply = JSON.parse(fs.readFileSync(portableFile, 'utf8'));
   assert.deepEqual(exportedReply.custom, portable.custom); assert.deepEqual(exportedReply.contextList, portable.contextList);
-  await portableRow.getByRole('button', { name: '复制到剪贴板 Portable', exact: true }).click(); await idle();
+  await portableRow.getByRole('button', { name: 'Copy to clipboard: Portable', exact: true }).click(); await idle();
   assert.deepEqual(await page.evaluate(async () => JSON.parse(await navigator.clipboard.readText())), exportedReply);
-  await portableRow.getByRole('button', { name: '在此之前粘贴 Portable', exact: true }).click(); await idle();
+  await portableRow.getByRole('button', { name: 'Paste before Portable', exact: true }).click(); await idle();
   let pastedIds = await panel.locator('[data-qr-id]').evaluateAll(els => els.map(el => Number(el.dataset.qrId)));
   const pastedId = pastedIds[pastedIds.indexOf(portableId) - 1];
   assert.notEqual(pastedId, portableId);
-  await panel.locator(`[data-qr-id="${pastedId}"]`).getByRole('button', { name: '剪切 Portable', exact: true }).click(); await idle();
+  await panel.locator(`[data-qr-id="${pastedId}"]`).getByRole('button', { name: 'Cut Portable', exact: true }).click(); await idle();
   assert.equal(await panel.locator(`[data-qr-id="${pastedId}"]`).count(), 0);
   await page.locator('#qr--set-paste').click(); await idle();
   pastedIds = await panel.locator('[data-qr-id]').evaluateAll(els => els.map(el => Number(el.dataset.qrId)));
   assert(pastedIds.at(-1) > pastedId);
   // Clipboard denial never removes the original reply.
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('CLIPBOARD_DENIED'); } } }));
-  await portableRow.getByRole('button', { name: '剪切 Portable', exact: true }).click(); await idle();
+  await portableRow.getByRole('button', { name: 'Cut Portable', exact: true }).click(); await idle();
   assert.equal(await portableRow.count(), 1); assert((await panel.getByRole('alert').innerText()).includes('CLIPBOARD_DENIED'));
   await page.evaluate(() => { delete navigator.clipboard; });
   // A failed source write rolls back a move; retrying moves it, and copy keeps the source.
   await page.evaluate(() => window.quickReplyApi.createSet('TransferTest'));
-  await portableRow.getByRole('button', { name: '转移 Portable', exact: true }).click();
-  await modal.getByLabel('目标回复集', { exact: true }).selectOption('TransferTest');
+  await portableRow.getByRole('button', { name: 'Transfer Portable', exact: true }).click();
+  await modal.getByLabel('Target set', { exact: true }).selectOption('TransferTest');
   await page.route('**/api/quick-replies/Main', route => route.request().method() === 'PUT' ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"MOVE_FAILED"}' }) : route.continue());
-  await modal.getByRole('button', { name: '移动', exact: true }).click(); await modal.getByRole('alert').waitFor();
+  await modal.getByRole('button', { name: 'Move', exact: true }).click(); await modal.getByRole('alert').waitFor();
   assert((await modal.getByRole('alert').innerText()).includes('MOVE_FAILED'));
   assert.equal(await portableRow.count(), 1);
   assert.equal(await page.evaluate(() => window.quickReplyApi.getSetByName('TransferTest').qrList.length), 0);
@@ -367,13 +367,13 @@ try {
   assert.equal(afterFailedMove.find(s => s.name === 'TransferTest').data.qrList.length, 0);
   assert(afterFailedMove.find(s => s.name === 'Main').data.qrList.some(qr => qr.id === portableId));
   await page.unroute('**/api/quick-replies/Main');
-  await modal.getByRole('button', { name: '移动', exact: true }).click(); await page.waitForSelector('.mt-modal', { state: 'detached' });
+  await modal.getByRole('button', { name: 'Move', exact: true }).click(); await page.waitForSelector('.mt-modal', { state: 'detached' });
   assert.equal(await portableRow.count(), 0);
   await page.locator('#qr--set').selectOption('TransferTest');
-  await panel.getByRole('button', { name: '转移 Portable', exact: true }).click();
-  await modal.getByLabel('目标回复集', { exact: true }).selectOption('Main');
-  await modal.getByLabel('复制到目标回复集（保留源回复）', { exact: true }).check();
-  await modal.getByRole('button', { name: '复制', exact: true }).click(); await page.waitForSelector('.mt-modal', { state: 'detached' });
+  await panel.getByRole('button', { name: 'Transfer Portable', exact: true }).click();
+  await modal.getByLabel('Target set', { exact: true }).selectOption('Main');
+  await modal.getByLabel('Copy to the target set (keep the original)', { exact: true }).check();
+  await modal.getByRole('button', { name: 'Copy', exact: true }).click(); await page.waitForSelector('.mt-modal', { state: 'detached' });
   assert.equal(await panel.locator('[data-qr-id]').count(), 1);
   await page.evaluate(async () => {
     const api = window.quickReplyApi;
@@ -383,24 +383,24 @@ try {
   });
   await page.locator('#qr--set').selectOption('Main');
   assert.deepEqual(await panel.locator('[data-qr-id]').evaluateAll(els => els.map(el => Number(el.dataset.qrId))), reorderedIds);
-  await panel.getByRole('button', { name: '编辑 Insert', exact: true }).click();
-  await modal.getByLabel('按钮标签', { exact: true }).fill('Unsaved');
-  await modal.getByRole('button', { name: '取消', exact: true }).click();
+  await panel.getByRole('button', { name: 'Edit Insert', exact: true }).click();
+  await modal.getByLabel('Label', { exact: true }).fill('Unsaved');
+  await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(await qrButton('Unsaved').count(), 0);
   // Debug the unsaved draft, inspect lexical scope, and step into/out of nested closures.
-  await panel.getByRole('button', { name: '编辑 Insert', exact: true }).click();
-  const scriptInput = modal.getByLabel('消息／STscript', { exact: true });
+  await panel.getByRole('button', { name: 'Edit Insert', exact: true }).click();
+  const scriptInput = modal.getByLabel('Message / Command', { exact: true });
   // Highlighting is text-only, with scrolling, indentation, persistent preferences and live registry completion.
   await scriptInput.fill('/pass <img src=x onerror=alert(1)> | /return {{setvar::editor_injected::BAD}}');
   assert.equal(await modal.locator('#qr--modal-messageSyntax img').count(), 0);
   assert.equal(await modal.locator('#qr--modal-messageSyntax .hljs-command').count(), 2);
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.variables.editor_injected), undefined);
-  await modal.getByLabel('自动换行', { exact: true }).check();
-  await modal.getByLabel('Tab 宽度', { exact: true }).fill('2');
-  await modal.getByLabel('语法高亮', { exact: true }).uncheck();
+  await modal.getByLabel('Word wrap', { exact: true }).check();
+  await modal.getByLabel('Tab size', { exact: true }).fill('2');
+  await modal.getByLabel('Syntax highlight', { exact: true }).uncheck();
   assert.equal(await modal.locator('#qr--modal-messageSyntax').count(), 0);
-  await modal.getByLabel('语法高亮', { exact: true }).check();
-  await modal.getByLabel('自动换行', { exact: true }).uncheck();
+  await modal.getByLabel('Syntax highlight', { exact: true }).check();
+  await modal.getByLabel('Word wrap', { exact: true }).uncheck();
   await scriptInput.fill(Array.from({ length: 60 }, (_, i) => `/pass ${i} ${'long'.repeat(35)} |`).join('\n'));
   await scriptInput.evaluate(el => { el.scrollTop = 120; el.scrollLeft = 80; el.dispatchEvent(new Event('scroll')); });
   const scroll = await modal.evaluate(el => {
@@ -420,25 +420,25 @@ try {
   await scriptInput.fill('/pass {{cha'); await modal.getByRole('option', { name: '{{char}}', exact: true }).click(); assert.equal(await scriptInput.inputValue(), '/pass {{char}}');
   await scriptInput.fill('/qr-'); await scriptInput.press('Escape');
   assert.equal(await modal.count(), 1); assert.equal(await modal.locator('#qr--modal-completions').count(), 0);
-  await modal.getByLabel('Ctrl+Enter 执行', { exact: true }).uncheck();
+  await modal.getByLabel('Ctrl+Enter to execute', { exact: true }).uncheck();
   await scriptInput.fill('/setvar key=editor_shortcut BAD'); await scriptInput.press('Control+Enter');
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.variables.editor_shortcut), undefined);
-  await modal.getByLabel('Ctrl+Enter 执行', { exact: true }).check();
+  await modal.getByLabel('Ctrl+Enter to execute', { exact: true }).check();
   await scriptInput.fill('SHORTCUT_TEXT'); await scriptInput.press('Control+Enter');
   await page.waitForFunction(() => document.querySelector('#send_textarea')?.value === 'SHORTCUT_TEXT');
-  await modal.getByLabel('自动换行', { exact: true }).check();
-  await modal.getByRole('button', { name: '取消', exact: true }).click();
-  await panel.getByRole('button', { name: '编辑 Insert', exact: true }).click();
-  assert.equal(await modal.getByLabel('自动换行', { exact: true }).isChecked(), true);
-  assert.equal(await modal.getByLabel('Tab 宽度', { exact: true }).inputValue(), '2');
+  await modal.getByLabel('Word wrap', { exact: true }).check();
+  await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await panel.getByRole('button', { name: 'Edit Insert', exact: true }).click();
+  assert.equal(await modal.getByLabel('Word wrap', { exact: true }).isChecked(), true);
+  assert.equal(await modal.getByLabel('Tab size', { exact: true }).inputValue(), '2');
   const debugStatus = modal.locator('.mt-qr-debug [role=status]');
   const pausedAt = (command, depth) => page.waitForFunction(({ command, depth }) => {
     const status = document.querySelector('.mt-qr-debug [role=status]')?.textContent ?? '';
-    return status.includes('已暂停') && status.includes(`/${command} · 调用深度 ${depth}`);
+    return status.includes('Paused') && status.includes(`/${command} · call depth ${depth}`);
   }, { command, depth });
   await scriptInput.fill('/let outer PARENT |\n/run {: /pass INNER | /pass NESTED :} |\n/return DONE');
   await modal.locator('#qr--modal-debug').click(); await pausedAt('let', 0);
-  assert.equal(await modal.getByRole('button', { name: '保存', exact: true }).isEnabled(), false);
+  assert.equal(await modal.getByRole('button', { name: 'Save', exact: true }).isEnabled(), false);
   assert.equal(await scriptInput.getAttribute('readonly'), '');
   await modal.locator('#qr--modal-stepOver').click(); await pausedAt('run', 0);
   assert((await modal.locator('#qr--modal-debugState').innerText()).includes('PARENT'));
@@ -447,22 +447,22 @@ try {
   assert((await modal.locator('#qr--modal-debugState').innerText()).includes('NESTED'));
   await modal.locator('#qr--modal-pause').click();
   await page.waitForFunction(() => document.querySelector('.mt-qr-debug')?.getAttribute('aria-busy') === 'false');
-  assert.equal(await modal.getByLabel('执行结果', { exact: true }).inputValue(), 'DONE');
-  assert((await debugStatus.innerText()).includes('完成'));
+  assert.equal(await modal.getByLabel('Result', { exact: true }).inputValue(), 'DONE');
+  assert((await debugStatus.innerText()).includes('Done'));
   // F9 sets a line breakpoint before that command's side effects.
   await scriptInput.fill('/setvar key=dbg_first one |\n/setvar key=dbg_late two');
   await scriptInput.evaluate(el => el.setSelectionRange(el.value.indexOf('\n') + 1, el.value.indexOf('\n') + 1));
   await scriptInput.press('F9');
-  assert.equal(await modal.getByLabel('断点行号', { exact: false }).inputValue(), '2');
+  assert.equal(await modal.getByLabel('Breakpoint lines', { exact: false }).inputValue(), '2');
   await modal.locator('#qr--modal-debug').click(); await pausedAt('setvar', 0);
   await modal.locator('#qr--modal-pause').click();
-  await page.waitForFunction(() => document.querySelector('.mt-qr-debug [role=status]')?.textContent.includes('已暂停') && document.querySelector('.mt-qr-debug [role=status]')?.textContent.includes('第 2 行'));
+  await page.waitForFunction(() => document.querySelector('.mt-qr-debug [role=status]')?.textContent.includes('Paused') && document.querySelector('.mt-qr-debug [role=status]')?.textContent.includes('line 2'));
   const beforeBreakpoint = await page.evaluate(() => ({ ...window.SillyTavern.getContext().chatMetadata.variables }));
   assert.equal(beforeBreakpoint.dbg_first, 'one'); assert.equal(beforeBreakpoint.dbg_late, undefined);
   await modal.locator('#qr--modal-stop').click();
   await page.waitForFunction(() => document.querySelector('.mt-qr-debug')?.getAttribute('aria-busy') === 'false');
   // Stop interrupts /delay rather than waiting for its timer, and does not run later commands.
-  await modal.getByLabel('断点行号', { exact: false }).fill('');
+  await modal.getByLabel('Breakpoint lines', { exact: false }).fill('');
   await scriptInput.fill('/pass BEFORE |\n/breakpoint |\n/setvar key=dbg_source_breakpoint AFTER');
   await modal.locator('#qr--modal-debug').click(); await pausedAt('pass', 0);
   await modal.locator('#qr--modal-pause').click(); await pausedAt('setvar', 0);
@@ -473,10 +473,10 @@ try {
   await scriptInput.fill('/delay 60000 | /setvar key=dbg_late nope');
   await modal.locator('#qr--modal-debug').click(); await pausedAt('delay', 0);
   await modal.locator('#qr--modal-pause').click();
-  await page.waitForFunction(() => document.querySelector('.mt-qr-debug [role=status]')?.textContent.includes('运行中'));
+  await page.waitForFunction(() => document.querySelector('.mt-qr-debug [role=status]')?.textContent.includes('Running'));
   await modal.locator('#qr--modal-stop').click();
   await page.waitForFunction(() => document.querySelector('.mt-qr-debug')?.getAttribute('aria-busy') === 'false', null, { timeout: 3000 });
-  assert((await debugStatus.innerText()).includes('已停止'));
+  assert((await debugStatus.innerText()).includes('Stopped'));
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.variables.dbg_late), undefined);
   // /run carries source information and shared debugging through a different quick reply.
   await scriptInput.fill('/run value=CHILD Scripts.Args | /return {{pipe}}');
@@ -487,12 +487,12 @@ try {
   assert((await modal.locator('#qr--modal-debugState').innerText()).includes('CHILD'));
   await modal.locator('#qr--modal-pause').click();
   await page.waitForFunction(() => document.querySelector('.mt-qr-debug')?.getAttribute('aria-busy') === 'false');
-  assert.equal(await modal.getByLabel('执行结果', { exact: true }).inputValue(), 'CHILD');
+  assert.equal(await modal.getByLabel('Result', { exact: true }).inputValue(), 'CHILD');
   await scriptInput.fill('/run Scripts.Failure | /setvar key=dbg_late bad');
   await modal.locator('#qr--modal-debug').click(); await pausedAt('run', 0);
   await modal.locator('#qr--modal-pause').click();
   await page.waitForFunction(() => document.querySelector('.mt-qr-debug')?.getAttribute('aria-busy') === 'false');
-  assert((await debugStatus.innerText()).includes('执行失败'));
+  assert((await debugStatus.innerText()).includes('Failed'));
   assert((await modal.locator('#qr--modal-executeErrors').innerText()).includes('not-a-command'));
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.variables.dbg_late), undefined);
   // Source offsets remain correct after escaped pipes preceding a closure.
@@ -508,7 +508,7 @@ try {
   // Closing a paused editor releases its interpreter and stops the draft.
   await scriptInput.fill('/setvar key=dbg_late CANCELLED');
   await modal.locator('#qr--modal-debug').click(); await pausedAt('setvar', 0);
-  await modal.getByRole('button', { name: '取消', exact: true }).click();
+  await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(await page.evaluate(() => window.quickReplyApi.getQrByLabel('Main', 'Insert').message), 'Hello {{char}}');
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.variables.dbg_late), undefined);
   // Export/import, collisions and malformed data.
@@ -535,10 +535,10 @@ try {
   await page.unroute('**/api/quick-replies/Main');
   // Failed reload must preserve the last successfully loaded reply list.
   await page.route('**/api/quick-replies', route => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"QR_LOAD_FAILED"}' }));
-  await panel.getByRole('button', { name: '重新载入', exact: true }).click(); await idle();
+  await panel.getByRole('button', { name: 'Reload', exact: true }).click(); await idle();
   assert.equal(await panel.locator('[data-qr-id]').count(), 4);
   await page.unroute('**/api/quick-replies');
-  await panel.getByRole('button', { name: '重新载入', exact: true }).click(); await idle();
+  await panel.getByRole('button', { name: 'Reload', exact: true }).click(); await idle();
   // Renaming updates global links and context references, deleting removes links.
   await page.locator('#qr--set').selectOption('Auto');
   await page.locator('#qr--set-rename').click(); await page.locator('dialog.popup .popup-input').fill('AutoRenamed'); await page.locator('dialog.popup .popup-button-ok').click(); await idle();
@@ -567,7 +567,7 @@ try {
   await page.screenshot({ path: path.join(fixture, 'mobile.png'), fullPage: true });
   assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Quick reply panel fits mobile width');
   assert.equal(await page.locator('#qr--popoutTrigger').isVisible(), false);
-  await panel.getByRole('button', { name: '编辑 Insert', exact: true }).click();
+  await panel.getByRole('button', { name: 'Edit Insert', exact: true }).click();
   await modal.locator('.mt-qr-debug').scrollIntoViewIfNeeded();
   const mobileModal = await modal.evaluate(el => {
     const rect = el.getBoundingClientRect(), body = el.querySelector('.mt-modal-body').getBoundingClientRect();
@@ -577,7 +577,7 @@ try {
   assert.equal(await modal.locator('#qr--modal-step').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap');
   await page.screenshot({ path: path.join(fixture, 'mobile-debugger.png'), fullPage: true });
   assert(await modal.locator('.mt-qr-debug').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Debugger fits mobile width');
-  await modal.getByRole('button', { name: '取消', exact: true }).click();
+  await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ quickReply: 'native ST styles, macros/scopes/automation, API/CRUD, single-QR import/export/clipboard/transfer rollback, syntax/scroll/indent/preferences/completion/shortcuts, debugger/breakpoints/nested stepping/stop/errors, contexts/ordering, set import/export, rename/delete, popout, persistence, desktop/mobile', fixture, errors }));
 } catch (error) {

@@ -18,11 +18,12 @@ import { escapeRegexMacro } from '@core/macros/engine';
 import { chatDepths } from '@core/st/history';
 import { extensionEnabled } from './extensions';
 import { worldNames, loadWorldInfo, saveWorldInfo, createNewWorldInfo, newWorldEntry, freeUid, getCharacterFull, saveCharacter } from './data';
+import { t } from '../i18n';
 
 const truth = (value: string) => /^(true|on|yes|1)$/i.test(value);
 const falsity = (value: string) => /^(false|off|no|0)$/i.test(value);
 const fold = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
-const session = () => { if (!st.session) throw new Error('未打开聊天'); return st.session; };
+const session = () => { if (!st.session) throw new Error(t('No chat is open')); return st.session; };
 const persona = (value?: string) => value ? st.settings?.personas.find(p => p.avatar === value || fold(p.name) === fold(value)) : currentPersona();
 const stringify = (value: any) => typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
 async function image(value: string): Promise<Blob | undefined> {
@@ -103,7 +104,7 @@ export function installBuiltinSlashCommands(register: Register): void {
     if (action === 'import') {
       if ('members' in entity!) return 'false'; const mode = ctx.arg(cmd, 'mode', 'ask'); if (!['all', 'existing', 'none', 'ask'].includes(mode) || mode === 'none') return 'false';
       const card = await getCharacterFull(key), imported = (card?.data.tags ?? []).filter(t => mode !== 'existing' || st.settings!.tags?.some(s => fold(s.name) === fold(t)));
-      if (mode === 'ask' && imported.length && await callGenericPopup(`导入这些标签：${imported.join(', ')}？`, POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return 'false';
+      if (mode === 'ask' && imported.length && await callGenericPopup(t`Import these tags: ${imported.join(', ')}?`, POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return 'false';
       return String(await setEntityTags(key, [...new Set([...tags, ...imported])]));
     }
     if (!tag) return 'false'; const present = tags.some(t => fold(t) === fold(tag)); if (action === 'add' && present || action === 'remove' && !present) return 'false';
@@ -136,7 +137,7 @@ export function installBuiltinSlashCommands(register: Register): void {
   });
   register('persona-delete', async (ctx, cmd) => {
     const target = persona(ctx.arg(cmd, 'persona')); if (!target) return 'false';
-    if (!truth(ctx.arg(cmd, 'silent')) && await callGenericPopup(`删除人格「${target.name}」？`, POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return 'false';
+    if (!truth(ctx.arg(cmd, 'silent')) && await callGenericPopup(t`Delete the persona "${target.name}"?`, POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return 'false';
     const { deletePersona } = await import('./th/character'); await deletePersona(target.avatar);
     if (truth(ctx.arg(cmd, 'deleteAvatar'))) await api.deleteUserAvatar(target.avatar);
     if (st.settings!.powerUser.default_persona === target.avatar) { delete st.settings!.powerUser.default_persona; await st.saveSettings({ powerUser: st.settings!.powerUser }); }

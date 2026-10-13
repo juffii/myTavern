@@ -18,6 +18,7 @@ import { currentItemKey, observe, renewing, renewTick, RENEW_TICK } from './cach
 import { afterReply, cancelCompression, chatContext, compress, compressionStatus, currentSummary, syncInjection } from './compress';
 import { scheduleMark } from './marks';
 import { refreshPreview, schedulePreview } from './preview';
+import { t } from '../../i18n';
 
 export { CONTEXT_MANAGER, cmSettings, contextRevision, live, onContextManager } from './core';
 export { resetCmSettings, saveCmSettings } from './settings';
@@ -40,8 +41,8 @@ function installSlashCommands(): void {
   registerSlashCommand('compact', async (args, text) => {
     const apply = !['false', 'off', '0', 'no'].includes(String(args.apply ?? '').toLowerCase());
     const made = await compress({ instructions: text.trim() || undefined, apply });
-    if (!made) { toast('info', '没有可压缩的新消息'); return ''; }
-    if (cmSettings().compression.notify) toast('success', apply ? `已用摘要替换 ${made.messages} 条消息` : `已生成摘要，覆盖 ${made.messages} 条消息，等待应用`);
+    if (!made) { toast('info', t('No new messages to compress')); return ''; }
+    if (cmSettings().compression.notify) toast('success', apply ? t`Replaced ${made.messages} messages with the summary` : t`Summarized ${made.messages} messages, waiting to apply`);
     return made.text;
   }, ['ctx-compact']);
   registerSlashCommand('ctx-apply', () => String(!!chatContext.apply()));
@@ -90,6 +91,8 @@ export function installContextManager(): void {
   for (const e of [event_types.MESSAGE_DELETED, event_types.MESSAGE_EDITED, event_types.MESSAGE_SWIPED, event_types.MESSAGE_RECEIVED, event_types.MESSAGE_SENT]) {
     eventSource.on(e, () => { scheduleMark(); changed(); if (!st.session?.generating) schedulePreview(); });
   }
+  // each tool step of a reply sends a larger prompt: show the one the next step sent
+  eventSource.on(event_types.TOOL_CALLS_PERFORMED, () => schedulePreview());
   const chat = document.getElementById('chat');
   if (chat) new MutationObserver(scheduleMark).observe(chat, { childList: true });
   const days = cmSettings().usage.retentionDays;

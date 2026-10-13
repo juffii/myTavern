@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { completeScript, completionText, type ScriptCompletion } from '../st/slash-completion';
 import { powerUser } from '../st/state';
 import { useVersion } from './kit';
+import { t } from '../i18n';
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
 type Suggestion = { field: Field; completion: ScriptCompletion; active: number };
@@ -45,7 +46,7 @@ export function ScriptAutocomplete() {
   if (!suggestion || !suggestion.field.isConnected) return null;
   const preferences = powerUser().stscript?.autocomplete ?? {}, bounds = suggestion.field.getBoundingClientRect(), chat = document.getElementById('sheld')?.getBoundingClientRect() ?? bounds;
   const left = preferences.width?.left === 2 ? 0 : preferences.width?.left === 1 ? chat.left : bounds.left, right = preferences.width?.right === 2 ? window.innerWidth : preferences.width?.right === 1 ? chat.right : bounds.right;
-  return createPortal(<div ref={list} id="mt-chat-completions" role="listbox" aria-label="STscript 补全" className={`mt-script-completions mt-completion-${preferences.style ?? 'theme'}`} style={{ position: 'fixed', zIndex: 40000, left: Math.max(0, left), width: Math.max(120, right - left), top: bounds.top, transform: 'translateY(-100%)', maxHeight: Math.max(50, Math.min(240, bounds.top - 10)), fontSize: `${preferences.font?.scale ?? 0.8}rem` }}>
+  return createPortal(<div ref={list} id="mt-chat-completions" role="listbox" aria-label={t('STscript completion')} className={`mt-script-completions mt-completion-${preferences.style ?? 'theme'}`} style={{ position: 'fixed', zIndex: 40000, left: Math.max(0, left), width: Math.max(120, right - left), top: bounds.top, transform: 'translateY(-100%)', maxHeight: Math.max(50, Math.min(240, bounds.top - 10)), fontSize: `${preferences.font?.scale ?? 0.8}rem` }}>
     {suggestion.completion.names.map((name, index) => <button key={name} type="button" role="option" aria-selected={index === suggestion.active} className={index === suggestion.active ? 'active' : ''} title={suggestion.completion.descriptions?.[name]} onMouseDown={event => event.preventDefault()} onClick={() => accept(suggestion, name)}>{suggestion.completion.kind === 'command' ? '/' : suggestion.completion.kind === 'macro' ? '{{' : ''}{name}{suggestion.completion.kind === 'macro' ? '}}' : ''}</button>)}
   </div>, document.body);
 }

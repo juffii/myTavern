@@ -9,6 +9,7 @@ import { getCharacterFull, saveCharacter, savePresetData, loadPresetData } from 
 import { eventSource, event_types } from '../bus';
 import { replaceMacroLike } from './chat';
 import { uuidv4 } from '../util';
+import { t } from '../../i18n';
 
 // ---- lookups -----------------------------------------------------------------------------
 
@@ -118,7 +119,7 @@ function toTHCharacter(c: Character): any {
 
 export async function getCharacter(name = 'current'): Promise<any> {
   const c = findCharacter(name);
-  if (!c) throw Error(`角色卡 '${name}' 不存在`);
+  if (!c) throw Error(t`The character card '${name}' doesn't exist`);
   return cloneDeep(toTHCharacter(await getCharacterFull(c.avatar)));
 }
 
@@ -161,7 +162,7 @@ export async function createCharacter(name: string, character: any = {}): Promis
 
 export async function replaceCharacter(name: string, character: any, _opts: { render?: string } = {}): Promise<void> {
   const target = findCharacter(name);
-  if (!target) throw Error(`角色卡 '${name}' 不存在`);
+  if (!target) throw Error(t`The character card '${name}' doesn't exist`);
   const full = await getCharacterFull(target.avatar);
   if (character.avatar instanceof Blob) await api.replaceCharacterImage(target.avatar, character.avatar);
   await saveCharacter(applyTHCharacter(full, character));
@@ -217,7 +218,7 @@ export async function importRawCharacter(name: string, content: Blob): Promise<R
 
 export async function importRawChat(name: string, content: string): Promise<Response> {
   const c = st.character;
-  if (!c) throw Error('导入聊天文件失败, 请先选择一张角色卡');
+  if (!c) throw Error(t('Could not import the chat file; select a character card first'));
   const lines = content.split('\n').filter(l => l.trim());
   const header = JSON.parse(lines[0]);
   const messages = lines.slice(1).map(l => JSON.parse(l));
@@ -354,7 +355,7 @@ const rerenderRegexes = debounce(async () => {
 }, 600);
 
 export async function replaceTavernRegexes(regexes: any[], option?: any): Promise<void> {
-  for (const r of regexes) if (!r.script_name) r.script_name = `未命名-${r.id}`;
+  for (const r of regexes) if (!r.script_name) r.script_name = t`Untitled-${r.id}`;
   if (option?.type === undefined) {
     const { scope = 'all' } = option ?? {};
     const globals = regexes.filter(r => r.scope === 'global').map(fromTavernRegex);
@@ -382,7 +383,7 @@ export async function replaceTavernRegexes(regexes: any[], option?: any): Promis
     }
     case 'character': {
       const c = findCharacter(option.name ?? 'current');
-      if (!c) throw Error(`未能找到角色 '${option.name ?? 'current'}'`);
+      if (!c) throw Error(t`Character '${option.name ?? 'current'}' not found`);
       const full = await getCharacterFull(c.avatar);
       full.data.extensions = { ...(full.data.extensions ?? {}), regex_scripts: converted };
       await saveCharacter(full);
@@ -447,7 +448,7 @@ function toTHPersona(p: any): any {
 
 export function getPersona(id = 'current'): any {
   const p = findPersona(id);
-  if (!p) throw Error(`未找到 persona '${id}'`);
+  if (!p) throw Error(t`Persona '${id}' not found`);
   return toTHPersona(p);
 }
 
@@ -468,7 +469,7 @@ export async function createPersona(name: string, persona: any = {}): Promise<st
 
 export async function replacePersona(id: string, persona: any): Promise<void> {
   const p = findPersona(id);
-  if (!p) throw Error(`未找到 persona '${id}'`);
+  if (!p) throw Error(t`Persona '${id}' not found`);
   const list = (st.settings?.personas ?? []).map(x => (x.avatar === p.avatar ? { ...x, ...defaultsDeep(omit(persona, ['avatar', 'avatar_id', 'is_default']), {}) } : x));
   if (persona.avatar instanceof Blob) await api.uploadUserAvatar(persona.avatar, p.avatar);
   await writePersonas(list);

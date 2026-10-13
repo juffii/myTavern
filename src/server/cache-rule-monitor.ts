@@ -9,7 +9,7 @@ export function cacheDocumentFingerprint(html: string): string {
   const cleaned = html.replace(/<(script|style|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
   const main = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(cleaned)?.[1] ?? cleaned;
   const text = decode(main.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
-  if (text.length < 100 || !/(?:cach|缓存)/i.test(text) || /(?:just a moment|verify you are human)/i.test(text)) throw new Error('文档内容不足或被访问验证页替代');
+  if (text.length < 100 || !/(?:cach|缓存)/i.test(text) || /(?:just a moment|verify you are human)/i.test(text)) throw new Error('The document is too short or was replaced by a verification page');
   return createHash('sha256').update(text).digest('hex');
 }
 
@@ -42,7 +42,7 @@ export class CacheRuleMonitor {
   acknowledgeReviewed(ids: CacheSourceId[]) {
     for (const id of ids) {
       const check = this.data.sources[id];
-      if (!Object.hasOwn(CACHE_RULE_SOURCES, id) || !check?.fingerprint || check.error) throw new Error(`来源 ${id} 尚无成功检查结果，不能确认复核`);
+      if (!Object.hasOwn(CACHE_RULE_SOURCES, id) || !check?.fingerprint || check.error) throw new Error(`Source ${id} has no successful check yet, so the review can't be confirmed`);
     }
     for (const id of ids) delete this.data.sources[id]!.changedAt;
     this.save(); return this.status();
@@ -74,13 +74,13 @@ export class CacheRuleMonitor {
           const response = await this.fetcher(CACHE_RULE_SOURCES[id].url, { signal: AbortSignal.timeout(15000), headers: { Accept: 'text/html, text/plain' } });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const reader = response.body?.getReader();
-          if (!reader) throw new Error('文档响应为空');
+          if (!reader) throw new Error('The document response is empty');
           const decoder = new TextDecoder(); let html = '', bytes = 0;
           try {
             for (;;) {
               const { value, done } = await reader.read(); if (done) break;
               bytes += value.byteLength;
-              if (bytes > 4 * 1024 * 1024) throw new Error('文档超过 4 MB 限制');
+              if (bytes > 4 * 1024 * 1024) throw new Error('The document is over the 4 MB limit');
               html += decoder.decode(value, { stream: true });
             }
             html += decoder.decode();

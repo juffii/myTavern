@@ -3,6 +3,7 @@ import { cloneDeep, get as lodashGet, has, inRange, isPlainObject, mergeWith, ra
 import { promptState as st, chat, chatMetadata, extensionSettings } from '../state';
 import { characterTH, presetTH, persist, runtime } from './scripts';
 import { _getCurrentMessageId, _getIframeName, _getScriptId } from './frame';
+import { t } from '../../i18n';
 
 type Win = Window & Record<string, any>;
 
@@ -37,7 +38,7 @@ export function getVariablesWithoutClone(option: VariableOption): Record<string,
     case 'message': {
       const msgs = chat();
       const id = option.message_id === undefined || option.message_id === 'latest' ? -1 : option.message_id;
-      if (!inRange(id, -msgs.length, msgs.length)) throw Error(`提供的消息楼层号 '${option.message_id}' 超出了范围 [${-msgs.length}, ${msgs.length})`);
+      if (!inRange(id, -msgs.length, msgs.length)) throw Error(t`The message id '${option.message_id}' is out of range [${-msgs.length}, ${msgs.length})`);
       const m = option.message_id === undefined || option.message_id === 'latest' ? msgs.filter(x => !x.is_system).at(id) : msgs.at(id);
       const v = Array.isArray(m?.variables) ? m.variables[m?.swipe_id ?? 0] : m?.variables?.[m?.swipe_id ?? 0];
       return v ?? {};
@@ -53,7 +54,7 @@ export function getVariablesWithoutClone(option: VariableOption): Record<string,
     case 'global':
       return extensionSettings().variables.global;
     case 'script': {
-      if (!option.script_id) throw Error('获取变量失败, 未指定 script_id');
+      if (!option.script_id) throw Error(t('Could not get the variables: no script_id given'));
       return runtime.data(option.script_id);
     }
     case 'extension':
@@ -71,7 +72,7 @@ export function replaceVariables(variables: Record<string, any>, option: Variabl
     case 'message': {
       const msgs = chat();
       const id = option.message_id === undefined || option.message_id === 'latest' ? -1 : option.message_id;
-      if (!inRange(id, -msgs.length, msgs.length)) throw Error(`提供的消息楼层号 '${option.message_id}' 超出了范围 (${-msgs.length}, ${msgs.length})`);
+      if (!inRange(id, -msgs.length, msgs.length)) throw Error(t`The message id '${option.message_id}' is out of range (${-msgs.length}, ${msgs.length})`);
       const m = msgs.at(id) as Record<string, any>;
       if (!has(m, 'variables')) m.variables = times(m.swipes?.length ?? 1, () => ({}));
       if (isPlainObject(m.variables)) m.variables = range(0, m.swipes?.length ?? 1).map(i => m.variables[i] ?? {});
@@ -86,7 +87,7 @@ export function replaceVariables(variables: Record<string, any>, option: Variabl
     }
     case 'character': {
       const th = characterTH();
-      if (!th) throw new Error('当前没有打开角色卡，保存角色卡变量失败');
+      if (!th) throw new Error(t('No character card is open, so the character variables could not be saved'));
       th.variables = variables;
       persist('character');
       break;
@@ -103,7 +104,7 @@ export function replaceVariables(variables: Record<string, any>, option: Variabl
       saveSettingsDebounced();
       break;
     case 'script':
-      if (!option.script_id) throw Error('保存变量失败, 未指定 script_id');
+      if (!option.script_id) throw Error(t('Could not save the variables: no script_id given'));
       runtime.setData(option.script_id, variables);
       break;
     case 'extension':

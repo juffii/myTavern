@@ -14,7 +14,7 @@ export class ChatCompletionService {
   static async presetToGeneratePayload(preset: Record<string, any>, overridePreset: Record<string, any> = {}, overridePayload: Record<string, any> = {}) {
     if (!preset || typeof preset !== 'object') throw new Error('Invalid preset: must be an object');
     const p = { ...preset, ...overridePreset }, payload: Record<string, any> = {};
-    const fields: Record<string, string> = { temperature: 'temperature', top_p: 'top_p', top_k: 'top_k', frequency_penalty: 'frequency_penalty', presence_penalty: 'presence_penalty', openai_max_tokens: 'max_tokens', stream_openai: 'stream', seed: 'seed', reasoning_effort: 'reasoning_effort', verbosity: 'verbosity', custom_url: 'custom_url', custom_prompt_post_processing: 'custom_prompt_post_processing', n: 'n', stop: 'stop' };
+    const fields: Record<string, string> = { temperature: 'temperature', top_p: 'top_p', top_k: 'top_k', min_p: 'min_p', top_a: 'top_a', repetition_penalty: 'repetition_penalty', openrouter_middleout: 'middleout', frequency_penalty: 'frequency_penalty', presence_penalty: 'presence_penalty', openai_max_tokens: 'max_tokens', stream_openai: 'stream', seed: 'seed', reasoning_effort: 'reasoning_effort', verbosity: 'verbosity', custom_url: 'custom_url', custom_prompt_post_processing: 'custom_prompt_post_processing', n: 'n', stop: 'stop' };
     for (const [from, to] of Object.entries(fields)) if (p[from] !== undefined) payload[to] = p[from];
     return this.createRequestData({ ...payload, ...overridePayload });
   }

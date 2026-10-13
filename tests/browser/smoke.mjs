@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-await import('./prepare.ts');
+const { prepareFixture } = await import('./prepare.ts');
+const { stDir, appDir } = await prepareFixture('data/browser-refactor');
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, ST_DATA_DIR: path.resolve('data/browser-refactor/st'), MYTAVERN_DATA_DIR: path.resolve('data/browser-refactor/app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' },
+  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: appDir, MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' },
 });
 let browser;
 try {
@@ -26,7 +27,7 @@ const executablePath = process.env.BROWSER_EXECUTABLE || [
 ].find(p => fs.existsSync(p));
 if (!executablePath) throw new Error('Set BROWSER_EXECUTABLE to an installed Chromium browser');
 browser = await chromium.launch({ executablePath, headless: true });
-const page = await browser.newPage({ viewport: { width: 1400, height: 960 } });
+const page = await browser.newPage({ viewport: { width: 1400, height: 960 }, locale: 'en-US' });
 await page.addInitScript(() => localStorage.setItem('mytavern:wiSortRule', JSON.stringify('depth-asc')));
 const errors = [];
 page.on('pageerror', e => errors.push(String(e)));
@@ -34,8 +35,11 @@ page.on('console', m => { if (m.type() === 'error') console.log('Browser console
 page.on('response', async r => { if (r.status() >= 400) console.log('HTTP:', r.url(), r.status(), r.request().method() === 'HEAD' ? '(HEAD)' : (await r.text().catch(() => '')).slice(0, 300)); });
 try {
   const bootstrap = await fetch(`${url}/api/bootstrap`).then(r => r.json());
-  assert.equal(path.resolve(bootstrap.st.dir), path.resolve('data/browser-refactor/st'), 'Refusing to modify non-fixture data');
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock' }) });
+  assert.equal(path.resolve(bootstrap.st.dir), stDir, 'Refusing to modify non-fixture data');
+  // no background compression: its job writes ids and state into the chat while later checks expect it unchanged
+  const settings = await fetch(`${url}/api/settings`).then(r => r.json());
+  const extensionSettings = { ...(settings.extensionSettings ?? {}), context_manager: { ...settings.extensionSettings?.context_manager, compression: { enabled: false } } };
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', extensionSettings }) });
   await page.goto(url);
   await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
   const tokenizerResult = await page.evaluate(async () => {
@@ -115,14 +119,14 @@ try {
   await page.locator('#world_editor_select').selectOption('TestWorld');
   assert.equal(await page.locator('#world_info_sort_order').inputValue(), 'priority', 'Retired depth sorting falls back to priority');
   const worldEntry = page.locator('.world_entry[data-uid="0"]');
-  const worldPosition = worldEntry.getByLabel('插入位置', { exact: true });
-  const worldRole = worldEntry.getByLabel('插入身份', { exact: true });
-  const worldDepth = worldEntry.getByLabel('插入深度', { exact: true });
-  const worldLifecycle = worldEntry.getByLabel('生命周期', { exact: true });
+  const worldPosition = worldEntry.getByLabel('Position', { exact: true });
+  const worldRole = worldEntry.getByLabel('Insertion role', { exact: true });
+  const worldDepth = worldEntry.getByLabel('Insertion depth', { exact: true });
+  const worldLifecycle = worldEntry.getByLabel('Lifespan', { exact: true });
   assert.equal(await worldPosition.inputValue(), '4');
   assert.equal(await worldDepth.inputValue(), '4');
   assert.equal(await worldLifecycle.inputValue(), 'turn');
-  assert.deepEqual(await worldRole.locator('option').allTextContents(), ['系统 ⚙️', '用户 👤', 'AI 🤖']);
+  assert.deepEqual(await worldRole.locator('option').allTextContents(), ['System ⚙️', 'User 👤', 'AI 🤖']);
   assert(await worldRole.isVisible());
   await worldPosition.selectOption('0');
   assert.equal(await worldDepth.isVisible(), false);
@@ -131,13 +135,16 @@ try {
   for (const [depth, roleValue, role] of [[0, '0', 'system'], [1, '1', 'user'], [2, '2', 'assistant']]) {
     await worldDepth.fill(String(depth));
     await worldRole.selectOption(roleValue);
-    let entry;
+    // saved, and in the page's own copy of the book (updated once the save returns), which the preview uses
+    let entry, shown;
     for (let i = 0; i < 50; i++) {
       entry = await fetch(`${url}/api/worlds/TestWorld`).then(r => r.json()).then(book => book.entries['0']);
-      if (entry.depth === depth && String(entry.role) === roleValue) break;
+      shown = await page.evaluate(async () => (await window.SillyTavern.getContext().loadWorldInfo('TestWorld'))?.entries['0']);
+      if ([entry, shown].every(e => e?.depth === depth && String(e?.role) === roleValue)) break;
       await page.waitForTimeout(100);
     }
     assert.equal(entry.depth, depth); assert.equal(entry.role, Number(roleValue));
+    assert.equal(shown.depth, depth); assert.equal(shown.role, Number(roleValue));
     // Preview a new turn so the changed fields apply; the existing turn keeps its snapshot.
     const preview = await page.evaluate(async () => {
       const ctx = window.SillyTavern.getContext();

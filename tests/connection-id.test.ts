@@ -9,6 +9,13 @@ describe('connection identity', () => {
       upstream: 'Amazon Bedrock', upstreamFixed: true, upstreamOpen: false, routeName: 'openrouter>amazon bedrock', canonicalModel: 'claude-sonnet-4.5',
     });
     expect(identifyConnection({ baseUrl: 'https://openrouter.ai/api/v1' }, 'x').upstreamOpen).toBe(true);
+    // the panel's provider routing fixes the upstream the same way: one provider, no fallbacks
+    const panel = { baseUrl: 'https://openrouter.ai/api/v1', openrouterProviders: ['Amazon Bedrock'], openrouterAllowFallbacks: false };
+    expect(identifyConnection(panel, 'anthropic/claude-sonnet-4.5')).toMatchObject({ upstreamFixed: true, routeName: 'openrouter>amazon bedrock' });
+    expect(identifyConnection({ ...panel, openrouterAllowFallbacks: true }, 'x').upstreamFixed).toBe(false);
+    expect(identifyConnection({ ...panel, openrouterProviders: ['Amazon Bedrock', 'Anthropic'] }, 'x').upstreamFixed).toBe(false);
+    expect(identifyConnection({ ...panel, openrouterUseFallback: true }, 'x').upstreamFixed).toBe(false);
+    expect(identifyConnection({ ...panel, excludeBody: ['provider'] }, 'x').upstreamFixed).toBe(false);
     expect(identifyConnection({ provider: 'anthropic', baseUrl: 'https://api.minimax.io/anthropic' }, 'MiniMax-M2.7')).toMatchObject({ service: 'minimax', routeName: 'minimax@anthropic', protocolSupported: true });
     expect(identifyConnection({ source: 'deepseek', baseUrl: 'https://proxy.test/v1' })).toMatchObject({ service: 'deepseek', matchedBy: 'source' });
     expect(identifyConnection({ provider: 'anthropic', baseUrl: 'https://proxy.test' })).toMatchObject({ service: 'anthropic', matchedBy: 'protocol' });

@@ -3,6 +3,13 @@ import path from 'node:path';
 
 export interface ServerConfig {
   allowKeysExposure?: boolean;
+  /**
+   * let AI tools run commands on this computer (each asks the user first unless the permission mode is
+   * bypass); off by default: any script in the page, a card's included, can reach the server
+   */
+  allowShell: boolean;
+  /** the shell commands run in; default bash (Git Bash on Windows), else PowerShell / sh */
+  shellPath?: string;
   port: number;
   host: string;
   /** password for the whole UI and API (HTTP basic auth); required when host is not loopback */
@@ -13,8 +20,6 @@ export interface ServerConfig {
   stRootDir: string;
   /** myTavern's own data (settings, backups) */
   dataDir: string;
-  /** write chats back into the ST directory (otherwise into dataDir/chats) */
-  writeToST: boolean;
   /**
    * terminal log of generations: summary = one line each, with the full prompt and response in
    * dataDir/logs/generations; full = the prompt and response in the terminal too; off = nothing
@@ -69,6 +74,9 @@ export function loadConfig(): ServerConfig {
   const stRootDir = process.env.ST_ROOT_DIR || (isSTRoot(file.stRootDir ?? '') ? file.stRootDir! : detectSTRoot(stDataDir));
   const cfg: ServerConfig = {
     allowKeysExposure: file.allowKeysExposure ?? false,
+    // MYTAVERN_ALLOW_SHELL=1: the browser tests turn it on for their own server
+    allowShell: process.env.MYTAVERN_ALLOW_SHELL === '1' || file.allowShell === true,
+    ...(file.shellPath ? { shellPath: String(file.shellPath) } : {}),
     port: Number(process.env.MYTAVERN_PORT ?? file.port ?? 8100),
     host: file.host ?? '127.0.0.1',
     // MYTAVERN_AUTH=off: the browser tests start their own local server
@@ -76,7 +84,6 @@ export function loadConfig(): ServerConfig {
     stDataDir,
     stRootDir,
     dataDir: path.resolve(ROOT, process.env.MYTAVERN_DATA_DIR || file.dataDir || 'data'),
-    writeToST: file.writeToST ?? true,
     logGenerations: (['summary', 'full', 'off'] as const).find(v => v === (process.env.MYTAVERN_LOG ?? file.logGenerations)) ?? 'summary',
   };
   if (!fs.existsSync(CONFIG_PATH) && !process.env.ST_DATA_DIR) {

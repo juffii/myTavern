@@ -1,4 +1,4 @@
-import type { PresetPrompt, WorldEntry } from '../st/types';
+import type { PresetPrompt, Role, WorldEntry } from '../st/types';
 
 /** Lifecycle never chooses a position: in-chat prompts and scanned green entries use it. */
 export type Lifecycle = 'persistent' | 'turn';
@@ -14,6 +14,8 @@ export function setLifecycle(entry: Configured, lifecycle: string): void {
   if (Object.keys(own).length) entry.mytavern = own;
   else delete entry.mytavern;
 }
+
+export const roleFromNumber = (n: unknown): Role => (n === 1 || n === '1' ? 'user' : n === 2 || n === '2' ? 'assistant' : 'system');
 
 export const messageDepth = (value: unknown, fallback = 0): number => {
   const n = value == null ? fallback : Number(value);

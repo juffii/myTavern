@@ -68,7 +68,7 @@ describe('regex management', () => {
     expect(result.every(s => s.id !== 'a')).toBe(true);
     expect(result[0].extra).toEqual({ preserved: true });
     expect(importRegexScripts(script('unique'))[0].id).toBe('unique');
-    expect(() => importRegexScripts([script('ok'), null])).toThrow('第 2 项');
+    expect(() => importRegexScripts([script('ok'), null])).toThrow('Item 2');
     expect(() => importRegexScripts({ name: 'preset', global: [] })).toThrow();
     expect(() => importRegexScripts({ ...script('bad'), placement: '2' })).toThrow();
   });

@@ -12,29 +12,30 @@ import { pricingStore } from '../st/context-manager';
 import { DEFAULT_BILLING, findModelPrice, type BillingDefault, type BillingMode, type CatalogModel, type CatalogPage, type ModelPrice, type PricingFile } from '@core/context/pricing';
 import { shownModel, type UsageRecord } from '@core/context/usage';
 import { NumberInput, Section, Switch, fmtPrice, fmtTime, useContextManager } from './context-kit';
+import { t } from '../i18n';
 
 const MODES: Array<{ value: BillingMode; label: string; hint: string }> = [
-  { value: 'response', label: '返回模型', hint: '按服务商返回的实际模型计价（路由、别名时更准确）' },
-  { value: 'request', label: '请求模型', hint: '按请求中填写的模型计价' },
-  { value: 'reported', label: '服务商报告', hint: '使用服务商报告的费用（OpenRouter），没有时按返回模型计价' },
+  { value: 'response', label: 'Returned model', hint: 'Priced by the model the provider says it used (more accurate with routing and aliases)' },
+  { value: 'request', label: 'Requested model', hint: 'Priced by the model named in the request' },
+  { value: 'reported', label: 'Reported by the provider', hint: 'Uses the cost the provider reports (OpenRouter), otherwise priced by the returned model' },
 ];
 
 const PROVIDER_NAMES: Record<string, string> = {
-  anthropic: 'Anthropic · Claude', openai: 'OpenAI · GPT / o 系列', google: 'Google · Gemini',
+  anthropic: 'Anthropic · Claude', openai: 'OpenAI · GPT / o series', google: 'Google · Gemini',
   deepseek: 'DeepSeek', xai: 'xAI · Grok', mistral: 'Mistral', moonshotai: 'Moonshot · Kimi',
-  alibaba: '阿里 · Qwen', zhipuai: '智谱 · GLM', minimax: 'MiniMax', xiaomi: '小米 · MiMo', stepfun: '阶跃 · Step',
+  alibaba: 'Alibaba · Qwen', zhipuai: 'Zhipu · GLM', minimax: 'MiniMax', xiaomi: 'Xiaomi · MiMo', stepfun: 'StepFun · Step', other: 'Other',
 };
-const providerName = (id: string) => PROVIDER_NAMES[id] || id;
+const providerName = (id: string) => (PROVIDER_NAMES[id] ? t(PROVIDER_NAMES[id]) : id);
 const priceProvider = (m: ModelPrice) => m.provider || (m.id.includes('/') ? m.id.split('/')[0] :
   /^claude-/i.test(m.id) ? 'anthropic' : /^(gpt-|o[134](?:-|$))/i.test(m.id) ? 'openai' :
-  /^gemini-/i.test(m.id) ? 'google' : /^deepseek-/i.test(m.id) ? 'deepseek' : '其他');
+  /^gemini-/i.test(m.id) ? 'google' : /^deepseek-/i.test(m.id) ? 'deepseek' : 'other');
 
 function PricePagination({ page, total, size, onChange }: { page: number; total: number; size: number; onChange: (page: number) => void }) {
   const pages = Math.max(1, Math.ceil(total / size));
   return <div className="mt-ctx-price-pagination">
-    <small className="mt-faint">共 {total} 个 · 第 {page + 1} / {pages} 页</small>
-    <button type="button" className="menu_button" disabled={page === 0} onClick={() => onChange(page - 1)}>上一页</button>
-    <button type="button" className="menu_button" disabled={page + 1 >= pages} onClick={() => onChange(page + 1)}>下一页</button>
+    <small className="mt-faint">{t`${total} in all · page ${page + 1} / ${pages}`}</small>
+    <button type="button" className="menu_button" disabled={page === 0} onClick={() => onChange(page - 1)}>{t('Previous page')}</button>
+    <button type="button" className="menu_button" disabled={page + 1 >= pages} onClick={() => onChange(page + 1)}>{t('Next page')}</button>
   </div>;
 }
 
@@ -43,10 +44,10 @@ async function persist(change: (p: PricingFile) => PricingFile, done?: string): 
   if (!current) return false;
   try {
     await pricingStore.save(change(structuredClone(current)));
-    if (done) notify('success', done, '成本定价');
+    if (done) notify('success', done, t('Pricing'));
     return true;
   } catch (err) {
-    notify('error', (err as Error).message, '保存定价失败');
+    notify('error', (err as Error).message, t('Could not save pricing'));
     return false;
   }
 }
@@ -68,30 +69,30 @@ function BillingDefaults({ pricing }: { pricing: PricingFile }) {
       else defaults[id] = d;
     }
     return { ...p, currency: draft.currency || '$', rate: draft.rate || 1, defaults };
-  }, '已保存计费默认配置');
+  }, t('Billing defaults saved'));
   return (
-    <Section title="计费默认配置" sub="设置各连接的默认倍率与计费模式。倍率用于中转站等按官方价格乘以系数计费的情况。" actions={
-      <button type="button" className={`menu_button mt-ctx-primary ${dirty ? '' : 'disabled'}`} disabled={!dirty} onClick={save}>保存</button>
+    <Section title={t('Billing defaults')} sub={t('The default multiplier and billing mode for each connection. The multiplier is for relays and the like that bill the official price times a factor.')} actions={
+      <button type="button" className={`menu_button mt-ctx-primary ${dirty ? '' : 'disabled'}`} disabled={!dirty} onClick={save}>{t('Save')}</button>
     }>
       <div className="mt-ctx-table-wrap">
         <table className="mt-ctx-table mt-ctx-form-table">
-          <thead><tr><th>连接</th><th>默认倍率</th><th>计费模式</th></tr></thead>
+          <thead><tr><th>{t('Connection')}</th><th>{t('Default multiplier')}</th><th>{t('Billing mode')}</th></tr></thead>
           <tbody>
             {profiles.map(p => (
               <tr key={p.id}>
                 <td><b>{p.name}</b> <small className="mt-faint">{p.model}</small></td>
                 <td><NumberInput value={draft.defaults[p.id]?.multiplier ?? 1} min={0} step={0.1} onCommit={v => set(p.id, { multiplier: v })} /></td>
                 <td>
-                  <select className="text_pole" value={draft.defaults[p.id]?.mode ?? 'response'} title={MODES.find(m => m.value === (draft.defaults[p.id]?.mode ?? 'response'))?.hint} onChange={e => set(p.id, { mode: e.target.value as BillingMode })}>
-                    {MODES.map(m => <option key={m.value} value={m.value} title={m.hint}>{m.label}</option>)}
+                  <select className="text_pole" value={draft.defaults[p.id]?.mode ?? 'response'} title={t(MODES.find(m => m.value === (draft.defaults[p.id]?.mode ?? 'response'))?.hint ?? '')} onChange={e => set(p.id, { mode: e.target.value as BillingMode })}>
+                    {MODES.map(m => <option key={m.value} value={m.value} title={t(m.hint)}>{t(m.label)}</option>)}
                   </select>
                 </td>
               </tr>
             ))}
             <tr>
-              <td><b>显示货币</b> <small className="mt-faint">价目按美元填写，显示时按汇率换算</small></td>
-              <td><input className="text_pole mt-num" value={draft.currency} maxLength={4} aria-label="货币符号" onChange={e => setDraft(d => ({ ...d, currency: e.target.value }))} /></td>
-              <td><span className="mt-ctx-inline">汇率 <NumberInput value={draft.rate} min={0} step={0.01} onCommit={v => setDraft(d => ({ ...d, rate: v }))} /> / 美元</span></td>
+              <td><b>{t('Display currency')}</b> <small className="mt-faint">{t('Prices are entered in US dollars and converted at the rate for display')}</small></td>
+              <td><input className="text_pole mt-num" value={draft.currency} maxLength={4} aria-label={t('Currency symbol')} onChange={e => setDraft(d => ({ ...d, currency: e.target.value }))} /></td>
+              <td><span className="mt-ctx-inline">{t('Rate')} <NumberInput value={draft.rate} min={0} step={0.01} onCommit={v => setDraft(d => ({ ...d, rate: v }))} /> {t('/ USD')}</span></td>
             </tr>
           </tbody>
         </table>
@@ -109,33 +110,33 @@ function SyncCard({ pricing, onPick }: { pricing: PricingFile; onPick: () => voi
     try { await action(); } catch (err) { notify('error', (err as Error).message, label); }
     setBusy('');
   };
-  const sync = () => run('同步', async () => {
+  const sync = () => run('sync', async () => {
     const r = await api.syncPricing();
     pricingStore.adopt(r);
-    notify('success', `已同步：更新 ${r.updated} 个，新增 ${r.added} 个模型价格`, 'models.dev');
+    notify('success', t`Synced: ${r.updated} model prices updated, ${r.added} added`, 'models.dev');
   });
-  const reload = () => run('重新加载', async () => {
+  const reload = () => run('reload', async () => {
     pricingStore.adopt(await api.reloadPricing());
-    notify('success', '已重新读取本地定价文件', '成本定价');
+    notify('success', t('Reloaded the local pricing file'), t('Pricing'));
   });
   return (
-    <Section title="自动同步 models.dev 定价" sub="开启后，myTavern 会在启动时和每天拉取所选模型的最新价格，并保存到本地定价文件。" className="mt-ctx-sync" actions={
-      <Switch label={pricing.sync.auto ? '已开启' : '已关闭'} checked={pricing.sync.auto} onChange={v => void persist(p => ({ ...p, sync: { ...p.sync, auto: v } }))} />
+    <Section title={t('Sync models.dev pricing automatically')} sub={t('When on, myTavern fetches the latest prices of the selected models at startup and every day, and saves them to the local pricing file.')} className="mt-ctx-sync" actions={
+      <Switch label={pricing.sync.auto ? t('On') : t('Off')} checked={pricing.sync.auto} onChange={v => void persist(p => ({ ...p, sync: { ...p.sync, auto: v } }))} />
     }>
       <div className="mt-ctx-sync-info">
-        <small className="mt-faint">上次同步：{pricing.sync.lastSync ? fmtTime(pricing.sync.lastSync, true) : '从未同步'}</small>
-        <span className="mt-ctx-inline"><small className="mt-faint">常用模型：</small><Switch label={pricing.sync.common ? '已开启' : '已关闭'} checked={pricing.sync.common} title="同步时为最近 30 天用过、还没有定价的模型添加 models.dev 价格" onChange={v => void persist(p => ({ ...p, sync: { ...p.sync, common: v } }))} /></span>
+        <small className="mt-faint">{t`Last sync: ${pricing.sync.lastSync ? fmtTime(pricing.sync.lastSync, true) : t('never synced')}`}</small>
+        <span className="mt-ctx-inline"><small className="mt-faint">{t('Common models:')}</small><Switch label={pricing.sync.common ? t('On') : t('Off')} checked={pricing.sync.common} title={t('When syncing, add models.dev prices for models used in the last 30 days that have no pricing yet')} onChange={v => void persist(p => ({ ...p, sync: { ...p.sync, common: v } }))} /></span>
       </div>
-      {pricing.sync.lastError ? <small className="mt-err">上次同步失败：{pricing.sync.lastError}</small> : null}
+      {pricing.sync.lastError ? <small className="mt-err">{t`Last sync failed: ${pricing.sync.lastError}`}</small> : null}
       <div className="mt-ctx-filepath">
-        <small className="mt-faint">本地定价文件</small>
+        <small className="mt-faint">{t('Local pricing file')}</small>
         <code>{pricingStore.path}</code>
       </div>
       <div className="mt-ctx-sync-actions">
-        <button type="button" className="menu_button menu_button_icon" onClick={() => void api.openPricingFolder().catch(err => notify('error', (err as Error).message))}><i className="fa-regular fa-folder-open"></i><span>打开目录</span></button>
-        <button type="button" className={`menu_button menu_button_icon ${busy ? 'disabled' : ''}`} onClick={() => !busy && void reload()}><i className={`fa-solid fa-rotate ${busy === '重新加载' ? 'fa-spin' : ''}`}></i><span>重新加载文件</span></button>
-        <button type="button" className="menu_button menu_button_icon" onClick={onPick}><i className="fa-solid fa-sliders"></i><span>选择模型</span></button>
-        <button type="button" className={`menu_button menu_button_icon mt-ctx-primary ${busy ? 'disabled' : ''}`} onClick={() => !busy && void sync()}><i className={`fa-solid fa-arrows-rotate ${busy === '同步' ? 'fa-spin' : ''}`}></i><span>立即同步</span></button>
+        <button type="button" className="menu_button menu_button_icon" onClick={() => void api.openPricingFolder().catch(err => notify('error', (err as Error).message))}><i className="fa-regular fa-folder-open"></i><span>{t('Open folder')}</span></button>
+        <button type="button" className={`menu_button menu_button_icon ${busy ? 'disabled' : ''}`} onClick={() => !busy && void reload()}><i className={`fa-solid fa-rotate ${busy === 'reload' ? 'fa-spin' : ''}`}></i><span>{t('Reload file')}</span></button>
+        <button type="button" className="menu_button menu_button_icon" onClick={onPick}><i className="fa-solid fa-sliders"></i><span>{t('Select models')}</span></button>
+        <button type="button" className={`menu_button menu_button_icon mt-ctx-primary ${busy ? 'disabled' : ''}`} onClick={() => !busy && void sync()}><i className={`fa-solid fa-arrows-rotate ${busy === 'sync' ? 'fa-spin' : ''}`}></i><span>{t('Sync now')}</span></button>
       </div>
     </Section>
   );
@@ -182,38 +183,38 @@ function CatalogPicker({ pricing, onClose, initialQuery = '' }: { pricing: Prici
     setSaving(true);
     const now = Date.now();
     const rows: ModelPrice[] = [...picked.values()].map(c => ({ id: c.id, name: c.name, provider: c.provider, input: c.input, output: c.output, ...(c.cacheRead !== undefined ? { cacheRead: c.cacheRead } : {}), ...(c.cacheWrite !== undefined ? { cacheWrite: c.cacheWrite } : {}), source: 'models.dev', updatedAt: now }));
-    if (await persist(p => ({ ...p, models: [...p.models, ...rows.filter(r => !p.models.some(m => m.id.toLowerCase() === r.id.toLowerCase()))] }), `已添加 ${rows.length} 个模型`)) onClose();
+    if (await persist(p => ({ ...p, models: [...p.models, ...rows.filter(r => !p.models.some(m => m.id.toLowerCase() === r.id.toLowerCase()))] }), t`Added ${rows.length} models`)) onClose();
     else setSaving(false);
   };
   return (
-    <Modal title="从 models.dev 选择模型" onClose={onClose} className="mt-ctx-picker-modal" footer={
+    <Modal title={t('Choose models from models.dev')} onClose={onClose} className="mt-ctx-picker-modal" footer={
       <>
-        <button type="button" className="menu_button mt-ctx-primary" disabled={!picked.size || saving} onClick={() => void add()}>{saving ? '正在添加…' : picked.size ? `添加 ${picked.size} 个模型` : '添加所选模型'}</button>
-        <button type="button" className="menu_button" disabled={saving} onClick={onClose}>取消</button>
+        <button type="button" className="menu_button mt-ctx-primary" disabled={!picked.size || saving} onClick={() => void add()}>{saving ? t('Adding…') : picked.size ? t`Add ${picked.size} models` : t('Add selected models')}</button>
+        <button type="button" className="menu_button" disabled={saving} onClick={onClose}>{t('Cancel')}</button>
       </>
     }>
       <div className="mt-ctx-root mt-ctx-picker">
         <div className="mt-ctx-filters">
-          <input className="text_pole" placeholder="搜索模型或服务商，如 claude sonnet、openrouter gemini" value={query} onChange={e => { setQuery(e.target.value); setPage(0); }} autoFocus aria-label="搜索 models.dev" />
-          <select className="text_pole" value={provider} aria-label="筛选目录服务商" onChange={e => { setProvider(e.target.value); setPage(0); }}>
-            <option value="">全部服务商</option>
+          <input className="text_pole" placeholder={t('Search models or providers, e.g. claude sonnet, openrouter gemini')} value={query} onChange={e => { setQuery(e.target.value); setPage(0); }} autoFocus aria-label={t('Search models.dev')} />
+          <select className="text_pole" value={provider} aria-label={t('Filter catalog providers')} onChange={e => { setProvider(e.target.value); setPage(0); }}>
+            <option value="">{t('All providers')}</option>
             {catalog.providers.map(p => <option key={p} value={p}>{providerName(p)}</option>)}
           </select>
         </div>
-        <small className="mt-hint">价格为每百万 tokens 的美元价格；优先显示模型制造商的报价。离线时使用上次缓存或内置目录。已添加模型可在定价表中编辑。</small>
+        <small className="mt-hint">{t('Prices are US dollars per million tokens, preferring the model maker\'s prices. Offline, the last cached or built-in catalog is used. Added models can be edited in the pricing table.')}</small>
         <div className="mt-ctx-sync-actions">
-          <button type="button" className="menu_button" disabled={loading || saving || !results.some(c => !has(c) && !picked.has(key(c)))} onClick={selectPage}>选择本页未添加模型</button>
-          <button type="button" className="menu_button" disabled={!picked.size || saving} onClick={() => setPicked(new Map())}>清空选择（{picked.size}）</button>
+          <button type="button" className="menu_button" disabled={loading || saving || !results.some(c => !has(c) && !picked.has(key(c)))} onClick={selectPage}>{t('Select models on this page not added yet')}</button>
+          <button type="button" className="menu_button" disabled={!picked.size || saving} onClick={() => setPicked(new Map())}>{t`Clear selection (${picked.size})`}</button>
         </div>
         {error ? <div className="info-block error">{error}</div> : null}
         <div className="mt-ctx-table-wrap">
           <table className="mt-ctx-table">
-            <thead><tr><th></th><th>模型</th><th>服务商</th><th className="mt-ctx-num">输入</th><th className="mt-ctx-num">输出</th><th className="mt-ctx-num">缓存命中</th><th className="mt-ctx-num">缓存创建</th></tr></thead>
+            <thead><tr><th></th><th>{t('Model')}</th><th>{t('Provider')}</th><th className="mt-ctx-num">{t('Input')}</th><th className="mt-ctx-num">{t('Output')}</th><th className="mt-ctx-num">{t('Cache hit')}</th><th className="mt-ctx-num">{t('Cache write')}</th></tr></thead>
             <tbody>
               {results.map(c => (
                 <tr key={`${c.provider}/${c.id}`} className={picked.has(key(c)) ? 'active' : ''} onClick={() => toggle(c)}>
-                  <td><input type="checkbox" checked={has(c) || picked.has(key(c))} disabled={has(c) || saving} readOnly aria-label={`选择 ${c.id}`} /></td>
-                  <td><code>{c.id}</code> <small className="mt-faint">{c.name}</small>{has(c) ? <span className="mt-ctx-badge">已添加</span> : null}</td>
+                  <td><input type="checkbox" checked={has(c) || picked.has(key(c))} disabled={has(c) || saving} readOnly aria-label={t`Select ${c.id}`} /></td>
+                  <td><code>{c.id}</code> <small className="mt-faint">{c.name}</small>{has(c) ? <span className="mt-ctx-badge">{t('Added')}</span> : null}</td>
                   <td className="mt-faint">{providerName(c.provider)}</td>
                   <td className="mt-ctx-num">{fmtPrice(c.input)}</td>
                   <td className="mt-ctx-num">{fmtPrice(c.output)}</td>
@@ -223,7 +224,7 @@ function CatalogPicker({ pricing, onClose, initialQuery = '' }: { pricing: Prici
               ))}
             </tbody>
           </table>
-          {!results.length ? <div className="mt-empty">{loading ? <><i className="fa-solid fa-spinner fa-spin"></i>正在读取 models.dev…</> : '没有匹配的模型'}</div> : null}
+          {!results.length ? <div className="mt-empty">{loading ? <><i className="fa-solid fa-spinner fa-spin"></i>{t('Reading models.dev…')}</> : t('No matching models')}</div> : null}
         </div>
         {!loading && !error ? <PricePagination page={page} total={catalog.total} size={size} onChange={setPage} /> : null}
       </div>
@@ -238,13 +239,13 @@ function PriceEditor({ row, onClose }: { row: ModelPrice | null; onClose: () => 
   const field = (key: 'input' | 'output' | 'cacheRead' | 'cacheWrite', label: string, optional = false) => (
     <label className="mt-ctx-field">
       <small>{label}</small>
-      <input className="text_pole" type="number" min={0} step={0.001} placeholder={optional ? '留空按输入价格' : '0'} value={d[key] ?? ''}
+      <input className="text_pole" type="number" min={0} step={0.001} placeholder={optional ? t('Empty = input price') : '0'} value={d[key] ?? ''}
         onChange={e => setD(x => ({ ...x, [key]: e.target.value === '' ? (optional ? undefined : 0) : Number(e.target.value) }))} />
     </label>
   );
   const save = async () => {
     const id = d.id.trim();
-    if (!id) { notify('warning', '请填写模型 ID'); return; }
+    if (!id) { notify('warning', t('Enter a model ID')); return; }
     const next: ModelPrice = { ...d, id, name: d.name?.trim() || undefined, updatedAt: Date.now() };
     const ok = await persist(p => {
       const others = p.models.filter(m => m !== p.models.find(x => x.id === row?.id) && m.id.toLowerCase() !== id.toLowerCase());
@@ -252,22 +253,22 @@ function PriceEditor({ row, onClose }: { row: ModelPrice | null; onClose: () => 
       const models = [...others];
       models.splice(at < 0 ? models.length : Math.min(at, models.length), 0, next);
       return { ...p, models };
-    }, row ? '已更新价格' : '已添加模型');
+    }, row ? t('Price updated') : t('Model added'));
     if (ok) onClose();
   };
   return (
-    <Modal title={row ? '编辑模型价格' : '添加模型价格'} onClose={onClose} footer={<><button type="button" className="menu_button mt-ctx-primary" onClick={() => void save()}>保存</button><button type="button" className="menu_button" onClick={onClose}>取消</button></>}>
+    <Modal title={row ? t('Edit model price') : t('Add model price')} onClose={onClose} footer={<><button type="button" className="menu_button mt-ctx-primary" onClick={() => void save()}>{t('Save')}</button><button type="button" className="menu_button" onClick={onClose}>{t('Cancel')}</button></>}>
       <div className="mt-ctx-root mt-ctx-editor">
-        <label className="mt-ctx-field"><small>模型 ID（请求或返回中的模型名；可用 * 通配，或 /正则/）</small><input className="text_pole" value={d.id} onChange={e => setD(x => ({ ...x, id: e.target.value }))} autoFocus placeholder="claude-sonnet-4-5" /></label>
-        <label className="mt-ctx-field"><small>显示名称</small><input className="text_pole" value={d.name ?? ''} onChange={e => setD(x => ({ ...x, name: e.target.value }))} placeholder="Claude Sonnet 4.5" /></label>
+        <label className="mt-ctx-field"><small>{t('Model ID (the model name in the request or response; * wildcards or /regex/ work)')}</small><input className="text_pole" value={d.id} onChange={e => setD(x => ({ ...x, id: e.target.value }))} autoFocus placeholder="claude-sonnet-4-5" /></label>
+        <label className="mt-ctx-field"><small>{t('Display name')}</small><input className="text_pole" value={d.name ?? ''} onChange={e => setD(x => ({ ...x, name: e.target.value }))} placeholder="Claude Sonnet 4.5" /></label>
         <div className="mt-ctx-editor-grid">
-          {field('input', '输入成本（$/百万 tokens）')}
-          {field('output', '输出成本（$/百万 tokens）')}
-          {field('cacheRead', '缓存命中（$/百万 tokens）', true)}
-          {field('cacheWrite', '缓存创建（$/百万 tokens）', true)}
+          {field('input', t('Input cost ($/1M tokens)'))}
+          {field('output', t('Output cost ($/1M tokens)'))}
+          {field('cacheRead', t('Cache hit ($/1M tokens)'), true)}
+          {field('cacheWrite', t('Cache write ($/1M tokens)'), true)}
         </div>
-        <Switch label="随 models.dev 同步更新" checked={d.source === 'models.dev'} onChange={v => setD(x => ({ ...x, source: v ? 'models.dev' : 'manual' }))} />
-        <small className="mt-hint">匹配时忽略大小写、服务商前缀（anthropic/…）、日期后缀和点与短横线的差别，所以 claude-sonnet-4-5 也匹配 anthropic/claude-sonnet-4.5 与 claude-sonnet-4-5-20250929。</small>
+        <Switch label={t('Update with models.dev syncs')} checked={d.source === 'models.dev'} onChange={v => setD(x => ({ ...x, source: v ? 'models.dev' : 'manual' }))} />
+        <small className="mt-hint">{t('Matching ignores case, provider prefixes (anthropic/…), date suffixes and dots versus dashes, so claude-sonnet-4-5 also matches anthropic/claude-sonnet-4.5 and claude-sonnet-4-5-20250929.')}</small>
       </div>
     </Modal>
   );
@@ -288,58 +289,58 @@ export function PricingTab({ records }: { records: UsageRecord[] }) {
     return (pricing?.models ?? []).filter(m => (!provider || priceProvider(m) === provider)
       && terms.every(t => `${m.id} ${m.name ?? ''} ${priceProvider(m)} ${providerName(priceProvider(m))}`.toLowerCase().includes(t)));
   }, [pricing, query, provider]);
-  if (!pricing) return <div className="mt-empty">{pricingStore.error ? <span className="mt-err">{pricingStore.error}</span> : <><i className="fa-solid fa-spinner fa-spin"></i>正在读取定价…</>}</div>;
+  if (!pricing) return <div className="mt-empty">{pricingStore.error ? <span className="mt-err">{pricingStore.error}</span> : <><i className="fa-solid fa-spinner fa-spin"></i>{t('Reading pricing…')}</>}</div>;
   const size = 30;
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / size) - 1));
   const visible = filtered.slice(currentPage * size, (currentPage + 1) * size);
   const providers = [...new Set(pricing.models.map(priceProvider))];
   const remove = async (row: ModelPrice) => {
-    if (await confirmPopup(`删除「${row.name || row.id}」的价格？`)) void persist(p => ({ ...p, models: p.models.filter(m => m.id !== row.id) }));
+    if (await confirmPopup(t`Delete the price of "${row.name || row.id}"?`)) void persist(p => ({ ...p, models: p.models.filter(m => m.id !== row.id) }));
   };
   return (
     <>
       <BillingDefaults pricing={pricing} />
       <SyncCard pricing={pricing} onPick={() => setPicking('')} />
-      <Section title="配置各模型的 Token 成本（每百万）" sub={`${pricing.models.length} 个模型 · 美元`} actions={
+      <Section title={t('Token cost per model (per million)')} sub={t`${pricing.models.length} models · USD`} actions={
         <>
-          <button type="button" className="menu_button menu_button_icon" onClick={() => setPicking('')}><i className="fa-solid fa-list-check"></i><span>从目录添加</span></button>
-          <button type="button" className="menu_button menu_button_icon mt-ctx-primary" onClick={() => setEditing(null)}><i className="fa-solid fa-plus"></i><span>手动添加</span></button>
+          <button type="button" className="menu_button menu_button_icon" onClick={() => setPicking('')}><i className="fa-solid fa-list-check"></i><span>{t('Add from catalog')}</span></button>
+          <button type="button" className="menu_button menu_button_icon mt-ctx-primary" onClick={() => setEditing(null)}><i className="fa-solid fa-plus"></i><span>{t('Add manually')}</span></button>
         </>
       }>
         {unpriced.length ? (
           <div className="info-block warning mt-ctx-unpriced">
-            <span>用过但没有定价的模型：</span>
-            {unpriced.slice(0, 8).map(m => <button key={m} type="button" className="mt-ctx-chip" title="在 models.dev 中查找" onClick={() => setPicking(m.replace(/^.*\//, ''))}>{m}</button>)}
+            <span>{t('Models used without pricing:')}</span>
+            {unpriced.slice(0, 8).map(m => <button key={m} type="button" className="mt-ctx-chip" title={t('Look up on models.dev')} onClick={() => setPicking(m.replace(/^.*\//, ''))}>{m}</button>)}
           </div>
         ) : null}
         <div className="mt-ctx-filters">
-          <input className="text_pole" value={query} placeholder="搜索模型 ID、名称或服务商" aria-label="搜索已配置模型" onChange={e => { setQuery(e.target.value); setPage(0); }} />
-          <select className="text_pole" value={provider} aria-label="筛选定价服务商" onChange={e => { setProvider(e.target.value); setPage(0); }}>
-            <option value="">全部服务商</option>
+          <input className="text_pole" value={query} placeholder={t('Search model IDs, names or providers')} aria-label={t('Search configured models')} onChange={e => { setQuery(e.target.value); setPage(0); }} />
+          <select className="text_pole" value={provider} aria-label={t('Filter pricing providers')} onChange={e => { setProvider(e.target.value); setPage(0); }}>
+            <option value="">{t('All providers')}</option>
             {providers.map(p => <option key={p} value={p}>{providerName(p)}</option>)}
           </select>
         </div>
         <div className="mt-ctx-table-wrap">
           <table className="mt-ctx-table mt-ctx-prices">
-            <thead><tr><th>模型</th><th>显示名称</th><th className="mt-ctx-num">输入成本</th><th className="mt-ctx-num">输出成本</th><th className="mt-ctx-num">缓存命中</th><th className="mt-ctx-num">缓存创建</th><th className="mt-ctx-num">操作</th></tr></thead>
+            <thead><tr><th>{t('Model')}</th><th>{t('Display name')}</th><th className="mt-ctx-num">{t('Input cost')}</th><th className="mt-ctx-num">{t('Output cost')}</th><th className="mt-ctx-num">{t('Cache hit')}</th><th className="mt-ctx-num">{t('Cache write')}</th><th className="mt-ctx-num">{t('Actions')}</th></tr></thead>
             <tbody>
               {visible.map(m => (
                 <tr key={m.id}>
-                  <td><code>{m.id}</code>{m.source === 'manual' ? <span className="mt-ctx-badge" title="手动价格，同步时不会被覆盖">手动</span> : null}</td>
+                  <td><code>{m.id}</code>{m.source === 'manual' ? <span className="mt-ctx-badge" title={t('A manual price, not overwritten by syncs')}>{t('Manual')}</span> : null}</td>
                   <td>{m.name || <span className="mt-faint">—</span>}</td>
                   <td className="mt-ctx-num">{fmtPrice(m.input)}</td>
                   <td className="mt-ctx-num">{fmtPrice(m.output)}</td>
                   <td className="mt-ctx-num">{fmtPrice(m.cacheRead)}</td>
                   <td className="mt-ctx-num">{fmtPrice(m.cacheWrite)}</td>
                   <td className="mt-ctx-num mt-ctx-nowrap">
-                    <button type="button" className="mt-ctx-icon" title="编辑" aria-label={`编辑 ${m.id}`} onClick={() => setEditing(m)}><i className="fa-solid fa-pen"></i></button>
-                    <button type="button" className="mt-ctx-icon mt-err" title="删除" aria-label={`删除 ${m.id}`} onClick={() => void remove(m)}><i className="fa-regular fa-trash-can"></i></button>
+                    <button type="button" className="mt-ctx-icon" title={t('Edit')} aria-label={t`Edit ${m.id}`} onClick={() => setEditing(m)}><i className="fa-solid fa-pen"></i></button>
+                    <button type="button" className="mt-ctx-icon mt-err" title={t('Delete')} aria-label={t`Delete ${m.id}`} onClick={() => void remove(m)}><i className="fa-regular fa-trash-can"></i></button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {!filtered.length ? <div className="mt-empty">{pricing.models.length ? '没有匹配的模型，请调整搜索或服务商筛选。' : '还没有模型价格。点击“手动添加”，或“从目录添加”导入。'}</div> : null}
+          {!filtered.length ? <div className="mt-empty">{pricing.models.length ? t('No matching models; adjust the search or provider filter.') : t('No model prices yet. Click "Add manually", or import with "Add from catalog".')}</div> : null}
         </div>
         <PricePagination page={currentPage} total={filtered.length} size={size} onChange={setPage} />
       </Section>

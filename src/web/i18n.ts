@@ -5,6 +5,8 @@
  */
 let dict: Record<string, string> = {};
 let lang = 'en';
+/** myTavern's own strings (src/web/locales/<lang>.json) for UI that ST has no locale key for; ST's text wins. */
+const own = import.meta.glob<Record<string, string>>('./locales/*.json', { eager: true, import: 'default' });
 
 export async function loadLocale(): Promise<void> {
   let wanted = 'en';
@@ -19,6 +21,7 @@ export async function loadLocale(): Promise<void> {
     if (!match) return;
     dict = await fetch(`/locales/${match.lang}.json`).then(r => r.json());
     lang = match.lang;
+    for (const [key, value] of Object.entries(own[`./locales/${match.lang}.json`] ?? {})) if (!(key in dict)) dict[key] = value;
   } catch {
     dict = {};
   }
@@ -26,9 +29,15 @@ export async function loadLocale(): Promise<void> {
 
 export const currentLanguage = () => lang;
 
-/** ST's text for a data-i18n key; `fallback` (the English text in ST's markup) when the locale has none. */
-export function t(key: string, fallback?: string): string {
-  return dict[key] ?? fallback ?? key;
+/**
+ * ST's text for a data-i18n key; `fallback` (the English text in ST's markup) when the locale has none.
+ * Also usable as ST's `t` template tag: t`Floor ${n}` looks up "Floor ${0}" and fills it in.
+ */
+export function t(key: string, fallback?: string): string;
+export function t(strings: TemplateStringsArray, ...values: unknown[]): string;
+export function t(key: string | TemplateStringsArray, ...rest: unknown[]): string {
+  if (typeof key !== 'string') return translateTemplate(key, ...rest);
+  return dict[key] ?? (rest[0] as string | undefined) ?? key;
 }
 
 /** ST `t` template tag / translate(): `${}` placeholders are kept as ${0}, ${1}… in locale keys. */

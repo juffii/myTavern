@@ -2,8 +2,9 @@
  * World Info drawer (#WorldInfo), laid out like ST: active global books (select2), the collapsible
  * activation settings, the book toolbar, the entry toolbar (new / open all / close all / backfill
  * memos / apply sorting / search / sort / pagination) and ST's entry cards. Entries keep every ST
- * field, so the files stay correct for ST; myTavern itself attaches triggered (green) entries to
- * the latest user message, and places blue in-chat entries at their configured message depth.
+ * field, so the files stay correct for ST; myTavern itself attaches triggered (green) entries at
+ * message depth 0 (after the latest user message) with their identity and lifecycle, and places
+ * blue in-chat entries at their configured message depth.
  */
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { debounce } from 'lodash-es';
@@ -31,12 +32,12 @@ const POSITIONS: Array<{ value: string; key: string; label: string }> = [
   { value: '6', key: 'After EM', label: '↓EM' },
   { value: '2', key: 'Before AN', label: '↑AN' },
   { value: '3', key: 'After AN', label: '↓AN' },
-  { value: '4', key: '', label: '聊天历史 @D' },
+  { value: '4', key: 'Chat history @D', label: 'Chat history @D' },
   { value: '7', key: 'Outlet', label: '➡️ Outlet' },
 ];
-const POSITION_TITLE = '↑Char/↓Char：角色定义前/后\n↑EM/↓EM：示例消息前/后\n↑AN/↓AN：作者注释前/后\n聊天历史 @D：按消息深度插入，可选身份和生命周期\n➡️ Outlet：仅通过 {{outlet::名称}} 宏输出';
-const LIFETIME_TITLE = '生命周期\n单轮（默认）：每轮加入一次，只保留至下一次用户输入。\n持久：每轮加入一份新内容，历轮内容都保留在聊天历史中。\n同一轮的工具调用、继续和重新生成复用已加入的内容。\n工具调用取得的条目不适用生命周期设置。';
-const DEPTH_TITLE = '插入深度按消息条数计算，不按轮数。0 = 最后一条消息之后，1 = 最后一条之前。位置在本轮首次插入时确定，之后不随新消息移动。';
+const POSITION_TITLE = '↑Char/↓Char: before/after character definitions\n↑EM/↓EM: before/after example messages\n↑AN/↓AN: before/after the author\'s note\nChat history @D: inserted at a message depth, with a choice of role and lifetime\n➡️ Outlet: only output through the {{outlet::name}} macro';
+const LIFETIME_TITLE = 'Lifetime\nSingle turn (default): added once per turn, kept only until the next user input.\nPersistent: a new copy is added each turn, and every turn\'s copy stays in the chat history.\nTool calls, continues and regenerations in the same turn reuse what was added.\nEntries fetched by tool calls don\'t use the lifetime setting.';
+const DEPTH_TITLE = 'The insertion depth counts messages, not turns. 0 = after the last message, 1 = before the last one. The position is fixed when first inserted in a turn, and doesn\'t move with new messages.';
 
 function lifecyclePatch(entry: WorldEntry, value: string): Pick<WorldEntry, 'mytavern'> {
   const copy = { ...entry };
@@ -96,9 +97,9 @@ function Draft({ value, onCommit, area, codeEditor, uid, ...rest }: { value: str
   useEffect(() => setV(value), [value]);
   const props = { ...rest, value: v, onChange: (e: { target: { value: string } }) => setV(e.target.value), onBlur: () => v !== value && onCommit(v) };
   return area ? <>
-    {codeEditor ? <button type="button" className="menu_button editor_maximize" title="代码编辑器" aria-label="代码编辑器" onClick={() => setEditing(true)}><i className="fa-solid fa-code" /></button> : null}
+    {codeEditor ? <button type="button" className="menu_button editor_maximize" title={t('Code editor')} aria-label={t('Code editor')} onClick={() => setEditing(true)}><i className="fa-solid fa-code" /></button> : null}
     <textarea {...props} />
-    {editing ? <Suspense fallback={<span>正在加载代码编辑器…</span>}><WorldInfoCodeEditor value={v} uid={uid} onClose={() => setEditing(false)} onSave={next => { setV(next); onCommit(next); setEditing(false); }} /></Suspense> : null}
+    {editing ? <Suspense fallback={<span>{t('Loading the code editor…')}</span>}><WorldInfoCodeEditor value={v} uid={uid} onClose={() => setEditing(false)} onSave={next => { setV(next); onCommit(next); setEditing(false); }} /></Suspense> : null}
   </> : <input type="text" {...props} />;
 }
 
@@ -365,16 +366,16 @@ function EntryColumnTitles() {
                     </div>
                   </div>
                   <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap">
-                    <div className="mt-wi-col-depth"><small>深度</small></div>
+                    <div className="mt-wi-col-depth"><small>{t('Depth')}</small></div>
                   </div>
                   <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap">
                     <div className="mt-wi-col-role">
-                      <small>身份</small>
+                      <small>{t('Role')}</small>
                     </div>
                   </div>
                   <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap">
                     <div className="mt-wi-col-lifetime">
-                      <small>生命周期</small>
+                      <small>{t('Lifespan')}</small>
                     </div>
                   </div>
                   {num(t('Order'))}
@@ -395,7 +396,7 @@ function EntryColumnTitles() {
 function Entry({ entry, open, setOpen, onChange, onDelete, onDuplicate, onMove }: EntryProps) {
   const status = entry.constant ? 'constant' : entry.vectorized ? 'vectorized' : 'normal';
   const inChat = entry.constant && entry.position === 4;
-  const hasLifecycle = !entry.constant || inChat;
+  const inHistory = !entry.constant || inChat;
   return (
     <div className={`world_entry ${entry.disable ? 'disabledWIEntry' : ''}`} data-uid={entry.uid}>
       <form className="world_entry_form wi-card-entry" onSubmit={e => e.preventDefault()}>
@@ -430,7 +431,7 @@ function Entry({ entry, open, setOpen, onChange, onDelete, onDuplicate, onMove }
                 <div className="WIEnteryHeaderControls flex-container">
                   <div className="world_entry_form_control world_entry_form_radios wi-enter-footer-text" style={{ visibility: entry.constant ? 'visible' : 'hidden' }}>
                     <label className="WIEntryHeaderTitleMobile">{t('Position:')}</label>
-                    <select name="position" className="text_pole margin0 mt-wi-col-position" aria-label="插入位置" title={POSITION_TITLE} disabled={!entry.constant} value={String(entry.position)} onChange={e => onChange({ position: Number(e.target.value) })}>
+                    <select name="position" className="text_pole margin0 mt-wi-col-position" aria-label={t('Position')} title={t(POSITION_TITLE)} disabled={!entry.constant} value={String(entry.position)} onChange={e => onChange({ position: Number(e.target.value) })}>
                       {POSITIONS.map(p => (
                         <option key={p.value} value={p.value}>
                           {p.key ? t(p.key, p.label) : p.label}
@@ -439,22 +440,22 @@ function Entry({ entry, open, setOpen, onChange, onDelete, onDuplicate, onMove }
                     </select>
                   </div>
                   <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap" style={{ visibility: inChat ? 'visible' : 'hidden' }}>
-                    <label className="WIEntryHeaderTitleMobile">深度</label>
-                    <input aria-label="插入深度" title={DEPTH_TITLE} className="text_pole margin0 mt-wi-col-depth" type="number" min={0} max={9999} disabled={!inChat} value={entry.depth ?? 4} onChange={e => onChange({ depth: messageDepth(e.target.value) })} />
+                    <label className="WIEntryHeaderTitleMobile">{t('Depth')}</label>
+                    <input aria-label={t('Insertion depth')} title={t(DEPTH_TITLE)} className="text_pole margin0 mt-wi-col-depth" type="number" min={0} max={9999} disabled={!inChat} value={entry.depth ?? 4} onChange={e => onChange({ depth: messageDepth(e.target.value) })} />
                   </div>
-                  <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap" style={{ visibility: inChat ? 'visible' : 'hidden' }}>
-                    <label className="WIEntryHeaderTitleMobile">身份</label>
-                    <select aria-label="插入身份" title={'插入身份：\n系统 ⚙️\n用户 👤\nAI 🤖'} className="text_pole margin0 mt-wi-col-role" disabled={!inChat} value={entry.role ?? 0} onChange={e => onChange({ role: Number(e.target.value) })}>
-                      <option value={0} title="系统">系统 ⚙️</option>
-                      <option value={1} title="用户">用户 👤</option>
+                  <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap" style={{ visibility: inHistory ? 'visible' : 'hidden' }}>
+                    <label className="WIEntryHeaderTitleMobile">{t('Role')}</label>
+                    <select aria-label={t('Insertion role')} title={t('Insertion role:\nSystem ⚙️\nUser 👤\nAI 🤖')} className="text_pole margin0 mt-wi-col-role" disabled={!inHistory} value={entry.role ?? 0} onChange={e => onChange({ role: Number(e.target.value) })}>
+                      <option value={0} title={t('System')}>{t('System')} ⚙️</option>
+                      <option value={1} title={t('User')}>{t('User')} 👤</option>
                       <option value={2} title="AI">AI 🤖</option>
                     </select>
                   </div>
-                  <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap" style={{ visibility: hasLifecycle ? 'visible' : 'hidden' }}>
-                    <label className="WIEntryHeaderTitleMobile">生命周期</label>
-                    <select aria-label="生命周期" title={LIFETIME_TITLE} className="text_pole margin0 mt-wi-col-lifetime" disabled={!hasLifecycle} value={lifecycleOf(entry)} onChange={e => onChange(lifecyclePatch(entry, e.target.value))}>
-                      <option value="turn">单轮</option>
-                      <option value="persistent">持久</option>
+                  <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap" style={{ visibility: inHistory ? 'visible' : 'hidden' }}>
+                    <label className="WIEntryHeaderTitleMobile">{t('Lifespan')}</label>
+                    <select aria-label={t('Lifespan')} title={t(LIFETIME_TITLE)} className="text_pole margin0 mt-wi-col-lifetime" disabled={!inHistory} value={lifecycleOf(entry)} onChange={e => onChange(lifecyclePatch(entry, e.target.value))}>
+                      <option value="turn">{t('Single turn')}</option>
+                      <option value="persistent">{t('Persistent')}</option>
                     </select>
                   </div>
                   <div className="world_entry_form_control wi-enter-footer-text flex-container flexNoGap">
@@ -592,7 +593,7 @@ function BookEditor({ name }: { name: string }) {
   };
   const applySorting = async () => {
     if (sort.startsWith('tokens-') && tokenCounts.some(n => n === undefined)) {
-      notify('info', 'Token 统计尚未完成，请稍后再应用排序。');
+      notify('info', t('Token counts aren\'t done yet; apply the sort a bit later.'));
       return;
     }
     const count = Object.keys(book.entries).length;

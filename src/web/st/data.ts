@@ -5,11 +5,12 @@
  * Everything that changes data the open chat depends on refreshes the session.
  */
 import { debounce, cloneDeep } from 'lodash-es';
-import type { Character, Preset, WorldBook, WorldEntry } from '@core/st/types';
+import type { AgentToolCall, Character, Preset, WorldBook, WorldEntry } from '@core/st/types';
 import { normalizeWorldBook } from '@core/st/card';
-import { api } from '../api';
+import { api, checkAccess } from '../api';
 import { eventSource, event_types } from './bus';
 import { st, setOpenCharacter } from './state';
+import { asWriteOwner, writeOwner } from './write-owner';
 
 // ---- world info ---------------------------------------------------------------
 
@@ -28,8 +29,10 @@ export async function refreshWorldNames(): Promise<string[]> {
 
 export function loadWorldInfo(name: string): Promise<WorldBook | null> {
   if (!name) return Promise.resolve(null);
-  if (!worldCache.has(name)) worldCache.set(name, api.world(name).catch(() => null));
-  return worldCache.get(name)!;
+  return checkAccess({ kind: 'world', name }, 'read').then(() => {
+    if (!worldCache.has(name)) worldCache.set(name, api.world(name).catch(() => null));
+    return worldCache.get(name)!;
+  });
 }
 
 export function invalidateWorld(name?: string): void {
@@ -155,8 +158,10 @@ export function setPresetNames(names: string[]): void {
 }
 
 export function loadPresetData(name: string): Promise<Preset | null> {
-  if (!presetCache.has(name)) presetCache.set(name, api.preset(name).catch(() => null));
-  return presetCache.get(name)!;
+  return checkAccess({ kind: 'preset', name }, 'read').then(() => {
+    if (!presetCache.has(name)) presetCache.set(name, api.preset(name).catch(() => null));
+    return presetCache.get(name)!;
+  });
 }
 
 export function invalidatePreset(name?: string): void {
@@ -186,6 +191,7 @@ export async function deletePresetData(name: string): Promise<void> {
 
 /** Full card data of any character (ST unshallowCharacter). */
 export async function getCharacterFull(avatar: string): Promise<Character> {
+  await checkAccess({ kind: 'character', name: avatar }, 'read');
   if (st.character?.avatar === avatar) return st.character;
   return api.character(avatar);
 }
@@ -210,14 +216,15 @@ export async function saveCharacter(character: Character): Promise<Character> {
   return saved;
 }
 
-const pendingCharacterSaves = new Map<string, Character>();
+/** each with the tool call it was asked for during, which its write is recorded on */
+const pendingCharacterSaves = new Map<string, { character: Character; owner?: AgentToolCall }>();
 export function cancelCharacterSave(avatar: string): void { pendingCharacterSaves.delete(avatar); }
 const flushCharacterSaves = debounce(async () => {
   const items = [...pendingCharacterSaves.values()];
   pendingCharacterSaves.clear();
-  for (const c of items) {
+  for (const { character, owner } of items) {
     try {
-      await saveCharacter(c);
+      await asWriteOwner(owner, () => saveCharacter(character));
     } catch (err) {
       console.error('[myTavern] saving character failed', err);
     }
@@ -227,7 +234,7 @@ const flushCharacterSaves = debounce(async () => {
 /** ST saveCharacterDebounced for the open character */
 export function saveCharacterDebounced(character: Character | null = st.character): void {
   if (!character) return;
-  pendingCharacterSaves.set(character.avatar, character);
+  pendingCharacterSaves.set(character.avatar, { character, owner: writeOwner() ?? pendingCharacterSaves.get(character.avatar)?.owner });
   flushCharacterSaves();
 }
 

@@ -61,14 +61,14 @@ try {
   ].find(p => fs.existsSync(p));
   if (!executablePath) throw new Error('Set BROWSER_EXECUTABLE to an installed Chromium browser');
   browser = await chromium.launch({ executablePath, headless: true });
-  const page = await browser.newPage({ viewport: { width: 1400, height: 960 } });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 960 }, locale: 'en-US' });
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   page.on('console', m => { if (m.type() === 'error') console.log('Browser console:', m.text()); });
   try {
     const bootstrap = await fetch(`${url}/api/bootstrap`).then(r => r.json());
     assert.equal(path.resolve(bootstrap.st.dir), path.join(DIR, 'st'), 'Refusing to modify non-fixture data');
-    await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock' }) });
+    await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow' }) });
     await page.goto(url);
     await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
     await page.evaluate(async embedUrl => {
@@ -93,7 +93,7 @@ try {
     await send('kettle lamp mirror');
 
     // "Vectorize All" from the panel
-    await page.evaluate(() => [...document.querySelectorAll('#mt_vectors_settings .menu_button')].find(b => b.textContent.includes('全部向量化')).click());
+    await page.evaluate(() => [...document.querySelectorAll('#mt_vectors_settings .menu_button')].find(b => b.textContent.includes('Vectorize All')).click());
     const file = await page.evaluate(() => window.SillyTavern.getContext().getCurrentChatId());
     const listed = async () => (await fetch(`${url}/api/vector/list`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: 'custom', apiUrl: embedUrl, model: 'letters', collectionId: file }) })).json();
     for (let i = 0; i < 50 && (await listed()).length < 7; i++) await new Promise(r => setTimeout(r, 200));
@@ -110,7 +110,7 @@ try {
     assert(result.lore.includes('GREEN_SNAPSHOT'), `the green entry was force-activated: ${JSON.stringify(result.lore)}`);
 
     // stats mark vectorized messages
-    await page.evaluate(() => [...document.querySelectorAll('#mt_vectors_settings .menu_button')].find(b => b.textContent.includes('查看统计')).click());
+    await page.evaluate(() => [...document.querySelectorAll('#mt_vectors_settings .menu_button')].find(b => b.textContent.includes('View Stats')).click());
     await page.waitForFunction(() => document.querySelectorAll('#chat .mes.vectorized').length >= 7);
 
     // summaries on the extension's own connection (the offline mock source)
@@ -118,12 +118,12 @@ try {
       const ctx = window.SillyTavern.getContext();
       ctx.extensionSettings.vectors = { ...ctx.extensionSettings.vectors, summarize: true, summary_source: 'custom', summary_threshold: 0, summary_connection: { source: 'mock', model: 'mock', baseUrl: '', key: '' } };
     });
-    await page.evaluate(() => [...document.querySelectorAll('#mt_vectors_settings .menu_button')].find(b => b.textContent.includes('清除向量')).click());
+    await page.evaluate(() => [...document.querySelectorAll('#mt_vectors_settings .menu_button')].find(b => b.textContent.includes('Purge Vectors')).click());
     await page.locator('.popup-button-ok').click();
     for (let i = 0; i < 50 && (await listed()).length; i++) await new Promise(r => setTimeout(r, 100));
     const vectorUsage = async () => (await fetch(`${url}/api/usage`).then(r => r.json())).filter(r => r.source === 'vectors').length;
     const usageBefore = await vectorUsage();
-    await page.evaluate(() => [...document.querySelectorAll('#mt_vectors_settings .menu_button')].find(b => b.textContent.includes('全部向量化')).click());
+    await page.evaluate(() => [...document.querySelectorAll('#mt_vectors_settings .menu_button')].find(b => b.textContent.includes('Vectorize All')).click());
     for (let i = 0; i < 100 && (await listed()).length < 9; i++) await new Promise(r => setTimeout(r, 200));
     const summarized = await (await fetch(`${url}/api/vector/query`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: 'custom', apiUrl: embedUrl, model: 'letters', collectionId: file, searchText: 'zebra', topK: 20 }) })).json();
     assert.equal(summarized.metadata.length, 9);

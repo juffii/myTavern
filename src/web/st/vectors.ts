@@ -23,11 +23,12 @@ import type { ChatMessage, WorldEntry } from '@core/st/types';
 import { api } from '../api';
 import { postProcess, type PostProcessing } from '@core/prompt/postprocess';
 import { COMPLETION_SOURCES, type InlineConnection } from '@core/llm/connections';
+import { t } from '../i18n';
 
 export const VECTORS = 'vectors';
 export const EXTENSION_PROMPT_TAG = '3_vectors';
 
-const toast = (kind: 'info' | 'success' | 'warning' | 'error', text: string, title = '向量存储') => (window as any).toastr?.[kind]?.(text, title);
+const toast = (kind: 'info' | 'success' | 'warning' | 'error', text: string, title = t('Vector Storage')) => (window as any).toastr?.[kind]?.(text, title);
 
 // ---- settings (ST's names and defaults) -------------------------------------------------------------------
 
@@ -125,8 +126,8 @@ export const DEFAULT_SETTINGS: VectorSettings = {
 
 /** Sources myTavern embeds with, as ST names them. */
 export const SOURCES: Array<{ value: string; label: string; key?: boolean; url?: string; model?: keyof VectorSettings }> = [
-  { value: 'transformers', label: 'Local (Transformers，使用 SillyTavern 安装)' },
-  { value: 'custom', label: '自定义（OpenAI 兼容）', key: true, model: 'custom_model' },
+  { value: 'transformers', label: 'Local (Transformers, from the SillyTavern install)' },
+  { value: 'custom', label: 'Custom (OpenAI-compatible)', key: true, model: 'custom_model' },
   { value: 'openai', label: 'OpenAI', key: true, model: 'openai_model' },
   { value: 'siliconflow', label: 'SiliconFlow', key: true, model: 'siliconflow_model' },
   { value: 'openrouter', label: 'OpenRouter', key: true, model: 'openrouter_model' },
@@ -288,7 +289,7 @@ async function summarizeOne(element: HashedMessage): Promise<boolean> {
   let text: string;
   if (s.summary_source === 'main') text = String(await getContext().generateRaw({ prompt: element.text, systemPrompt: s.summary_prompt }) ?? '');
   else if (s.summary_source === 'custom') text = await summarizeCustom(element.text);
-  else throw new VectorRequestError(`myTavern 不支持摘要来源 ${s.summary_source}，请改用主 API 或自定义连接`, 'summary_endpoint_invalid');
+  else throw new VectorRequestError(t`myTavern doesn't support the summary source ${s.summary_source}; use the main API or a custom connection`, 'summary_endpoint_invalid');
   element.text = text.replace(/<think(ing)?>[\s\S]*?<\/think(ing)?>/gi, '').trim();
   return !!element.text;
 }
@@ -297,7 +298,7 @@ async function summarizeOne(element: HashedMessage): Promise<boolean> {
 async function summarizeCustom(text: string): Promise<string> {
   const s = vectorSettings();
   const conn = s.summary_connection;
-  if (!conn.model) throw new VectorRequestError('请填写摘要连接的模型', 'summary_model_missing');
+  if (!conn.model) throw new VectorRequestError(t('Enter the summary connection\'s model'), 'summary_model_missing');
   const session = st.session;
   const names = { charName: session?.charName ?? '', userName: session?.config.userName ?? 'User' };
   const messages = postProcess([
@@ -315,7 +316,7 @@ async function summarizeCustom(text: string): Promise<string> {
 
 /** Test the custom summary connection with a one-word request. */
 export async function testSummaryConnection(): Promise<string> {
-  return (await summarizeCustom('请只回复“OK”。')).trim();
+  return (await summarizeCustom('Reply with just "OK".')).trim();
 }
 
 /** ST summarize: replace each element's text with its summary (cached by hash). */
@@ -335,7 +336,7 @@ async function summarize(items: HashedMessage[], skipOnFailure = false): Promise
     }
     if (!ok) {
       if (skipOnFailure) { element.summaryFailed = true; continue; }
-      throw new VectorRequestError(`摘要在 ${attempts} 次尝试后仍然失败`, 'summary_failed');
+      throw new VectorRequestError(t`Summarizing still failed after ${attempts} attempts`, 'summary_failed');
     }
     cachedSummaries.set(element.hash, element.text);
   }
@@ -348,11 +349,17 @@ function splitByChunks(items: HashedMessage[]): HashedMessage[] {
 }
 
 let syncBlocked = false;
+/** settles when the batch running now (syncBlocked) is done */
+let syncDone: Promise<void> = Promise.resolve();
+/** Wait for a batch the chat events started: one running would make another find nothing new, or write after a purge. */
+async function syncSettled(): Promise<void> {
+  while (syncBlocked) await syncDone;
+}
 
 function errorText(err: unknown): string {
   if (err instanceof VectorRequestError) {
     switch (err.reason) {
-      case 'summary_failed': return '多次重试后摘要仍然失败';
+      case 'summary_failed': return t('Summarizing still failed after several retries');
       default: return err.message;
     }
   }
@@ -371,6 +378,8 @@ export async function synchronizeChat(size = 5): Promise<number | null> {
   const id = chatId();
   if (!session || !id) return -1;
   if (syncBlocked || session.generating) return -1;
+  let finish = () => {};
+  syncDone = new Promise<void>(resolve => { finish = resolve; });
   try {
     syncBlocked = true;
     const hashed: HashedMessage[] = session.messages
@@ -410,10 +419,11 @@ export async function synchronizeChat(size = 5): Promise<number | null> {
     return fresh.length - size;
   } catch (err) {
     console.error('Vectors: Failed to synchronize chat', err);
-    toast('error', errorText(err), '向量化失败');
+    toast('error', errorText(err), t('Vectorization failed'));
     return null;
   } finally {
     syncBlocked = false;
+    finish();
   }
 }
 
@@ -421,7 +431,7 @@ export async function synchronizeChat(size = 5): Promise<number | null> {
 export async function vectorizeAll(): Promise<void> {
   if (!vectorSettings().enabled_chats || progress.running) return;
   const id = chatId();
-  if (!id) { toast('info', '没有打开的聊天', '已取消向量化'); return; }
+  if (!id) { toast('info', t('No chat is open'), t('Vectorization cancelled')); return; }
   cachedSummaries.clear();
   skippedHashes.clear();
   const size = batchSize();
@@ -431,7 +441,8 @@ export async function vectorizeAll(): Promise<void> {
   changed();
   try {
     for (;;) {
-      if (st.session?.generating) { toast('info', '正在生成消息', '已取消向量化'); return; }
+      if (st.session?.generating) { toast('info', t('A message is being generated'), t('Vectorization cancelled')); return; }
+      await syncSettled();
       const start = Date.now();
       const remaining = await synchronizeChat(size);
       if (remaining === null) return;
@@ -442,11 +453,11 @@ export async function vectorizeAll(): Promise<void> {
       progress.percent = initial > 0 ? Math.min(100, Math.round(((initial - pending) / initial) * 100)) : 100;
       progress.eta = Math.round((last.reduce((a, b) => a + b, 0) / last.length / size) * pending / 1000);
       changed();
-      if (id !== chatId()) throw new Error('聊天已切换');
+      if (id !== chatId()) throw new Error(t('The chat changed'));
       if (remaining <= 0) break;
     }
-    if (skippedHashes.size) toast('warning', `${skippedHashes.size} 条消息因错误被跳过，再次点击“全部向量化”可重试`, '部分完成');
-    else toast('success', '聊天已全部向量化');
+    if (skippedHashes.size) toast('warning', t`${skippedHashes.size} messages were skipped because of errors; click "Vectorize All" again to retry`, t('Partly done'));
+    else toast('success', t('The whole chat is vectorized'));
   } catch (err) {
     console.error('Vectors: Failed to vectorize all', err);
   } finally {
@@ -539,7 +550,7 @@ export async function rearrangeChat(chat: ChatMessage[], _contextSize: number, _
     if (!found.length) return;
     session.setExtensionPrompt(EXTENSION_PROMPT_TAG, promptText(found), s.position, s.depth, s.include_wi, s.depth_role);
   } catch (err) {
-    toast('error', `生成拦截器出错：${errorText(err)}`);
+    toast('error', t`Generation interceptor error: ${errorText(err)}`);
     console.error('Vectors: Failed to rearrange chat', err);
   }
 }
@@ -605,13 +616,14 @@ async function activateWorldInfo(chat: ChatMessage[]): Promise<void> {
 
 export async function purgeChat(): Promise<void> {
   const id = chatId();
-  if (!id) { toast('info', '没有打开的聊天', '已取消清除'); return; }
+  if (!id) { toast('info', t('No chat is open'), t('Purge cancelled')); return; }
   try {
+    await syncSettled();
     await purgeVectorIndex(id);
     invalidateQueries();
-    toast('success', '已清除当前聊天的向量索引', '清除成功');
+    toast('success', t('Purged the current chat\'s vector index'), t('Purged'));
   } catch (err) {
-    toast('error', errorText(err), '清除失败');
+    toast('error', errorText(err), t('Purge failed'));
   }
 }
 
@@ -619,20 +631,20 @@ export async function purgeEverything(): Promise<void> {
   try {
     await purgeAllVectorIndexes();
     invalidateQueries();
-    toast('success', '已清除所有向量索引', '清除成功');
+    toast('success', t('Purged all vector indexes'), t('Purged'));
   } catch (err) {
-    toast('error', errorText(err), '清除失败');
+    toast('error', errorText(err), t('Purge failed'));
   }
 }
 
 /** ST onViewStatsClick: counts, and a green dot on the messages that are in the collection. */
 export async function viewStats(): Promise<void> {
   const id = chatId();
-  if (!id || !st.session) { toast('info', '没有打开的聊天'); return; }
+  if (!id || !st.session) { toast('info', t('No chat is open')); return; }
   try {
     const hashes = await getSavedHashes(id);
     const set = new Set(hashes);
-    toast('info', `总条目：${hashes.length}　不同哈希：${set.size}　已向量化的消息会以绿点标出。`, `聊天 ${id} 的统计`);
+    toast('info', t`Total entries: ${hashes.length}  Unique hashes: ${set.size}  Vectorized messages are marked with a green dot.`, t`Stats for chat ${id}`);
     document.querySelectorAll('#chat .mes.vectorized').forEach(el => el.classList.remove('vectorized'));
     st.session.messages.forEach((m, i) => {
       if (set.has(messageHash(m))) document.querySelector(`#chat .mes[mesid="${i}"]`)?.classList.add('vectorized');
@@ -654,9 +666,9 @@ function installSlashCommands(): void {
       saveVectorSettings({ [key]: n });
       return String(vectorSettings()[key]);
     });
-  numberSetting('vector-threshold', 'score_threshold', n => n >= 0 && n <= 1, '相似度阈值须为 0 到 1 之间的数字');
-  numberSetting('vector-query', 'query', n => n > 0, '查询消息数须大于 0');
-  numberSetting('vector-max-entries', 'max_entries', n => n > 0, '最大条目数须大于 0');
+  numberSetting('vector-threshold', 'score_threshold', n => n >= 0 && n <= 1, t('The score threshold must be a number from 0 to 1'));
+  numberSetting('vector-query', 'query', n => n > 0, t('Query messages must be greater than 0'));
+  numberSetting('vector-max-entries', 'max_entries', n => n > 0, t('Max entries must be greater than 0'));
   const boolSetting = (name: string, key: 'enabled_chats' | 'enabled_world_info') =>
     registerSlashCommand(name, (_args, value) => {
       const raw = String(value ?? '').trim();

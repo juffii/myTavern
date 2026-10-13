@@ -9,6 +9,7 @@ import { st } from './state';
 import { saveCharacter, savePresetData } from './data';
 import { chatRenderer } from './chat-dom';
 import { refreshSession, saveSettings } from '../store';
+import { t } from '../i18n';
 
 export function regexLists(): RegexLists {
   const array = (value: unknown): RegexScript[] => Array.isArray(value) ? value : [];
@@ -33,8 +34,8 @@ export async function saveRegexLists(changes: Partial<RegexLists>, first?: Regex
   const preset = st.preset;
   const presetName = st.presetName;
   const character = st.character;
-  if (changes.preset && !preset) throw new Error('请先选择 AI 回复预设');
-  if (changes.character && !character) throw new Error('请先选择角色');
+  if (changes.preset && !preset) throw new Error(t('Select an AI response preset first'));
+  if (changes.character && !character) throw new Error(t('Select a character first'));
   // Cross-scope moves write the destination before removing the source.
   const scopes = first ? [first, ...REGEX_SCOPES.filter(scope => scope !== first)] : REGEX_SCOPES;
   for (const scope of scopes) {
@@ -56,7 +57,7 @@ export async function saveRegexLists(changes: Partial<RegexLists>, first?: Regex
 
 export async function selectRegexPreset(id: string): Promise<void> {
   const preset = regexPresets().find(p => p.id === id);
-  if (!preset) throw new Error('没有找到正则预设');
+  if (!preset) throw new Error(t('Regex preset not found'));
   const changes: Partial<RegexLists> = applyRegexPreset(regexLists(), preset);
   if (!st.preset) delete changes.preset;
   if (!st.character) delete changes.character;

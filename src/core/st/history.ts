@@ -1,5 +1,6 @@
 import type { ChatMessage, MessageContext, ToolInvocation } from './types';
 import type { LLMMessage } from '../llm/types';
+import { toolResultBlocks } from '../agent/tools';
 
 export function messageContext(m: ChatMessage): MessageContext {
   m.extra ??= {};
@@ -11,7 +12,16 @@ export function isActiveMessage(m: ChatMessage, chat: ChatMessage[]): boolean {
   const meta = m.extra?.mytavern;
   if (!meta?.intermediate || !meta.responseId) return true;
   const owner = chat.find(x => x.extra?.mytavern?.id === meta.responseId && !x.extra?.mytavern?.intermediate);
-  return !owner || owner.extra?.mytavern?.operationId === meta.operationId;
+  // without its reply (between two steps of a swipe, or deleted), the reply's latest operation is the one shown
+  const shown = owner ? owner.extra?.mytavern?.operationId
+    : chat.findLast(x => x.extra?.mytavern?.intermediate && x.extra.mytavern.responseId === meta.responseId)?.extra?.mytavern?.operationId;
+  return shown === meta.operationId;
+}
+
+/** The steps and tool floors of the reply `responseId`, of the swipes (operations) `which` accepts. */
+export function replyRecords(chat: ChatMessage[], responseId: string | undefined, which: (operationId: string | undefined) => boolean = () => true): ChatMessage[] {
+  if (!responseId) return [];
+  return chat.filter(m => !!m.extra?.mytavern?.intermediate && m.extra.mytavern.responseId === responseId && which(m.extra.mytavern.operationId));
 }
 
 /** Messages that reach the prompt and count toward depth: active, not hidden (tool records count). */
@@ -89,8 +99,11 @@ export function invocationMessages(invocations: ToolInvocation[]): LLMMessage[] 
   return [
     { role: 'assistant', content: '', tool_calls: invocations.map(i => ({ id: i.id, name: i.name, arguments: i.parameters })),
       ...(invocations[0].reasoning ? { reasoning: invocations[0].reasoning } : {}),
-      ...(invocations[0].signature ? { reasoningSignature: invocations[0].signature } : {}) },
-    ...invocations.map(i => ({ role: 'tool' as const, content: i.result, tool_call_id: i.id })),
+      ...(invocations[0].signature ? { reasoningSignature: invocations[0].signature, reasoningTokens: invocations[0].reasoningTokens } : {}) },
+    ...invocations.map(i => {
+      const blocks = toolResultBlocks(i.result, i.images);
+      return { role: 'tool' as const, content: i.result, tool_call_id: i.id, ...(blocks ? { blocks } : {}) };
+    }),
   ];
 }
 

@@ -60,9 +60,11 @@ export class ToolRegistry {
   }
   isStealthTool = (name: string): boolean => !!this.entries.get(name)?.stealth;
   getDisplayName = (name: string): string => this.entries.get(name)?.displayName || name;
+  /** Parameter names in the order the tool's schema declares them. */
+  getParameterOrder = (name: string): string[] => Object.keys(this.entries.get(name)?.parameters?.properties ?? {});
   formatToolCallMessage = async (name: string, args: any): Promise<string> => {
     const t = this.entries.get(name);
-    return t?.formatMessage ? await t.formatMessage(typeof args === 'string' ? JSON.parse(args || '{}') : args) : `Invoking tool: ${this.getDisplayName(name)}`;
+    return t?.formatMessage ? await t.formatMessage(typeof args === 'string' ? JSON.parse(args || '{}') : args) : `Invoking tool: ${name}`;
   };
   invokeFunctionTool = async (name: string, args: any): Promise<string | Error> => {
     try {

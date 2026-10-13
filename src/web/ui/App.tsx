@@ -19,6 +19,7 @@ import { restorePins } from './shell';
 import { Welcome, TemporaryChatStatus } from './welcome';
 import { ScriptAutocomplete } from './script-autocomplete';
 import { ExpressionStage } from './expressions';
+import { t } from '../i18n';
 
 function Portal({ target, children }: { target: string; children: ReactNode }) {
   const el = document.getElementById(target);
@@ -39,10 +40,10 @@ export function App() {
     return (
       <Portal target="sheld">
         <div className="mt-fatal">
-          <h3>启动失败</h3>
+          <h3>{t('Startup failed')}</h3>
           <pre>{error}</pre>
           <div className="menu_button" onClick={() => location.reload()}>
-            重试
+            {t('Retry')}
           </div>
         </div>
       </Portal>

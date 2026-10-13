@@ -8,11 +8,12 @@ import { RegexPlacement } from '@core/st/types';
 import { eventSource, event_types } from './bus';
 import { extractDominantColor, generateThemePalette, deriveBackgroundName } from './theme-generator';
 import { getLoaderHandleById, hideActionLoader, showActionLoader } from './action-loader';
+import { t } from '../i18n';
 
 const truth = (v: string) => /^(true|on|yes|1)$/i.test(v);
 const falsity = (v: string) => /^(false|off|no|0)$/i.test(v);
 const match = <T extends { name: string }>(items: T[], value: string): T | undefined => items.find(x => x.name.trim().toLowerCase() === value.trim().toLowerCase()) ?? new Fuse(items, { keys: ['name'] }).search(value)[0]?.item;
-const requiredSession = () => { if (!st.session) throw new Error('未打开聊天'); return st.session; };
+const requiredSession = () => { if (!st.session) throw new Error(t('No chat is open')); return st.session; };
 const hideLoader = async (id: string) => { const handle = getLoaderHandleById(id); if (!handle) return false; await handle.hide(); return true; };
 
 export function installPresentationSlashCommands(register: Register): void {

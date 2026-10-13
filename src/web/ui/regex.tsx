@@ -10,9 +10,12 @@ import { download, getFileText, pickFile, uuidv4 } from '../st/util';
 import { chatRenderer } from '../st/chat-dom';
 import { notify, saveSettings } from '../store';
 import { Checkbox, InlineDrawer, Modal, useVersion } from './kit';
+import { t } from '../i18n';
 
-const SCOPE_NAMES: Record<RegexScope, string> = { global: '全局正则', preset: '预设正则', character: '局部正则' };
-const PLACEMENTS: Array<[number, string]> = [[1, '用户输入'], [2, 'AI 输出'], [3, '斜杠命令'], [5, '世界书'], [6, '推理']];
+/** SillyTavern's locale keys for the scopes and placements, with their English text. */
+const SCOPE_NAMES: Record<RegexScope, [string, string]> = { global: ['ext_regex_global_scripts', 'Global Scripts'], preset: ['ext_regex_preset_scripts', 'Preset Scripts'], character: ['ext_regex_scoped_scripts', 'Scoped Scripts'] };
+const scopeName = (scope: RegexScope) => t(...SCOPE_NAMES[scope]);
+const PLACEMENTS: Array<[number, string, string]> = [[1, 'ext_regex_user_input', 'User Input'], [2, 'ext_regex_ai_output', 'AI Output'], [3, 'Slash Commands', 'Slash Commands'], [5, 'World Info', 'World Info'], [6, 'Reasoning', 'Reasoning']];
 const emptySelection = (): Record<RegexScope, string[]> => ({ global: [], preset: [], character: [] });
 const available = (scope: RegexScope) => scope === 'global' || (scope === 'preset' ? !!st.preset : !!st.character);
 const exportScripts = (data: RegexScript | RegexScript[], name: string) => download(JSON.stringify(data, null, 4), `regex-${name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'script'}.json`, 'application/json');
@@ -46,58 +49,58 @@ function RegexEditor({ script, scope, onSave, onClose }: { script: RegexScript; 
   try {
     const hooks = regexPreviewHooks();
     const compiled = findRegexFor(d, hooks);
-    if (d.findRegex && !compiled) regexError = '正则无效，请检查表达式及标志。';
+    if (d.findRegex && !compiled) regexError = t('Invalid regex; check the expression and flags.');
     preview = runRegexScript({ ...d, disabled: false }, test, hooks, compiled);
   } catch (err) { regexError = (err as Error).message; }
   const save = async () => {
     if (saving) return;
-    if (!d.scriptName.trim()) return setError('请填写脚本名称。');
-    if (!d.findRegex.trim()) return setError('请填写查找表达式。');
+    if (!d.scriptName.trim()) return setError(t('Enter a script name.'));
+    if (!d.findRegex.trim()) return setError(t('Enter a find regex.'));
     if (regexError && !(Number(d.substituteRegex) > 0 && d.findRegex.includes('{{'))) return setError(regexError);
-    if (!d.placement.length) return setError('请至少选择一个作用范围。');
-    if ([d.minDepth, d.maxDepth].some(v => v !== null && (!Number.isInteger(v) || v < -1))) return setError('深度应为空或大于等于 -1 的整数。');
-    if (d.minDepth !== null && d.maxDepth !== null && d.maxDepth >= 0 && d.minDepth > d.maxDepth) return setError('最小深度不能大于最大深度。');
+    if (!d.placement.length) return setError(t('Choose at least one placement.'));
+    if ([d.minDepth, d.maxDepth].some(v => v !== null && (!Number.isInteger(v) || v < -1))) return setError(t('Depths must be empty or integers of at least -1.'));
+    if (d.minDepth !== null && d.maxDepth !== null && d.maxDepth >= 0 && d.minDepth > d.maxDepth) return setError(t('Min depth can\'t be greater than max depth.'));
     setError(''); setSaving(true);
     try { if (await onSave({ ...d, scriptName: d.scriptName.trim() }, target)) onClose(); }
     finally { setSaving(false); }
   };
   const toggle = (p: number, on: boolean) => setD({ ...d, placement: on ? [...new Set([...d.placement, p])] : d.placement.filter(x => x !== p) });
-  return <Modal title="正则脚本编辑" wide onClose={() => { if (!saving) onClose(); }} footer={<>
-    <RegexButton onClick={onClose} disabled={saving}>取消</RegexButton><RegexButton onClick={() => void save()} disabled={saving}>{saving ? '保存中…' : '保存'}</RegexButton>
+  return <Modal title={t('Regex Script Editor')} wide onClose={() => { if (!saving) onClose(); }} footer={<>
+    <RegexButton onClick={onClose} disabled={saving}>{t('Cancel')}</RegexButton><RegexButton onClick={() => void save()} disabled={saving}>{saving ? t('Saving…') : t('Save')}</RegexButton>
   </>}>
     <div className="flex-container flexFlowColumn mt-regex-editor">
-      <label>脚本名称<input className="text_pole" value={d.scriptName} onChange={e => setD({ ...d, scriptName: e.target.value })} /></label>
-      <label>保存到<select className="text_pole" value={target} onChange={e => setTarget(e.target.value as RegexScope)}>
-        {REGEX_SCOPES.map(s => <option key={s} value={s} disabled={!available(s)}>{SCOPE_NAMES[s]}</option>)}
+      <label>{t('Script Name')}<input className="text_pole" value={d.scriptName} onChange={e => setD({ ...d, scriptName: e.target.value })} /></label>
+      <label>{t('Save to')}<select className="text_pole" value={target} onChange={e => setTarget(e.target.value as RegexScope)}>
+        {REGEX_SCOPES.map(s => <option key={s} value={s} disabled={!available(s)}>{scopeName(s)}</option>)}
       </select></label>
-      <label>查找表达式<textarea className="text_pole mt-code" rows={3} placeholder="/正则/标志，也支持裸正则表达式" value={d.findRegex} onChange={e => setD({ ...d, findRegex: e.target.value })} /></label>
-      <label>替换为<textarea className="text_pole mt-code" rows={5} value={d.replaceString} onChange={e => setD({ ...d, replaceString: e.target.value })} /></label>
-      <small className="mt-hint">支持 {'{{match}}'}、$0、$1 和 $&lt;分组名&gt;；留空表示删除匹配内容。替换文本支持宏。</small>
-      <label>修剪掉（每行一个）<textarea className="text_pole" rows={2} value={d.trimStrings.join('\n')} onChange={e => setD({ ...d, trimStrings: e.target.value.split('\n').filter(Boolean) })} /></label>
+      <label>{t('Find Regex')}<textarea className="text_pole mt-code" rows={3} placeholder={t('/regex/flags, or a bare regex')} value={d.findRegex} onChange={e => setD({ ...d, findRegex: e.target.value })} /></label>
+      <label>{t('Replace With')}<textarea className="text_pole mt-code" rows={5} value={d.replaceString} onChange={e => setD({ ...d, replaceString: e.target.value })} /></label>
+      <small className="mt-hint">{t('Supports {{match}}, $0, $1 and $<group name>; leave empty to delete what matches. Macros work in the replacement.')}</small>
+      <label>{t('Trim Out (one per line)')}<textarea className="text_pole" rows={2} value={d.trimStrings.join('\n')} onChange={e => setD({ ...d, trimStrings: e.target.value.split('\n').filter(Boolean) })} /></label>
       <div className="mt-regex-columns">
-        <div className="flex-container flexFlowColumn"><strong>作用范围</strong>
+        <div className="flex-container flexFlowColumn"><strong>{t('ext_regex_affects', 'Affects')}</strong>
           {PLACEMENTS.map(([p, label]) => <Checkbox key={p} label={label} checked={d.placement.includes(p)} onChange={v => toggle(p, v)} />)}
         </div>
-        <div className="flex-container flexFlowColumn"><strong>其他选项</strong>
-          <Checkbox label="禁用" checked={d.disabled} onChange={v => setD({ ...d, disabled: v })} />
-          <Checkbox label="仅格式显示" checked={d.markdownOnly} onChange={v => setD({ ...d, markdownOnly: v })} />
-          <Checkbox label="仅格式提示词" checked={d.promptOnly} onChange={v => setD({ ...d, promptOnly: v })} />
-          <Checkbox label="编辑时运行" checked={d.runOnEdit} onChange={v => setD({ ...d, runOnEdit: v })} />
+        <div className="flex-container flexFlowColumn"><strong>{t('ext_regex_other_options', 'Other Options')}</strong>
+          <Checkbox label={t('Disabled')} checked={d.disabled} onChange={v => setD({ ...d, disabled: v })} />
+          <Checkbox label={t('Only Format Display')} checked={d.markdownOnly} onChange={v => setD({ ...d, markdownOnly: v })} />
+          <Checkbox label={t('Only Format Prompt')} checked={d.promptOnly} onChange={v => setD({ ...d, promptOnly: v })} />
+          <Checkbox label={t('Run On Edit')} checked={d.runOnEdit} onChange={v => setD({ ...d, runOnEdit: v })} />
         </div>
       </div>
-      <small className="mt-hint">两项「仅格式」都未勾选时修改消息正文；都勾选时分别用于显示与发送给模型的提示词。</small>
-      <label>查找中的宏<select className="text_pole" value={Number(d.substituteRegex)} onChange={e => setD({ ...d, substituteRegex: Number(e.target.value) })}>
-        <option value={0}>不替换</option><option value={1}>原样替换</option><option value={2}>转义后替换</option>
+      <small className="mt-hint">{t('With neither "Only Format" checked, the message text is changed; with both checked, it applies to both the display and the prompt sent to the model.')}</small>
+      <label>{t('Macros in Find Regex')}<select className="text_pole" value={Number(d.substituteRegex)} onChange={e => setD({ ...d, substituteRegex: Number(e.target.value) })}>
+        <option value={0}>{t('Don\'t substitute')}</option><option value={1}>{t('Substitute (raw)')}</option><option value={2}>{t('Substitute (escaped)')}</option>
       </select></label>
       <div className="mt-regex-columns">{(['minDepth', 'maxDepth'] as const).map(key => <label key={key}>
-        {key === 'minDepth' ? '最小深度' : '最大深度'}<input className="text_pole" type="number" min={-1} step={1} value={d[key] ?? ''} onChange={e => setD({ ...d, [key]: e.target.value === '' ? null : Number(e.target.value) })} />
+        {key === 'minDepth' ? t('Min Depth') : t('Max Depth')}<input className="text_pole" type="number" min={-1} step={1} value={d[key] ?? ''} onChange={e => setD({ ...d, [key]: e.target.value === '' ? null : Number(e.target.value) })} />
       </label>)}</div>
-      <small className="mt-hint">0 为最新消息，向上逐条增加；留空或 -1 表示不限。深度限制用于显示和提示词处理。</small>
-      <InlineDrawer title="测试" open>
-        <label>测试文本<textarea className="text_pole" rows={4} value={test} placeholder="输入测试文本" onChange={e => setTest(e.target.value)} /></label>
-        <small className="mt-hint">直接测试当前表达式，忽略禁用和作用范围；内置宏使用当前角色和隔离变量，自定义脚本宏保持原文。</small>
+      <small className="mt-hint">{t('0 is the latest message, counting up one by one; empty or -1 means no limit. Depth limits apply to display and prompt processing.')}</small>
+      <InlineDrawer title={t('Test')} open>
+        <label>{t('Test text')}<textarea className="text_pole" rows={4} value={test} placeholder={t('Enter test text')} onChange={e => setTest(e.target.value)} /></label>
+        <small className="mt-hint">{t('Tests the current expression directly, ignoring Disabled and placements; built-in macros use the current character and isolated variables, custom script macros stay as they are.')}</small>
         {regexError ? <div className="mt-warn" role="alert">{regexError}</div> : null}
-        <label htmlFor="regex_test_output">测试结果</label><textarea id="regex_test_output" className="text_pole mt-code" rows={4} readOnly value={preview} />
+        <label htmlFor="regex_test_output">{t('Test result')}</label><textarea id="regex_test_output" className="text_pole mt-code" rows={4} readOnly value={preview} />
       </InlineDrawer>
       {error && <div className="mt-warn" role="alert">{error}</div>}
     </div>
@@ -121,42 +124,43 @@ function RegexDebugger({ onClose }: { onClose: () => void }) {
     let text = input;
     const trace: DebugStep[] = [];
     for (const scope of REGEX_SCOPES) for (const script of lists[scope]) {
-      let reason = !regexScopeAllowed(scope) ? '当前范围未允许运行' : excluded.includes(`${scope}:${script.id}`) ? '本次测试已排除' : regexSkipReason(script, placement, opts);
+      let reason = !regexScopeAllowed(scope) ? t('This scope is not allowed to run') : excluded.includes(`${scope}:${script.id}`) ? t('Excluded from this test') : regexSkipReason(script, placement, opts);
+      if (reason) reason = t(reason);
       const before = text;
       try {
-        if (!reason && !script.findRegex) reason = '查找表达式为空';
+        if (!reason && !script.findRegex) reason = t('The find regex is empty');
         const compiled = reason ? null : findRegexFor(script, hooks);
-        if (!reason && !compiled) reason = '正则表达式无效';
+        if (!reason && !compiled) reason = t('Invalid regex');
         if (!reason) text = runRegexScript(script, text, hooks, compiled);
-      } catch (err) { reason = `运行出错：${(err as Error).message}`; }
+      } catch (err) { reason = t`Error while running: ${(err as Error).message}`; }
       trace.push({ scope, script, before, after: text, reason });
     }
     setSteps(trace); setOutput(text);
   };
-  return <Modal title="正则调试工具" wide onClose={onClose} footer={<RegexButton icon="fa-play" onClick={run}>运行测试</RegexButton>}>
+  return <Modal title={t('Regex debugger')} wide onClose={onClose} footer={<RegexButton icon="fa-play" onClick={run}>{t('ext_regex_debugger_run_test', 'Run test')}</RegexButton>}>
     <div className="flex-container flexFlowColumn mt-regex-debugger">
       <div className="mt-regex-columns">
-        <label>作用范围<select className="text_pole" value={placement} onChange={e => setPlacement(Number(e.target.value))}>{PLACEMENTS.map(([p, label]) => <option key={p} value={p}>{label}</option>)}</select></label>
-        <label>处理阶段<select className="text_pole" value={stage} onChange={e => setStage(e.target.value)}><option value="markdown">格式显示</option><option value="prompt">格式提示词</option><option value="raw">消息正文</option></select></label>
+        <label>{t('ext_regex_affects', 'Affects')}<select className="text_pole" value={placement} onChange={e => setPlacement(Number(e.target.value))}>{PLACEMENTS.map(([p, key, label]) => <option key={p} value={p}>{t(key, label)}</option>)}</select></label>
+        <label>{t('Stage')}<select className="text_pole" value={stage} onChange={e => setStage(e.target.value)}><option value="markdown">{t('Alter Chat Display')}</option><option value="prompt">{t('Alter Outgoing Prompt')}</option><option value="raw">{t('Message text')}</option></select></label>
       </div>
-      <label>消息深度<input className="text_pole" type="number" min={-1} step={1} value={depth} onChange={e => setDepth(e.target.value)} /></label>
-      <Checkbox label="模拟编辑消息" checked={edit} onChange={setEdit} />
-      <label>输入文本<textarea className="text_pole mt-code" rows={5} value={input} onChange={e => setInput(e.target.value)} /></label>
-      <details><summary>本次测试的规则（全局 → 预设 → 局部）</summary>
-        {REGEX_SCOPES.map(scope => <div key={scope}><strong>{SCOPE_NAMES[scope]}</strong>{lists[scope].map(s => {
+      <label>{t('Message depth')}<input className="text_pole" type="number" min={-1} step={1} value={depth} onChange={e => setDepth(e.target.value)} /></label>
+      <Checkbox label={t('Simulate editing a message')} checked={edit} onChange={setEdit} />
+      <label>{t('Input text')}<textarea className="text_pole mt-code" rows={5} value={input} onChange={e => setInput(e.target.value)} /></label>
+      <details><summary>{t('Scripts in this test (global → preset → scoped)')}</summary>
+        {REGEX_SCOPES.map(scope => <div key={scope}><strong>{scopeName(scope)}</strong>{lists[scope].map(s => {
           const key = `${scope}:${s.id}`;
-          return <Checkbox key={key} label={`${s.scriptName}${s.disabled ? '（已禁用）' : ''}`} checked={!excluded.includes(key)} onChange={v => setExcluded(v ? excluded.filter(x => x !== key) : [...excluded, key])} />;
+          return <Checkbox key={key} label={`${s.scriptName}${s.disabled ? ` ${t('(disabled)')}` : ''}`} checked={!excluded.includes(key)} onChange={v => setExcluded(v ? excluded.filter(x => x !== key) : [...excluded, key])} />;
         })}</div>)}
       </details>
-      <small className="mt-hint">按当前保存顺序和范围开关执行；取消勾选仅影响本次测试。内置宏使用隔离变量，自定义脚本宏保持原文。</small>
+      <small className="mt-hint">{t('Runs in the saved order with the scope switches; unchecking only affects this test. Built-in macros use isolated variables, custom script macros stay as they are.')}</small>
       {steps && <>
-        <strong>执行步骤 · {steps.filter(s => !s.reason).length} 条执行，{steps.filter(s => s.before !== s.after).length} 条改变文本</strong>
+        <strong>{t`Steps · ${steps.filter(s => !s.reason).length} ran, ${steps.filter(s => s.before !== s.after).length} changed the text`}</strong>
         {steps.map((step, i) => <details className="mt-regex-step" key={`${step.scope}:${step.script.id}`}>
-          <summary>{i + 1}. [{SCOPE_NAMES[step.scope]}] {step.script.scriptName} — {step.reason ?? (step.before === step.after ? '文本未改变' : '文本已改变')}</summary>
-          <strong>处理前</strong><pre className="mt-pre">{step.before}</pre><strong>处理后</strong><pre className="mt-pre">{step.after}</pre>
+          <summary>{i + 1}. [{scopeName(step.scope)}] {step.script.scriptName} — {step.reason ?? (step.before === step.after ? t('text unchanged') : t('text changed'))}</summary>
+          <strong>{t('Before')}</strong><pre className="mt-pre">{step.before}</pre><strong>{t('After')}</strong><pre className="mt-pre">{step.after}</pre>
         </details>)}
-        {!steps.length && <small className="mt-faint">没有找到脚本</small>}
-        <label htmlFor="regex_debugger_final_output">最终结果</label><textarea id="regex_debugger_final_output" className="text_pole mt-code" rows={6} readOnly value={output} />
+        {!steps.length && <small className="mt-faint">{t('No scripts found')}</small>}
+        <label htmlFor="regex_debugger_final_output">{t('Final result')}</label><textarea id="regex_debugger_final_output" className="text_pole mt-code" rows={6} readOnly value={output} />
       </>}
     </div>
   </Modal>;
@@ -187,15 +191,15 @@ export function RegexSettings() {
     if (locked.current) return false;
     locked.current = true; setBusy(true);
     try { await fn(); return true; }
-    catch (err) { notify('error', `正则操作失败：${(err as Error).message}`); return false; }
+    catch (err) { notify('error', t`Regex operation failed: ${(err as Error).message}`); return false; }
     finally { locked.current = false; setBusy(false); }
   };
-  const add = (scope: RegexScope) => setEditing({ scope, existing: false, script: normalizeRegexScript({ id: uuidv4(), scriptName: '新正则', placement: [2] }) });
+  const add = (scope: RegexScope) => setEditing({ scope, existing: false, script: normalizeRegexScript({ id: uuidv4(), scriptName: t('New regex'), placement: [2] }) });
   const saveEditor = (script: RegexScript, target: RegexScope) => act(async () => {
     if (!editing) return;
     const current = regexLists();
     const source = editing.scope;
-    if (editing.existing && !current[source].some(s => s.id === editing.script.id)) throw new Error('原脚本已被删除，请重新打开编辑器');
+    if (editing.existing && !current[source].some(s => s.id === editing.script.id)) throw new Error(t('The original script was deleted; open the editor again'));
     if (source === target) {
       await saveRegexLists({ [target]: editing.existing ? current[target].map(s => s.id === script.id ? script : s) : [...current[target], script] });
     } else {
@@ -214,7 +218,7 @@ export function RegexSettings() {
   const importFiles = (target: RegexScope) => void act(async () => {
     const files = await pickFile('.json', true);
     if (!files.length) return;
-    if (!available(target)) throw new Error('导入目标不可用');
+    if (!available(target)) throw new Error(t('The import target is not available'));
     const current = regexLists();
     const next = [...current[target]];
     const used = REGEX_SCOPES.flatMap(scope => current[scope].map(s => s.id));
@@ -223,9 +227,9 @@ export function RegexSettings() {
       try {
         const incoming = importRegexScripts(JSON.parse(await getFileText(file)), used);
         next.push(...incoming); used.push(...incoming.map(s => s.id)); imported += incoming.length;
-      } catch (err) { notify('error', `导入 ${file.name} 失败：${(err as Error).message}`); }
+      } catch (err) { notify('error', t`Could not import ${file.name}: ${(err as Error).message}`); }
     }
-    if (imported) { await saveRegexLists({ [target]: next }); notify('success', `已导入 ${imported} 个正则脚本`); }
+    if (imported) { await saveRegexLists({ [target]: next }); notify('success', t`Imported ${imported} regex scripts`); }
   });
   const reorder = (scope: RegexScope, id: string, to: number) => void act(async () => {
     const next = [...regexLists()[scope]];
@@ -235,7 +239,7 @@ export function RegexSettings() {
     await saveRegexLists({ [scope]: next });
   });
   const move = (selection: Record<RegexScope, string[]>, target: RegexScope) => void act(async () => {
-    if (!available(target)) throw new Error('移动目标不可用');
+    if (!available(target)) throw new Error(t('The move target is not available'));
     const current = regexLists();
     const next = moveRegexScripts(current, selection, target);
     const changed = Object.fromEntries(REGEX_SCOPES.filter(scope => scope === target || selection[scope].length).map(scope => [scope, next[scope]]));
@@ -243,7 +247,7 @@ export function RegexSettings() {
   });
   const batch = (action: 'enable' | 'disable' | 'delete') => void act(async () => {
     if (!count) return;
-    if (action === 'delete' && !await confirm(`删除选中的 ${count} 个正则脚本？`)) return;
+    if (action === 'delete' && !await confirm(t`Delete the ${count} selected regex scripts?`)) return;
     const current = regexLists();
     const changes: Partial<RegexLists> = {};
     for (const scope of REGEX_SCOPES) if (selected[scope].length) {
@@ -253,91 +257,91 @@ export function RegexSettings() {
     if (action === 'delete') setSelected(emptySelection());
   });
   const saveSwitchPreset = (update: boolean) => void act(async () => {
-    const name = update ? preset?.name : await callGenericPopup('输入新的正则预设名称', POPUP_TYPE.INPUT, '');
+    const name = update ? preset?.name : await callGenericPopup(t('Enter a name for the new regex preset'), POPUP_TYPE.INPUT, '');
     if (typeof name !== 'string' || !name.trim()) return;
     const current = regexPresets();
-    if (!update && current.some(p => p.name === name.trim())) throw new Error('已存在同名预设，请使用更新按钮');
+    if (!update && current.some(p => p.name === name.trim())) throw new Error(t('A preset with that name exists; use the update button'));
     const id = update ? preset!.id : uuidv4();
     const next = captureRegexPreset(regexLists(), id, name.trim());
     await saveRegexPresets([...current.filter(p => p.id !== id).map(p => ({ ...p, isSelected: false })), next]);
   });
   const applyPreset = (id: string, reapply = false) => void act(async () => {
-    if (dirty && !reapply && !await confirm('当前正则开关或顺序有未保存的修改。切换预设将覆盖这些修改，继续？')) return;
+    if (dirty && !reapply && !await confirm(t('The regex switches or order have unsaved changes. Switching presets overwrites them. Continue?'))) return;
     await selectRegexPreset(id);
   });
-  return <InlineDrawer title="正则">
+  return <InlineDrawer title={t('ext_regex_title', 'Regex')}>
     <div className="regex_settings mt-regex-panel" aria-busy={busy}>
       <div className="flex-container mt-regex-toolbar">
-        {REGEX_SCOPES.map(scope => <RegexButton key={scope} id={scope === 'global' ? 'open_regex_editor' : scope === 'preset' ? 'open_preset_editor' : 'open_scoped_editor'} icon={scope === 'global' ? 'fa-pen-to-square' : scope === 'preset' ? 'fa-sliders' : 'fa-address-card'} disabled={busy || !available(scope)} onClick={() => add(scope)}>新建{SCOPE_NAMES[scope]}</RegexButton>)}
-        <RegexButton id="import_regex" icon="fa-file-import" disabled={busy} onClick={() => setImportScope('global')}>导入正则</RegexButton>
-        <RegexButton id="regex_bulk_edit" icon="fa-pen-to-square" disabled={busy} onClick={() => { setBulk(!bulk); setSelected(emptySelection()); setMenu(null); }}>{bulk ? '结束批量编辑' : '批量编辑'}</RegexButton>
-        <RegexButton id="open_regex_debugger" icon="fa-bug-slash" onClick={() => setDebugging(true)}>调试工具</RegexButton>
+        {REGEX_SCOPES.map(scope => <RegexButton key={scope} id={scope === 'global' ? 'open_regex_editor' : scope === 'preset' ? 'open_preset_editor' : 'open_scoped_editor'} icon={scope === 'global' ? 'fa-pen-to-square' : scope === 'preset' ? 'fa-sliders' : 'fa-address-card'} disabled={busy || !available(scope)} onClick={() => add(scope)}>{t`New ${scopeName(scope)}`}</RegexButton>)}
+        <RegexButton id="import_regex" icon="fa-file-import" disabled={busy} onClick={() => setImportScope('global')}>{t('ext_regex_import_script', 'Import')}</RegexButton>
+        <RegexButton id="regex_bulk_edit" icon="fa-pen-to-square" disabled={busy} onClick={() => { setBulk(!bulk); setSelected(emptySelection()); setMenu(null); }}>{bulk ? t('Finish Bulk Edit') : t('Bulk Edit')}</RegexButton>
+        <RegexButton id="open_regex_debugger" icon="fa-bug-slash" onClick={() => setDebugging(true)}>{t('ext_regex_debugger', 'Debugger')}</RegexButton>
       </div>
       {bulk && <div className="mt-regex-bulk flex-container">
-        <span className="mt-hint">已选择 {count} 项</span>
-        <RegexButton disabled={busy} onClick={() => setSelected(count === REGEX_SCOPES.reduce((n, s) => n + lists[s].length, 0) ? emptySelection() : { global: lists.global.map(s => s.id), preset: lists.preset.map(s => s.id), character: lists.character.map(s => s.id) })}>全选 / 取消全选</RegexButton>
-        <RegexButton disabled={busy || !count} onClick={() => batch('enable')}>启用</RegexButton><RegexButton disabled={busy || !count} onClick={() => batch('disable')}>禁用</RegexButton>
-        {REGEX_SCOPES.map(scope => <RegexButton key={scope} disabled={busy || !available(scope) || !selectedRows.some(row => row.scope !== scope)} onClick={() => move(selected, scope)}>移至{SCOPE_NAMES[scope]}</RegexButton>)}
-        <RegexButton icon="fa-file-export" disabled={!count} onClick={() => exportScripts(selectedRows.map(r => r.script), 'selected')}>导出</RegexButton>
-        <RegexButton icon="fa-trash" disabled={busy || !count} onClick={() => batch('delete')}>删除</RegexButton>
+        <span className="mt-hint">{t`${count} selected`}</span>
+        <RegexButton disabled={busy} onClick={() => setSelected(count === REGEX_SCOPES.reduce((n, s) => n + lists[s].length, 0) ? emptySelection() : { global: lists.global.map(s => s.id), preset: lists.preset.map(s => s.id), character: lists.character.map(s => s.id) })}>{t('Select all / none')}</RegexButton>
+        <RegexButton disabled={busy || !count} onClick={() => batch('enable')}>{t('Enable')}</RegexButton><RegexButton disabled={busy || !count} onClick={() => batch('disable')}>{t('Disable')}</RegexButton>
+        {REGEX_SCOPES.map(scope => <RegexButton key={scope} disabled={busy || !available(scope) || !selectedRows.some(row => row.scope !== scope)} onClick={() => move(selected, scope)}>{t`Move to ${scopeName(scope)}`}</RegexButton>)}
+        <RegexButton icon="fa-file-export" disabled={!count} onClick={() => exportScripts(selectedRows.map(r => r.script), 'selected')}>{t('Export')}</RegexButton>
+        <RegexButton icon="fa-trash" disabled={busy || !count} onClick={() => batch('delete')}>{t('Delete')}</RegexButton>
       </div>}
       <hr />
       <div className="mt-regex-section" id="regex_presets_block">
-        <strong>正则预设{dirty ? ' · 已修改' : ''}</strong><small>可以轻松保存并切换多组正则开关状态。</small>
+        <strong>{t('ext_regex_presets', 'Regex Presets')}{dirty ? ` · ${t('Modified')}` : ''}</strong><small>{t('ext_regex_presets_desc', 'Save and switch between groups of enabled regex scripts.')}</small>
         <div className="flex-container marginTop5 mt-regex-preset-controls">
-          <select id="regex_presets" aria-label="正则预设" className="text_pole flex1" value={preset?.id ?? ''} disabled={busy || !presets.length} onChange={e => applyPreset(e.target.value)}>
-            {!preset && <option value="">{presets.length ? '[请选择预设]' : '[没有保存的预设]'}</option>}
+          <select id="regex_presets" aria-label={t('ext_regex_presets', 'Regex Presets')} className="text_pole flex1" value={preset?.id ?? ''} disabled={busy || !presets.length} onChange={e => applyPreset(e.target.value)}>
+            {!preset && <option value="">{presets.length ? t('[Select a preset]') : t('[No presets saved]')}</option>}
             {presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
-          <RegexButton id="regex_preset_create" icon="fa-file-circle-plus" title="新建正则预设" disabled={busy} onClick={() => saveSwitchPreset(false)} />
-          <RegexButton id="regex_preset_update" icon="fa-save" title="更新正则预设" disabled={busy || !preset} onClick={() => saveSwitchPreset(true)} />
-          <RegexButton id="regex_preset_apply" icon="fa-recycle" title="重新应用正则预设" disabled={busy || !preset} onClick={() => applyPreset(preset!.id, true)} />
-          <RegexButton id="regex_preset_delete" icon="fa-trash" title="删除正则预设" disabled={busy || !preset} onClick={() => void act(async () => {
-            if (await confirm(`删除正则预设「${preset!.name}」？脚本本身会保留。`)) await saveRegexPresets(regexPresets().filter(p => p.id !== preset!.id));
+          <RegexButton id="regex_preset_create" icon="fa-file-circle-plus" title={t('New regex preset')} disabled={busy} onClick={() => saveSwitchPreset(false)} />
+          <RegexButton id="regex_preset_update" icon="fa-save" title={t('Update regex preset')} disabled={busy || !preset} onClick={() => saveSwitchPreset(true)} />
+          <RegexButton id="regex_preset_apply" icon="fa-recycle" title={t('Reapply regex preset')} disabled={busy || !preset} onClick={() => applyPreset(preset!.id, true)} />
+          <RegexButton id="regex_preset_delete" icon="fa-trash" title={t('Delete regex preset')} disabled={busy || !preset} onClick={() => void act(async () => {
+            if (await confirm(t`Delete the regex preset "${preset!.name}"? The scripts themselves are kept.`)) await saveRegexPresets(regexPresets().filter(p => p.id !== preset!.id));
           })} />
         </div>
       </div>
       {REGEX_SCOPES.map(scope => <div key={scope}>
         <hr />
         <div className="mt-regex-section" id={scope === 'global' ? 'global_scripts_block' : scope === 'preset' ? 'preset_scripts_block' : 'scoped_scripts_block'}>
-        <div className="flex-container alignItemsCenter"><strong className="flex1">{SCOPE_NAMES[scope]}</strong>
-          {scope !== 'global' && available(scope) && <RegexToggle scope={scope} on={regexScopeAllowed(scope)} title={`允许运行${SCOPE_NAMES[scope]}`} disabled={busy} onClick={() => allow(scope, !regexScopeAllowed(scope))} />}
+        <div className="flex-container alignItemsCenter"><strong className="flex1">{scopeName(scope)}</strong>
+          {scope !== 'global' && available(scope) && <RegexToggle scope={scope} on={regexScopeAllowed(scope)} title={t`Allow ${scopeName(scope)} to run`} disabled={busy} onClick={() => allow(scope, !regexScopeAllowed(scope))} />}
         </div>
-        <small>{scope === 'global' ? '影响所有角色，保存在本地设定中' : scope === 'preset' ? '只影响当前预设，保存在预设中' : '只影响当前角色，保存在角色卡中'}</small>
+        <small>{scope === 'global' ? t('ext_regex_global_scripts_desc', 'Available for all characters. Saved to local settings.') : scope === 'preset' ? t('ext_regex_preset_scripts_desc', 'Only available for this preset. Saved to the preset data.') : t('ext_regex_scoped_scripts_desc', 'Only available for this character. Saved to the card data.')}</small>
         <div className="mt-list regex-script-container" id={scope === 'global' ? 'saved_regex_scripts' : scope === 'preset' ? 'saved_preset_scripts' : 'saved_scoped_scripts'}>
-          {!lists[scope].length && <div className="mt-empty">{available(scope) ? '没有找到脚本' : scope === 'preset' ? '请先选择 AI 回复预设' : '请先选择角色'}</div>}
+          {!lists[scope].length && <div className="mt-empty">{available(scope) ? t('No scripts found') : scope === 'preset' ? t('Select an AI response preset first') : t('Select a character first')}</div>}
           {lists[scope].map((s, i) => {
             const key = `${scope}:${s.id}`;
             return <div key={s.id} className="mt-regex-row" data-regex-id={s.id}>
               <div className={`regex-script-label flex-container flexnowrap ${s.disabled ? 'disabled' : ''}`} onDragOver={e => { if (drag.current?.scope === scope) e.preventDefault(); }} onDrop={e => {
                 e.preventDefault(); if (drag.current?.scope === scope) reorder(scope, drag.current.id, i); drag.current = null;
               }}>
-                {bulk && <input type="checkbox" aria-label={`选择 ${s.scriptName}`} checked={selected[scope].includes(s.id)} disabled={busy} onChange={e => setSelected({ ...selected, [scope]: e.target.checked ? [...selected[scope], s.id] : selected[scope].filter(id => id !== s.id) })} />}
-                <span className="drag-handle menu-handle" draggable={!busy} title="拖动排序；方向键上移或下移" tabIndex={0} onDragStart={e => { drag.current = { scope, id: s.id }; e.dataTransfer.setData('text/plain', key); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { drag.current = null; }} onKeyDown={e => {
+                {bulk && <input type="checkbox" aria-label={t`Select ${s.scriptName}`} checked={selected[scope].includes(s.id)} disabled={busy} onChange={e => setSelected({ ...selected, [scope]: e.target.checked ? [...selected[scope], s.id] : selected[scope].filter(id => id !== s.id) })} />}
+                <span className="drag-handle menu-handle" draggable={!busy} title={t('Drag to reorder; arrow keys move up or down')} tabIndex={0} onDragStart={e => { drag.current = { scope, id: s.id }; e.dataTransfer.setData('text/plain', key); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { drag.current = null; }} onKeyDown={e => {
                   if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); if (!busy) reorder(scope, s.id, i + (e.key === 'ArrowUp' ? -1 : 1)); }
                 }}>☰</span>
-                <span className="regex_script_name flex1 mt-ellipsis" title={s.findRegex}>{s.scriptName || '未命名正则'}</span>
+                <span className="regex_script_name flex1 mt-ellipsis" title={s.findRegex}>{s.scriptName || t('Untitled regex')}</span>
                 <div className="flex-container flexnowrap">
-                <RegexToggle on={!s.disabled} title={`启用 ${s.scriptName}`} disabled={busy} onClick={() => void act(() => saveRegexLists({ [scope]: regexLists()[scope].map(x => x.id === s.id ? { ...x, disabled: !x.disabled } : x) }))} />
-                <RegexButton icon="fa-ellipsis" title={`更多操作 ${s.scriptName}`} disabled={busy} onClick={() => setMenu(menu === key ? null : key)} />
-                <RegexButton icon="fa-pencil" title={`编辑 ${s.scriptName}`} disabled={busy} onClick={() => setEditing({ script: s, scope, existing: true })} />
-                <RegexButton icon="fa-trash-can" title={`删除 ${s.scriptName}`} disabled={busy} onClick={() => void act(async () => { if (await confirm(`删除正则「${s.scriptName}」？`)) await saveRegexLists({ [scope]: regexLists()[scope].filter(x => x.id !== s.id) }); })} />
+                <RegexToggle on={!s.disabled} title={t`Enable ${s.scriptName}`} disabled={busy} onClick={() => void act(() => saveRegexLists({ [scope]: regexLists()[scope].map(x => x.id === s.id ? { ...x, disabled: !x.disabled } : x) }))} />
+                <RegexButton icon="fa-ellipsis" title={t`More actions for ${s.scriptName}`} disabled={busy} onClick={() => setMenu(menu === key ? null : key)} />
+                <RegexButton icon="fa-pencil" title={t`Edit ${s.scriptName}`} disabled={busy} onClick={() => setEditing({ script: s, scope, existing: true })} />
+                <RegexButton icon="fa-trash-can" title={t`Delete ${s.scriptName}`} disabled={busy} onClick={() => void act(async () => { if (await confirm(t`Delete the regex "${s.scriptName}"?`)) await saveRegexLists({ [scope]: regexLists()[scope].filter(x => x.id !== s.id) }); })} />
                 </div>
               </div>
               {menu === key && <div className="mt-regex-row-menu flex-container">
-                <RegexButton disabled={busy || i === 0} onClick={() => reorder(scope, s.id, i - 1)}>上移</RegexButton><RegexButton disabled={busy || i === lists[scope].length - 1} onClick={() => reorder(scope, s.id, i + 1)}>下移</RegexButton>
-                <RegexButton disabled={busy} onClick={() => void act(() => saveRegexLists({ [scope]: [...regexLists()[scope], { ...structuredClone(s), id: uuidv4(), scriptName: `${s.scriptName}（副本）` }] }))}>复制</RegexButton>
-                <RegexButton onClick={() => exportScripts(s, s.scriptName)}>导出</RegexButton>
-                {REGEX_SCOPES.filter(x => x !== scope).map(target => <RegexButton key={target} disabled={busy || !available(target)} onClick={() => move({ ...emptySelection(), [scope]: [s.id] }, target)}>移至{SCOPE_NAMES[target]}</RegexButton>)}
+                <RegexButton disabled={busy || i === 0} onClick={() => reorder(scope, s.id, i - 1)}>{t('Move up')}</RegexButton><RegexButton disabled={busy || i === lists[scope].length - 1} onClick={() => reorder(scope, s.id, i + 1)}>{t('Move down')}</RegexButton>
+                <RegexButton disabled={busy} onClick={() => void act(() => saveRegexLists({ [scope]: [...regexLists()[scope], { ...structuredClone(s), id: uuidv4(), scriptName: t`${s.scriptName} (copy)` }] }))}>{t('Duplicate')}</RegexButton>
+                <RegexButton onClick={() => exportScripts(s, s.scriptName)}>{t('Export')}</RegexButton>
+                {REGEX_SCOPES.filter(x => x !== scope).map(target => <RegexButton key={target} disabled={busy || !available(target)} onClick={() => move({ ...emptySelection(), [scope]: [s.id] }, target)}>{t`Move to ${scopeName(target)}`}</RegexButton>)}
               </div>}
             </div>;
           })}
         </div>
         </div>
       </div>)}
-      {importScope && <Modal title="导入正则" onClose={() => { if (!busy) setImportScope(null); }} footer={<RegexButton disabled={busy} icon="fa-file-import" onClick={() => { const scope = importScope; setImportScope(null); importFiles(scope); }}>选择 JSON 文件</RegexButton>}>
-        <label>导入到<select className="text_pole" value={importScope} onChange={e => setImportScope(e.target.value as RegexScope)}>{REGEX_SCOPES.map(scope => <option key={scope} value={scope} disabled={!available(scope)}>{SCOPE_NAMES[scope]}</option>)}</select></label>
-        <small className="mt-hint">支持 SillyTavern 单个脚本或脚本数组，可同时选择多个文件；已有脚本会保留。</small>
+      {importScope && <Modal title={t('ext_regex_import_script', 'Import')} onClose={() => { if (!busy) setImportScope(null); }} footer={<RegexButton disabled={busy} icon="fa-file-import" onClick={() => { const scope = importScope; setImportScope(null); importFiles(scope); }}>{t('Choose JSON files')}</RegexButton>}>
+        <label>{t('Import to')}<select className="text_pole" value={importScope} onChange={e => setImportScope(e.target.value as RegexScope)}>{REGEX_SCOPES.map(scope => <option key={scope} value={scope} disabled={!available(scope)}>{scopeName(scope)}</option>)}</select></label>
+        <small className="mt-hint">{t('Accepts a single SillyTavern script or an array of scripts, from several files at once; existing scripts are kept.')}</small>
       </Modal>}
       {editing && <RegexEditor script={editing.script} scope={editing.scope} onSave={saveEditor} onClose={() => setEditing(null)} />}
       {debugging && <RegexDebugger onClose={() => setDebugging(false)} />}

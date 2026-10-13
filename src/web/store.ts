@@ -12,6 +12,7 @@ import { create } from 'zustand';
 import { debounce } from 'lodash-es';
 import { ChatSession, createGreetingMessage, type SessionConfig, type SessionDeps } from '@core/session';
 import type { LLMMessage } from '@core/llm/types';
+import { presetSourceParams, sourceOf } from '@core/llm/connections';
 import { convertCharacterBook, normalizeCard } from '@core/st/card';
 import { newChatFileName, newChatHeader } from '@core/st/chat';
 import { applyRegexScripts, normalizeRegexScript } from '@core/regex';
@@ -23,6 +24,7 @@ import { api, type AppSettings, type Profile } from './api';
 import { st, extensionSettings, setOpenCharacter, syncCharacters, currentPersona } from './st/state';
 import { eventSource, event_types } from './st/bus';
 import { chatRenderer, type ChatActions } from './st/chat-dom';
+import { attachReplyImages } from './st/message-media';
 import { customMacros, scriptAgentTools } from './st/context';
 import { executeSlashCommands } from './st/slash';
 import { setWorldNames, setPresetNames, loadPresetData, loadWorldInfo, getCharacterFull, invalidatePreset, saveCharacterDebounced } from './st/data';
@@ -39,7 +41,12 @@ import { rearrangeChat } from './st/vectors';
 import { syncConnectionManager } from './st/connection-manager';
 import { applyLocale, loadLocale, t } from './i18n';
 import { applyToastrPosition } from './ui/user-settings';
+import { takeOpenRouterCode } from './openrouter-oauth';
 import { setUserCacheRules } from '@core/context/cache-rules';
+import { offerRollback, type ChatVars } from './st/changes';
+import { capturedStream, sandboxCapture, SANDBOX } from './st/sandbox-guard';
+// asks before AI tool calls read or change cards, books and presets, run commands or change messages
+import './st/permissions';
 
 export type PanelName = 'chats' | 'character' | null;
 
@@ -74,8 +81,9 @@ export const useApp = create<AppState>(() => ({
 
 const bump = () => useApp.setState(s => ({ version: s.version + 1 }));
 
+/** A toast; fixed English texts (from core and the server too) are looked up in the locale. */
 export function notify(kind: 'info' | 'error' | 'success' | 'warning', text: string, title?: string): void {
-  (window as any).toastr?.[kind]?.(text, title);
+  (window as any).toastr?.[kind]?.(t(text), title && t(title));
 }
 
 // ---- settings ---------------------------------------------------------------------------------
@@ -102,7 +110,7 @@ const flushSettings = debounce(() => {
     } catch (err) {
       settingsWriteError = err as Error;
       pending = { ...patch, ...pending };
-      notify('error', `保存设置失败：${(err as Error).message}`);
+      notify('error', t`Could not save settings: ${(err as Error).message}`);
     }
     for (const w of waiters) w();
   });
@@ -209,6 +217,7 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
       top_p: preset.top_p,
       frequency_penalty: preset.frequency_penalty,
       presence_penalty: preset.presence_penalty,
+      ...presetSourceParams(preset, sourceOf(profile).id, s.biasPresets),
       max_tokens: preset.openai_max_tokens,
       reasoning_effort: preset.reasoning_effort,
       verbosity: typeof preset.verbosity === 'string' ? preset.verbosity : undefined,
@@ -231,12 +240,15 @@ const persistGlobalVars = debounce(() => void saveSettings({ extensionSettings: 
 
 function sessionDeps(avatar: string): SessionDeps {
   return {
-    stream: (req, signal, meta) => api.stream(st.settings!.activeProfile, req, signal, false, { source: meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName }),
+    stream: (req, signal, meta) => sandboxCapture.request
+      ? capturedStream(req)
+      : api.stream(st.settings!.activeProfile, req, signal, false, { source: SANDBOX ? 'playtest' : meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName }),
     persist: async session => {
       if (session.closed || !session.file) return;
       await api.saveChat(avatar, session.file, session.header, session.messages);
     },
     events: eventSource,
+    saveReplyImages: (message, urls) => attachReplyImages(message, urls),
     configureCharacter: async (session, index) => { const c = st.characters[index]; if (c) await configureSessionCharacter(session, await getCharacterFull(c.avatar)); },
     globals: () => extensionSettings().variables.global,
     characterVars: () => characterTH()?.variables ?? {},
@@ -255,7 +267,7 @@ function sessionDeps(avatar: string): SessionDeps {
     hooks: {
       processCommands: async text => {
         const r = await executeSlashCommands(text);
-        if (r.isError) notify('error', r.errorMessage, '斜杠命令出错');
+        if (r.isError) notify('error', r.errorMessage, t('Slash command error'));
         return true;
       },
     },
@@ -304,7 +316,7 @@ export async function requestSession(): Promise<ChatSession> {
 
 async function loadPreset(name: string): Promise<{ preset: Preset; name: string }> {
   const preset = (await loadPresetData(name)) ?? (await loadPresetData('Default'));
-  if (!preset) throw new Error(`预设 "${name}" 不存在`);
+  if (!preset) throw new Error(t`The preset "${name}" doesn't exist`);
   return { preset, name: (await loadPresetData(name)) ? name : 'Default' };
 }
 
@@ -322,13 +334,13 @@ async function confirmEmbedded(character: Character): Promise<void> {
   const needScripts = scripts.length > 0 && !s.trustedScripts.includes(character.avatar);
   const needRegex = regexes.length > 0 && !s.allowedRegex.includes(character.avatar);
   if ((!needScripts && !needRegex) || asked.includes(character.avatar)) return;
-  const lines = [needScripts ? `酒馆助手脚本 ${scripts.length} 个` : '', needRegex ? `局部正则 ${regexes.length} 个` : ''].filter(Boolean);
+  const lines = [needScripts ? t`${scripts.length} Tavern Helper scripts` : '', needRegex ? t`${regexes.length} scoped regexes` : ''].filter(Boolean);
   const usesMvu = needScripts && scripts.some(x => MVU_SCRIPT.test(x.content));
   const result = await callGenericPopup(
-    `<h3>角色卡「${character.name}」内嵌了：${lines.join('、')}</h3><div>是否允许运行？脚本拥有和网页同等的权限，只应允许你信任的角色卡。可以之后在“扩展 → 酒馆助手 / 正则”里修改。</div>${usesMvu ? '<div>其中包含 MVU 变量框架：不允许的话，这张卡的状态变量和状态栏不会工作。</div>' : ''}`,
+    `<h3>${t`The character card "${character.name}" embeds: ${lines.join(t(', '))}`}</h3><div>${t('Allow them to run? Scripts have the same permissions as the web page, so only allow character cards you trust. You can change this later under Extensions → Tavern Helper / Regex.')}</div>${usesMvu ? `<div>${t('This includes the MVU variable framework: without it, this card\'s state variables and status bar won\'t work.')}</div>` : ''}`,
     POPUP_TYPE.CONFIRM,
     '',
-    { okButton: '允许', cancelButton: '不允许' },
+    { okButton: t('Allow'), cancelButton: t('Don\'t allow') },
   );
   asked.push(character.avatar);
   const patch: Partial<AppSettings> = { extensionSettings: extensionSettings() };
@@ -485,7 +497,7 @@ export async function openChat(avatar: string, file?: string): Promise<void> {
     useApp.setState({ chats: await api.chats(avatar).catch(() => []) });
   } catch (err) {
     console.error(err);
-    notify('error', `打开聊天失败：${(err as Error).message}`);
+    notify('error', t`Could not open the chat: ${(err as Error).message}`);
   } finally {
     if (seq === openSeq) useApp.setState({ opening: false });
     bump();
@@ -727,16 +739,15 @@ export async function openGroupChat(id: string, file?: string): Promise<void> {
     await eventSource.emit(event_types.CHAT_LOADED);
     useApp.setState({ chats: await api.groupChats(group.id) });
     localStorage.setItem('mytavern:last', JSON.stringify({ groupId: group.id, file }));
-  } catch (err) { notify('error', (err as Error).message, '打开群聊失败'); }
+  } catch (err) { notify('error', (err as Error).message, t('Could not open the group chat')); }
   finally { if (seq === openSeq) useApp.setState({ opening: false }); bump(); }
 }
 
 /** Save a copy of the chat up to `index` and open it (ST branch / checkpoint). */
-async function forkChat(index: number, name: string, open: boolean): Promise<string> {
+async function forkChat(index: number, name: string, open: boolean, header = structuredClone(st.session!.header)): Promise<string> {
   const s = st.session!;
-  if (isTemporaryChat(s)) throw new Error('临时聊天不支持检查点或分支，请先导出聊天记录。');
+  if (isTemporaryChat(s)) throw new Error(t('Temporary chats don\'t support checkpoints or branches; export the chat first.'));
   const avatar = s.character.avatar;
-  const header = structuredClone(s.header);
   if (!open) header.chat_metadata.main_chat = s.file;
   const messages = structuredClone(branchMessages(s.messages, index));
   if (st.groupId) { const id = st.groupId; await api.saveGroupChat(id, name, header, messages); await refreshGroups(); if (open) await openGroupChat(id, name); }
@@ -749,15 +760,19 @@ export const chatActions: ChatActions = {
   branch: async index => {
     const s = st.session;
     if (!s) return;
-    if (isTemporaryChat(s)) { notify('info', '临时聊天不支持分支，请先导出聊天记录。'); return; }
+    if (isTemporaryChat(s)) { notify('info', t('Temporary chats don\'t support branches; export the chat first.')); return; }
     const name = `Branch #${index} - ${newChatFileName(s.character.name).split(' - ').pop()}`;
-    await forkChat(index, name, true);
+    // what the tool calls of the messages left out changed: the branch's own variables, and the files everyone shares
+    const header = structuredClone(s.header);
+    const vars: ChatVars = { get: () => header.chat_metadata.variables ?? {}, set: v => { header.chat_metadata.variables = v; }, live: false };
+    if (!(await offerRollback(s.messages.slice(index + 1), { action: t('branch'), swipes: true, vars }))) return;
+    await forkChat(index, name, true, header);
   },
   checkpoint: async index => {
     const s = st.session;
     if (!s) return;
-    if (isTemporaryChat(s)) { notify('info', '临时聊天不支持检查点，请先导出聊天记录。'); return; }
-    const input = await callGenericPopup('输入检查点名称：', POPUP_TYPE.INPUT, `Checkpoint #${index} - ${newChatFileName('x').split(' - ').pop()}`);
+    if (isTemporaryChat(s)) { notify('info', t('Temporary chats don\'t support checkpoints; export the chat first.')); return; }
+    const input = await callGenericPopup(t('Enter Checkpoint Name:'), POPUP_TYPE.INPUT, `Checkpoint #${index} - ${newChatFileName('x').split(' - ').pop()}`);
     if (!input || typeof input !== 'string') return;
     await forkChat(index, input, false);
     const msg = s.messages[index];
@@ -806,6 +821,9 @@ export async function selectPersona(avatar: string): Promise<void> {
 // ---- boot ---------------------------------------------------------------------------------------------
 
 export async function boot(): Promise<void> {
+  const opensBefore = openSeq;
+  // back from OpenRouter's authorization page (/callback/openrouter?code=)
+  const openRouterCode = takeOpenRouterCode();
   try {
     installTokenizers();
     const [b] = await Promise.all([api.bootstrap(), loadLocale()]);
@@ -837,12 +855,20 @@ export async function boot(): Promise<void> {
     applyTheme();
     applyToastrPosition();
     useApp.setState({ ready: true, settings: b.settings, characters: b.characters });
+    if (openRouterCode !== null) void import('./ui/api-panel').then(m => m.finishOpenRouterAuth(openRouterCode));
     // third-party extensions, like ST: after the settings, before the app is announced and a chat opens
     await loadExtensions();
     await eventSource.emit(event_types.APP_INITIALIZED);
     await runtime.reload();
     await eventSource.emit(event_types.APP_READY);
 
+    // a play-test's sandboxed app waits for the page that opened it (st/sandbox.ts)
+    if (SANDBOX) {
+      (await import('./st/sandbox')).serveSandbox();
+      return;
+    }
+    // a chat opened while the app was loading (by the user or a script) stays: reopening it would drop unsaved changes
+    if (openSeq !== opensBefore) return;
     let last: { avatar: string; file: string; groupId?: string } | null = null;
     try {
       last = JSON.parse(localStorage.getItem('mytavern:last') ?? 'null');
@@ -873,11 +899,14 @@ export async function generate(type: 'normal' | 'regenerate' | 'swipe' | 'contin
         ta.value = out;
         ta.dispatchEvent(new Event('input', { bubbles: true }));
       }
-    } else await s.generate(type, type === 'normal' ? { userInput: text, userExtra: extra } : {});
+    } else {
+      if (type === 'regenerate' && !(await offerRollback(s.regenerateTarget(), { action: t('regenerate'), swipes: true }))) return;
+      await s.generate(type, type === 'normal' ? { userInput: text, userExtra: extra } : {});
+    }
   } catch (err) {
-    notify('error', (err as Error).message, '生成失败');
+    notify('error', (err as Error).message, t('Generation failed'));
   }
-  if (s.lastError) notify('error', s.lastError, '生成失败');
+  if (s.lastError) notify('error', s.lastError, t('Generation failed'));
 }
 
 export function stopGeneration(): void {

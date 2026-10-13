@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SettingsStore } from '../src/server/settings';
 import { STData } from '../src/server/stdata';
-import { sourcePatch } from '../src/core/llm/connections';
+import { presetSourceParams, sourceEndpoint, sourcePatch, sourceUrl, usesProxy } from '../src/core/llm/connections';
 import { postProcess, postProcessingAllowsTools } from '../src/core/prompt/postprocess';
 import { buildOpenAIBody, buildOpenAIHeaders, listOpenAIModels, usageEvent } from '../src/server/llm/openai';
 import { buildAnthropicBody, listAnthropicModels } from '../src/server/llm/anthropic';
@@ -145,6 +145,81 @@ describe('custom request processing', () => {
     const body = buildOpenAIBody({ ...custom, extraBody: { temperature: 0.25, max_tokens: 99 }, excludeBody: ['max_tokens'] }, { messages: [], max_tokens: 64 });
     expect(body.temperature).toBe(0.25); expect(body).not.toHaveProperty('max_tokens');
   });
+  it('sends the OpenRouter routing like ST, with Additional Parameters winning', () => {
+    const router = { ...custom, baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-v3.2' };
+    expect(buildOpenAIBody(router, { messages: [] })).not.toHaveProperty('provider');
+    const routed = { ...router, openrouterUseFallback: true, openrouterProviders: ['Alibaba', 'DeepInfra'], openrouterAllowFallbacks: false, openrouterQuantizations: ['fp8'] };
+    expect(buildOpenAIBody(routed, { messages: [] })).toMatchObject({ route: 'fallback', provider: { order: ['Alibaba', 'DeepInfra'], allow_fallbacks: false, quantizations: ['fp8'] } });
+    expect(buildOpenAIBody({ ...router, openrouterQuantizations: ['int8'] }, { messages: [] }).provider).toEqual({ quantizations: ['int8'] });
+    expect(buildOpenAIBody({ ...routed, extraBody: { provider: { only: ['Novita'] } } }, { messages: [] }).provider).toEqual({ only: ['Novita'] });
+    // the routing belongs to OpenRouter only
+    expect(buildOpenAIBody({ ...routed, baseUrl: 'https://api.openai.com/v1' }, { messages: [] })).not.toHaveProperty('provider');
+    // ST's "Use OpenRouter website setting" sends no model
+    expect(buildOpenAIBody({ ...router, model: 'OR_Website' }, { messages: [] })).not.toHaveProperty('model');
+  });
+  it('sends the preset samplers only where ST does', () => {
+    const preset = { top_k: 40, min_p: 0.05, top_a: 0.2, repetition_penalty: 1.1 };
+    expect(presetSourceParams(preset, 'openai')).toEqual({});
+    expect(presetSourceParams(preset, 'claude')).toEqual({ top_k: 40, use_sysprompt: true, web_search: false });
+    expect(presetSourceParams({ use_sysprompt: false, enable_web_search: true }, 'makersuite')).toEqual({ top_k: 0, use_sysprompt: false, web_search: true });
+    expect(presetSourceParams(preset, 'openrouter')).toEqual({ top_k: 40, min_p: 0.05, top_a: 0.2, repetition_penalty: 1.1, middleout: 'on', web_search: false, tool_reasoning: 'since_last_user' });
+    expect(presetSourceParams({ openrouter_middleout: 'auto', tool_reasoning_mode: 'active_chain' }, 'openrouter')).toEqual({ top_k: 0, min_p: 0, top_a: 0, repetition_penalty: 1, middleout: 'auto', web_search: false, tool_reasoning: 'active_chain' });
+    // ST bias presets: the selected one's entries, for OpenAI, OpenRouter and Custom
+    const bias = { mine: [{ text: ' bond', value: -50 }, { text: '', value: 10 }] };
+    expect(presetSourceParams({ bias_preset_selected: 'mine' }, 'custom', bias)).toEqual({ tool_reasoning: 'since_last_user', bias_entries: [{ text: ' bond', value: -50 }] });
+    expect(presetSourceParams({ bias_preset_selected: 'mine' }, 'claude', bias)).not.toHaveProperty('bias_entries');
+    const router = { ...custom, baseUrl: 'https://openrouter.ai/api/v1' };
+    const request = { messages: [], ...presetSourceParams(preset, 'openrouter') };
+    expect(buildOpenAIBody(router, request)).toMatchObject({ top_k: 40, min_p: 0.05, top_a: 0.2, repetition_penalty: 1.1, transforms: ['middle-out'] });
+    expect(buildOpenAIBody(router, { ...request, middleout: 'off' }).transforms).toEqual([]);
+    expect(buildOpenAIBody(router, { ...request, middleout: 'auto' })).not.toHaveProperty('transforms');
+    // other services never get OpenRouter's samplers
+    expect(buildOpenAIBody(custom, request)).not.toHaveProperty('min_p');
+  });
+  it('sends system messages as user messages without the system prompt, like ST', () => {
+    const messages: LLMMessage[] = [{ role: 'system', content: 'Rules' }, { role: 'user', content: 'Hi' }, { role: 'system', content: 'Note' }];
+    const claude: ConnectionProfile = { id: 'c', name: 'C', provider: 'anthropic', source: 'claude', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' };
+    expect((buildAnthropicBody(claude, { messages }) as any).system).toHaveLength(1);
+    const plain: any = buildAnthropicBody(claude, { messages, use_sysprompt: false });
+    expect(plain.system).toBeUndefined();
+    expect(plain.messages).toHaveLength(1);
+    expect(plain.messages[0].content.map((b: any) => b.text)).toEqual(['Rules', 'Hi', 'Note']);
+    const google = { ...custom, source: 'makersuite', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' };
+    expect((buildOpenAIBody(google, { messages, use_sysprompt: false }).messages as any[]).map(m => m.role)).toEqual(['user', 'user', 'user']);
+    expect((buildOpenAIBody(google, { messages }).messages as any[])[0].role).toBe('system');
+  });
+  it('sends web search, logit bias and inline audio like ST', () => {
+    const router = { ...custom, baseUrl: 'https://openrouter.ai/api/v1' };
+    expect(buildOpenAIBody(router, { messages: [], web_search: true }).plugins).toEqual([{ id: 'web' }]);
+    expect(buildOpenAIBody(custom, { messages: [], web_search: true })).not.toHaveProperty('plugins');
+    expect(buildOpenAIBody(custom, { messages: [], logit_bias: { 123: -50 } }).logit_bias).toEqual({ 123: -50 });
+    const claude: ConnectionProfile = { id: 'c', name: 'C', provider: 'anthropic', source: 'claude', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' };
+    expect((buildAnthropicBody(claude, { messages: [{ role: 'user', content: 'Hi' }], web_search: true }) as any).tools[0]).toEqual({ type: 'web_search_20250305', name: 'web_search' });
+    expect(buildAnthropicBody({ ...claude, model: 'claude-3-haiku-20240307' }, { messages: [{ role: 'user', content: 'Hi' }], web_search: true })).not.toHaveProperty('tools');
+    const audio = { role: 'user' as const, content: 'Listen', blocks: [{ type: 'text', text: 'Listen' }, { type: 'audio_url', audio_url: { url: 'data:audio/wav;base64,AAAA' } }] };
+    expect((buildOpenAIBody(router, { messages: [audio] }).messages as any[])[0].content[1]).toEqual({ type: 'input_audio', input_audio: { format: 'wav', data: 'AAAA' } });
+  });
+  it('sends tool-call reasoning back by the Interleaved Thinking mode', () => {
+    const turn = (reasoning?: string): LLMMessage => ({ role: 'assistant', content: '', reasoning, tool_calls: [{ id: 't', name: 'x', arguments: '{}' }] });
+    const messages: LLMMessage[] = [
+      { role: 'user', content: 'Old' }, turn('old thought'), { role: 'tool', content: 'r', tool_call_id: 't' },
+      { role: 'assistant', content: 'Answer', reasoning: 'answer thought' }, { role: 'user', content: 'New' },
+      { role: 'assistant', content: 'Looking', reasoning: 'text thought' }, turn(), { role: 'tool', content: 'r', tool_call_id: 't' },
+    ];
+    const echoed = (tool_reasoning?: LLMRequest['tool_reasoning']) => (buildOpenAIBody(custom, { messages, tool_reasoning }).messages as any[]).filter(m => m.tool_calls).map(m => m.reasoning_content);
+    expect(echoed()).toEqual([undefined, 'text thought']);
+    expect(echoed('since_last_user')).toEqual([undefined, 'text thought']);
+    expect(echoed('active_chain')).toEqual([undefined, 'text thought']);
+    expect(echoed('disabled')).toEqual([undefined, undefined]);
+  });
+  it('knows a source endpoint from a reverse proxy', () => {
+    const zai = { ...custom, source: 'zai', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4' };
+    expect(sourceEndpoint(zai)?.id).toBe('coding-cn');
+    expect(usesProxy(zai)).toBe(false);
+    expect(sourceUrl({ ...zai, baseUrl: 'https://proxy.test/v1', endpoint: 'coding' })).toBe('https://api.z.ai/api/coding/paas/v4');
+    expect(usesProxy({ ...zai, baseUrl: 'https://proxy.test/v1' })).toBe(true);
+    expect(sourceEndpoint({ ...custom, source: 'siliconflow', baseUrl: 'https://api.siliconflow.cn/v1' })?.id).toBe('cn');
+  });
   it('moves late OpenRouter breakpoints back only for Gemini', () => {
     const router = { ...custom, baseUrl: 'https://openrouter.ai/api/v1' };
     const messages: LLMMessage[] = [
@@ -155,7 +230,9 @@ describe('custom request processing', () => {
     const marked = (model: string) => (buildOpenAIBody({ ...router, cacheMode: 'explicit' }, { model, messages }).messages as any[])
       .flatMap((m, i) => (Array.isArray(m.content) && m.content.some((p: any) => p.cache_control) ? [i] : []));
     expect(marked('google/gemini-2.5-pro')).toEqual([2]);
-    expect(marked('anthropic/claude-sonnet-4.5')).toEqual([0, 2, 3, 4]);
+    // the last one is the automatic breakpoint (top-level cache_control)
+    expect(marked('anthropic/claude-sonnet-4.5')).toEqual([0, 2, 3]);
+    expect(buildOpenAIBody({ ...router, cacheMode: 'explicit' }, { model: 'anthropic/claude-sonnet-4.5', messages })).toHaveProperty('cache_control');
   });
   it('sends a prompt cache key keyed on the stable prefix to OpenAI only', () => {
     const openai = { ...custom, baseUrl: 'https://api.openai.com/v1', model: 'gpt-5' };
@@ -179,7 +256,9 @@ describe('custom request processing', () => {
     const req = (model: string): LLMRequest => ({ model, messages: turn, cache_retention: 'long' });
     const ttls = (body: any) => body.messages.flatMap((m: any) => (Array.isArray(m.content) ? m.content.map((p: any) => p.cache_control?.ttl).filter(Boolean) : []));
     const router = { ...custom, baseUrl: 'https://openrouter.ai/api/v1' };
-    expect(ttls(buildOpenAIBody(router, req('anthropic/claude-sonnet-4.5')))).toEqual(['1h', '1h']);
+    // the tail breakpoint is the automatic one, with the same ttl
+    expect(ttls(buildOpenAIBody(router, req('anthropic/claude-sonnet-4.5')))).toEqual(['1h']);
+    expect(buildOpenAIBody(router, req('anthropic/claude-sonnet-4.5')).cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
     expect(ttls(buildOpenAIBody(router, req('google/gemini-2.5-pro')))).toEqual([]);
     const openai = { ...custom, baseUrl: 'https://api.openai.com/v1' };
     expect(buildOpenAIBody(openai, req('gpt-5.1')).prompt_cache_retention).toBe('24h');
@@ -204,6 +283,14 @@ describe('custom request processing', () => {
     const last = body.messages.at(-1).content;
     expect(last.map((b: any) => b.text)).toEqual(['Next', 'Lore', 'Style rules', 'Tail']);
     expect(last.map((b: any) => !!b.cache_control)).toEqual([true, true, false, true]);
+  });
+  it('leaves out whitespace-only messages, which Anthropic rejects', () => {
+    const claude = { ...custom, provider: 'anthropic' as const, baseUrl: 'https://api.anthropic.com' };
+    // a greeting that a prompt regex emptied, between the lore and the player's input
+    const body: any = buildAnthropicBody(claude, { messages: [
+      { role: 'system', content: 'Rules' }, { role: 'user', content: 'Lore' }, { role: 'assistant', content: '\n\n\n' }, { role: 'user', content: 'Start' },
+    ] });
+    expect(body.messages.map((m: any) => [m.role, m.content.map((b: any) => b.text)])).toEqual([['user', ['Lore', 'Start']]]);
   });
   it('produces one user message in single mode even with frozen attachments and old tool calls', () => {
     const messages: LLMMessage[] = [

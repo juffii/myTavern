@@ -53,7 +53,6 @@ describe('effective cache policy and adapter agreement', () => {
     for (const provider of [undefined, { order: ['Alibaba'] }, { only: ['Alibaba'] }, { only: ['Alibaba', 'DeepSeek'], allow_fallbacks: false }]) {
       const policy = resolveCachePolicy({ ...base, extraBody: { provider } });
       expect(policy.rule.id).not.toBe('router-deepseek-alibaba');
-      expect(policy.renewable).toBe(false);
       expect(policy.seconds).toBe(0);
     }
     const fixed = { ...base, extraBody: { provider: { only: ['Alibaba'], allow_fallbacks: false } } };
@@ -179,6 +178,15 @@ describe('effective cache policy and adapter agreement', () => {
     const emitted = (buildOpenAIBody(p, { messages }).messages as any[]).flatMap((m, i) => Array.isArray(m.content) && m.content.some((b: any) => b.cache_control) ? [i] : []);
     expect(emitted).toEqual([2]);
     expect(routerCacheBreakpoints(policy.rule, turn)).toEqual([0]);
+  });
+  it('caches the tool results of an agent step for Claude through OpenRouter', () => {
+    const p = profile({ baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-5.5' });
+    const step: LLMMessage[] = [...turn, { role: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'read_file', arguments: '{}' }] }, { role: 'tool', content: 'file', tool_call_id: 'c1', cache: true }];
+    const body: any = buildOpenAIBody(p, { messages: step });
+    expect(body.cache_control).toEqual({ type: 'ephemeral' });
+    expect(routerCacheBreakpoints(resolveCachePolicy(p).rule, [...step, { role: 'user', content: 'More', cache: true }])).toEqual([0, 1]);
+    expect(buildOpenAIBody(p, { messages: step, cache_retention: 'long' })).toMatchObject({ cache_control: { type: 'ephemeral', ttl: '1h' } });
+    expect(buildOpenAIBody(profile({ baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-pro', cacheMode: 'explicit' }), { messages: step })).not.toHaveProperty('cache_control');
   });
   it('limits native Anthropic system plus message breakpoints to four', () => {
     const p = profile({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' });

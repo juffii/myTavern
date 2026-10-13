@@ -11,6 +11,8 @@ import { escapeHtml } from '../st/util';
 import { executeSlashCommands } from '../st/slash';
 import { addPendingAttachments, onPendingAttachments, pendingAttachments, pickFiles, renderPendingAttachments, takePendingAttachments } from '../st/message-media';
 import { useApp, generate, stopGeneration, newChat, closeChat, chatActions, openChat, openTemporaryChat, notify } from '../store';
+import { offerRollback } from '../st/changes';
+import { t } from '../i18n';
 
 const $id = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
 
@@ -136,7 +138,7 @@ async function sendFromInput(): Promise<void> {
   try {
     if (!st.session && text.trimStart().startsWith('/') && !attaching) {
       const result = await executeSlashCommands(text);
-      if (result.isError) notify('error', result.errorMessage, '斜杠命令出错');
+      if (result.isError) notify('error', result.errorMessage, t('Slash command error'));
       return;
     }
     if (!st.session) await openTemporaryChat();
@@ -181,7 +183,7 @@ function initAttachments(): void {
   onPendingAttachments(() => renderPendingAttachments(form));
   const add = (files: File[]) => {
     const rejected = addPendingAttachments(files);
-    if (rejected.length) notify('warning', `暂不支持：${rejected.join('、')}`, '附加文件');
+    if (rejected.length) notify('warning', t`Not supported yet: ${rejected.join(t(', '))}`, t('Attach a File'));
   };
   // a picture pasted into the input box is attached
   textarea().addEventListener('paste', e => {
@@ -195,8 +197,8 @@ function initAttachments(): void {
     const item = document.createElement('div');
     item.id = 'attachFile';
     item.className = 'list-group-item flex-container flexGap5';
-    item.title = '把图片或文本文件附加到要发送的消息';
-    item.innerHTML = '<div class="fa-fw fa-solid fa-paperclip extensionsMenuExtensionButton"></div><span>附加图片或文件</span>';
+    item.title = t('Attach an image or text file to the message you are sending');
+    item.innerHTML = `<div class="fa-fw fa-solid fa-paperclip extensionsMenuExtensionButton"></div><span>${t('Embed file or image')}</span>`;
     item.addEventListener('click', async () => {
       hideMenus();
       add(await pickFiles());
@@ -266,7 +268,7 @@ function initOptions(): void {
     if (show && wand.children.length) {
       wand.style.display = 'flex';
       placeMenu(wand, $id('extensionsMenuButton')!);
-    } else if (show) notify('info', '没有扩展菜单项');
+    } else if (show) notify('info', t('No extension menu items'));
   });
   document.addEventListener('click', ev => {
     if (!(ev.target as HTMLElement).closest('#options, #extensionsMenu')) hideMenus();
@@ -318,7 +320,9 @@ function initOptions(): void {
     const s = st.session;
     const from = chatRenderer.selectedFrom();
     chatRenderer.setDeleteMode(false);
-    if (s && from >= 0 && from < s.messages.length) await s.deleteMessages(from, s.messages.length - from);
+    if (!s || from < 0 || from >= s.messages.length) return;
+    if (!(await offerRollback(s.removedBy(from, s.messages.length - from), { action: t('delete'), swipes: true }))) return;
+    await s.deleteMessages(from, s.messages.length - from);
   });
   $id('dialogue_del_mes_cancel')!.addEventListener('click', () => chatRenderer.setDeleteMode(false));
 }

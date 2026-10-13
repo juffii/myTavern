@@ -2,7 +2,7 @@ import Fuse from 'fuse.js';
 import type { Register } from './slash-app';
 import { st, extensionSettings } from './state';
 import { api, type Profile } from '../api';
-import { sourceOf, recordConnection } from '@core/llm/connections';
+import { presetSourceParams, sourceOf, recordConnection } from '@core/llm/connections';
 import type { LLMMessage, LLMRequest } from '@core/llm/types';
 import { eventSource, event_types } from './bus';
 import { loadPresetData } from './data';
@@ -48,7 +48,7 @@ export class ConnectionManagerRequestService {
     const saved: any = { ...profile, ...profile.saved }; for (const field of profile.excludedSettings ?? []) saved[field] = (active() as any)[field];
     const preset = opts.includePreset ? await loadPresetData(saved.presetName ?? st.settings!.presetName) : null;
     const request: LLMRequest = { model: saved.model, messages: Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }], stream: !!opts.stream,
-      ...(preset ? { temperature: preset.temperature, top_p: preset.top_p, top_k: preset.top_k, frequency_penalty: preset.frequency_penalty, presence_penalty: preset.presence_penalty, reasoning_effort: preset.reasoning_effort, verbosity: preset.verbosity, cache_retention: preset.cache_retention === 'long' ? 'long' : undefined, seed: Number(preset.seed ?? -1) } : {}), max_tokens: maxTokens, ...override };
+      ...(preset ? { temperature: preset.temperature, top_p: preset.top_p, ...presetSourceParams(preset, sourceOf(saved).id), frequency_penalty: preset.frequency_penalty, presence_penalty: preset.presence_penalty, reasoning_effort: preset.reasoning_effort, verbosity: preset.verbosity, cache_retention: preset.cache_retention === 'long' ? 'long' : undefined, seed: Number(preset.seed ?? -1) } : {}), max_tokens: maxTokens, ...override };
     request.messages = postProcess(request.messages, (override.custom_prompt_post_processing ?? saved.postProcessing ?? 'none') as PostProcessing, { charName: st.character?.name ?? '', userName: st.session?.config.userName ?? 'User' }, !!request.tools?.length);
     const chunks = async function* () {
       let text = '', reasoning = '', signature = ''; const calls: any[] = [];

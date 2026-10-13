@@ -8,6 +8,9 @@ import { messageFormatting, highlightCode, isFrontend } from '../format';
 import { getVariablesWithoutClone } from './variables';
 import { _getIframeName, registerFrameCleanup } from './frame';
 import { disposeMessageFrames } from './iframe-lifecycle';
+import { t } from '../../i18n';
+import { checkAccess } from '../../api';
+import { CHAT_MESSAGES } from '@core/agent/permissions';
 
 type Win = Window & Record<string, any>;
 
@@ -80,6 +83,7 @@ async function refreshMessages(refresh: string | undefined, affected: () => Prom
 }
 
 export async function setChatMessages(messages: any[], { refresh = 'affected' }: { refresh?: string } = {}): Promise<void> {
+  await checkAccess(CHAT_MESSAGES, 'write');
   const msgs = chat();
   const merged = Object.values(groupBy(sortBy(messages.map(m => ({ ...m, message_id: normalizeId(Number(m.message_id)) })), 'message_id'), 'message_id')).map(list => list.reduce((a, b) => ({ ...a, ...b }), {}));
   for (const cm of merged as any[]) {
@@ -129,6 +133,7 @@ export async function setChatMessages(messages: any[], { refresh = 'affected' }:
 }
 
 export async function setChatMessage(fieldValues: any, messageId: number, { swipe_id = 'current', refresh = 'display_and_render_current' }: { swipe_id?: 'current' | number; refresh?: string } = {}): Promise<void> {
+  await checkAccess(CHAT_MESSAGES, 'write');
   fieldValues = typeof fieldValues === 'string' ? { message: fieldValues } : fieldValues;
   const m = chat().at(messageId);
   if (!m) return;
@@ -180,7 +185,7 @@ export async function setChatMessage(fieldValues: any, messageId: number, { swip
 
 export async function createChatMessages(messages: any[], { insert_at, insert_before = 'end', refresh = 'affected' }: { insert_at?: number | 'end'; insert_before?: number | 'end'; refresh?: string } = {}): Promise<void> {
   const s = st.session;
-  if (!s) throw new Error('未打开聊天');
+  if (!s) throw new Error(t('No chat is open'));
   const msgs = chat();
   let before: number | 'end' = insert_at ?? insert_before;
   before = before === 'end' ? msgs.length : clamp(before, -msgs.length, msgs.length);
@@ -213,6 +218,7 @@ export async function createChatMessages(messages: any[], { insert_at, insert_be
 }
 
 export async function deleteChatMessages(ids: number[], { refresh = 'affected' }: { refresh?: string } = {}): Promise<void> {
+  await checkAccess(CHAT_MESSAGES, 'delete');
   const msgs = chat();
   const norm = [...new Set(ids.filter(inRangeId).map(normalizeId))].sort((a, b) => b - a);
   if (!norm.length) return;
@@ -227,6 +233,7 @@ export async function deleteChatMessages(ids: number[], { refresh = 'affected' }
 }
 
 export async function rotateChatMessages(begin: number, middle: number, end: number, { refresh = 'affected' }: { refresh?: string } = {}): Promise<void> {
+  await checkAccess(CHAT_MESSAGES, 'write');
   const msgs = chat();
   begin = clamp(normalizeId(begin), 0, msgs.length);
   end = clamp(normalizeId(end), 0, msgs.length);
@@ -245,14 +252,14 @@ export async function rotateChatMessages(begin: number, middle: number, end: num
 
 export function formatAsDisplayedMessage(text: string, { message_id = 'last' }: { message_id?: 'last' | 'last_user' | 'last_char' | number } = {}): string {
   const msgs = chat();
-  if (!msgs.length) throw Error('未找到任何消息楼层');
+  if (!msgs.length) throw Error(t('No messages found'));
   let id: number;
   if (message_id === 'last') id = msgs.length - 1;
   else if (message_id === 'last_user') id = msgs.findLastIndex(m => m.is_user && !m.is_system);
   else if (message_id === 'last_char') id = msgs.findLastIndex(m => !m.is_user && !m.is_system);
   else if (typeof message_id === 'number') id = normalizeId(message_id);
-  else throw Error(`提供的 message_id 无效: ${message_id}`);
-  if (id < 0 || id >= msgs.length) throw Error(`提供的 message_id 不在 [${-msgs.length}, ${msgs.length - 1}] 内, 你提供的是: ${message_id}`);
+  else throw Error(t`Invalid message_id: ${message_id}`);
+  if (id < 0 || id >= msgs.length) throw Error(t`The message_id is not in [${-msgs.length}, ${msgs.length - 1}]; got: ${message_id}`);
   const m = msgs[id];
   const div = document.createElement('div');
   div.innerHTML = messageFormatting(text, m.name, !!m.is_system, !!m.is_user, id);

@@ -21,5 +21,5 @@
       "@shared/*": ["src/shared/*"]
     }
   },
-  "include": ["src", "scripts", "vite.config.ts", "tests"]
+  "include": ["src", "scripts", "vite.config.ts", "tests", "examples"]
 }

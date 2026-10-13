@@ -15,12 +15,13 @@ import * as preset from './preset';
 import * as gen from './generate';
 import * as audio from './audio';
 import { runtime, getTrees, setTrees, normalizeTree, type ScriptButton, type ScriptSource } from './scripts';
-import { executeSlashCommands } from '../slash';
+import { executeGuardedSlashCommands } from '../slash';
 import { renderMessageFrontends } from '../frames';
 import { chatRenderer } from '../chat-dom';
 import { getConverter } from '../format';
 import { copyText, uuidv4, parseRegexFromString } from '../util';
 import { writeExtensionField } from '../data';
+import { t } from '../../i18n';
 
 type Win = Window & Record<string, any>;
 
@@ -101,8 +102,8 @@ function updateScriptTreesWith(updater: (t: any[]) => any, option: { type: Scrip
 // ---- slash ----------------------------------------------------------------------------------
 
 async function triggerSlash(command: string): Promise<string> {
-  const r = await executeSlashCommands(command);
-  if (r.isError) throw Error(`运行 Slash 命令 '${command}' 时出错: ${r.errorMessage}`);
+  const r = await executeGuardedSlashCommands(command);
+  if (r.isError) throw Error(t`Error running the slash command '${command}': ${r.errorMessage}`);
   return String(r.pipe);
 }
 
@@ -119,7 +120,7 @@ function getExtensionType(id: string): 'local' | 'global' | 'system' | null {
   return KNOWN_EXTENSIONS[id] ?? null;
 }
 
-const notSupportedResponse = (what: string) => async () => Response.json({ message: `myTavern 不支持${what}` }, { status: 501 });
+const notSupportedResponse = (what: string) => async () => Response.json({ message: t`myTavern doesn't support ${what}` }, { status: 501 });
 
 export function buildTavernHelper(): Record<string, any> {
   return {
@@ -250,10 +251,10 @@ export function buildTavernHelper(): Record<string, any> {
     getExtensionType,
     getExtensionStatus: async (id: string) => (getExtensionType(id) ? { current_branch_name: 'main', current_commit_hash: '', is_up_to_date: true, remote_url: '' } : null),
     isInstalledExtension: (id: string) => getExtensionType(id) !== null,
-    installExtension: notSupportedResponse('安装扩展'),
-    uninstallExtension: notSupportedResponse('卸载扩展'),
-    reinstallExtension: notSupportedResponse('重装扩展'),
-    updateExtension: notSupportedResponse('更新扩展'),
+    installExtension: notSupportedResponse('installing extensions'),
+    uninstallExtension: notSupportedResponse('uninstalling extensions'),
+    reinstallExtension: notSupportedResponse('reinstalling extensions'),
+    updateExtension: notSupportedResponse('updating extensions'),
 
     // import raw
     importRawCharacter: ch.importRawCharacter,

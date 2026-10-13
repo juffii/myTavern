@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { sourceOf, normalizeEndpoint } from '../core/llm/connections';
+import { normalizeEndpoint, sourceOf, usesProxy } from '../core/llm/connections';
 import type { ConnectionProfile } from '../core/llm/types';
 import type { Persona, RegexScript } from '../core/st/types';
 import type { STData } from './stdata';
@@ -48,6 +48,11 @@ export interface AppSettings {
   profiles: StoredProfile[];
   activeProfile: string;
   autoConnect?: boolean;
+  /** ST cc_sort_models / cc_group_models: order of the model lists that have prices and context sizes */
+  sortModels?: string;
+  groupModels?: boolean;
+  /** ST bias_presets: logit bias presets by name (the preset picks one with bias_preset_selected) */
+  biasPresets?: Record<string, Array<{ id?: string; text: string; value: number }>>;
   proxyPresets?: Array<{ id: string; name: string; url: string; keyRef?: string; hasPassword?: boolean }>;
   /** Vector Storage API keys by embedding source (secret references, never sent to the browser) */
   vectorKeyRefs?: Record<string, string>;
@@ -56,6 +61,10 @@ export interface AppSettings {
   maxSteps: number;
   /** how the agent offers tools to the model, for every connection */
   toolMode: 'native' | 'text' | 'off';
+  /** undo what tool calls changed when their messages are regenerated, swiped away, deleted or left out of a branch */
+  rollback: 'ask' | 'always' | 'never';
+  /** ask before tool calls read or change books, presets and cards, run commands or change messages the chat does not allow yet; or allow it all */
+  permissionMode: 'ask' | 'allow';
   /** character avatars whose embedded scripts may run */
   trustedScripts: string[];
   /** preset names whose embedded scripts may run */
@@ -156,6 +165,8 @@ export class SettingsStore {
       personaAvatar: '',
       maxSteps: 6,
       toolMode: 'native',
+      rollback: 'ask',
+      permissionMode: 'ask',
       trustedScripts: [],
       trustedPresetScripts: [],
       allowedRegex: [],
@@ -451,7 +462,7 @@ export class SettingsStore {
 
   private proxyKeyRef(profile: StoredProfile) {
     const source = sourceOf(profile);
-    if (!source.proxy || normalizeEndpoint(profile.baseUrl) === normalizeEndpoint(source.url)) return undefined;
+    if (!source.proxy || !usesProxy(profile)) return undefined;
     const preset = this.data.proxyPresets?.find(p => p.id === profile.proxyPresetId);
     return preset ? preset.keyRef : profile.proxyKeyRefs?.[source.id];
   }
@@ -538,10 +549,21 @@ function migrate(s: AppSettings & Record<string, any>, defaults: AppSettings): A
  * Profile ids are unique, and the id `mock` is the built-in offline profile: it always stays a mock
  * (it can be renamed, but never pointed at a real endpoint) and is re-added when missing.
  */
+/** Google AI Studio connections used its OpenAI-compatible endpoint before; they now speak Gemini's own API. */
+const GOOGLE_OPENAI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+function migrateGoogle<T extends { source?: string; provider?: string; baseUrl?: string }>(p: T | undefined): void {
+  if (!p || p.source !== 'makersuite' || p.provider !== 'openai') return;
+  p.provider = 'gemini';
+  if (p.baseUrl !== undefined && normalizeEndpoint(p.baseUrl).toLowerCase() === GOOGLE_OPENAI_URL) p.baseUrl = 'https://generativelanguage.googleapis.com';
+}
+
 export function normalizeProfiles(list: AppSettings['profiles']): AppSettings['profiles'] {
   const out: AppSettings['profiles'] = [];
   for (const p of list ?? []) {
     if (!p?.id || out.some(x => x.id === p.id)) continue;
+    migrateGoogle(p);
+    migrateGoogle(p.saved);
+    for (const s of Object.values(p.sourceSettings ?? {})) migrateGoogle(s);
     out.push(p.id === 'mock' ? { ...p, provider: 'mock', source: 'mock', draft: false, baseUrl: '', model: p.model || 'mock', keyRef: undefined } : p);
   }
   if (!out.some(p => p.id === 'mock')) out.push(mockProfile());

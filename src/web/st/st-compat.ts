@@ -13,6 +13,7 @@ import { callGenericPopup, POPUP_TYPE } from './popup';
 import { getFileText } from './util';
 import { deleteExtension as removeExtension, extensionRecords, installExtension as addExtension } from './extensions';
 import { setChatLorebook, setCurrentCharLorebooks } from './th/worldbook';
+import { offerEmbeddedImports } from './embedded';
 
 const toast = (kind: 'info' | 'success' | 'warning' | 'error', text: string, title?: string) => (window as any).toastr?.[kind]?.(text, title);
 
@@ -168,13 +169,14 @@ export async function importTags(character: any): Promise<boolean> {
   return true;
 }
 
-/** ST processDroppedFiles: imports character cards (PNG, JSON, YAML, CHARX, BYAF). */
+/** ST processDroppedFiles: imports character cards (PNG, JSON, YAML, CHARX, BYAF) and offers what they carry. */
 export async function processDroppedFiles(files: File[], extraData: Map<File, string> = new Map()): Promise<void> {
   for (const file of files) {
     try {
       const name = extraData.get(file) ?? file.name;
       const r = await api.importCharacter(file, /\.[a-z0-9]+$/i.test(name) ? name : `${name}${file.name.match(/\.[a-z0-9]+$/i)?.[0] ?? '.png'}`);
       toast('success', r.name, 'Character Created');
+      await offerEmbeddedImports(r);
     } catch (err) {
       toast('error', `${file.name}: ${(err as Error).message}`);
     }

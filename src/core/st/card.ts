@@ -156,6 +156,7 @@ export function convertCharacterBook(book: CardBook, name?: string): WorldBook {
         useGroupScoring: x.use_group_scoring ?? null,
         automationId: x.automation_id ?? '',
         role: x.role ?? 0,
+        vectorized: x.vectorized ?? false,
         sticky: x.sticky ?? null,
         cooldown: x.cooldown ?? null,
         delay: x.delay ?? null,
@@ -167,9 +168,69 @@ export function convertCharacterBook(book: CardBook, name?: string): WorldBook {
         matchScenario: x.match_scenario ?? false,
         matchCreatorNotes: x.match_creator_notes ?? false,
         triggers: x.triggers ?? [],
+        ...(x.mytavern ? { mytavern: x.mytavern } : {}),
       },
       index,
     );
   });
   return { entries, name: name ?? book?.name };
+}
+
+/**
+ * Port of ST's `convertWorldInfoToCharacterBook`: world book → embedded V2 book, the form a card
+ * carries its world book in. myTavern's own entry settings travel in `extensions.mytavern`.
+ */
+export function convertWorldInfoToCharacterBook(name: string, entries: Record<string, WorldEntry> | WorldEntry[]): CardBook {
+  const list = Array.isArray(entries) ? entries : Object.values(entries);
+  return {
+    name,
+    entries: list.map(entry => ({
+      id: entry.uid,
+      keys: entry.key,
+      secondary_keys: entry.keysecondary,
+      comment: entry.comment,
+      content: entry.content,
+      constant: entry.constant,
+      selective: entry.selective,
+      insertion_order: entry.order,
+      enabled: !entry.disable,
+      position: entry.position == WIPosition.before ? 'before_char' : 'after_char',
+      use_regex: true,
+      extensions: {
+        ...(entry.extensions as Record<string, unknown> | undefined),
+        position: entry.position,
+        exclude_recursion: entry.excludeRecursion,
+        display_index: entry.displayIndex,
+        probability: entry.probability ?? null,
+        useProbability: entry.useProbability ?? false,
+        depth: entry.depth ?? DEFAULT_DEPTH,
+        selectiveLogic: entry.selectiveLogic ?? WILogic.AND_ANY,
+        outlet_name: entry.outletName ?? '',
+        group: entry.group ?? '',
+        group_override: entry.groupOverride ?? false,
+        group_weight: entry.groupWeight ?? null,
+        prevent_recursion: entry.preventRecursion ?? false,
+        delay_until_recursion: entry.delayUntilRecursion ?? false,
+        scan_depth: entry.scanDepth ?? null,
+        match_whole_words: entry.matchWholeWords ?? null,
+        use_group_scoring: entry.useGroupScoring ?? null,
+        case_sensitive: entry.caseSensitive ?? null,
+        automation_id: entry.automationId ?? '',
+        role: entry.role ?? 0,
+        vectorized: entry.vectorized ?? false,
+        sticky: entry.sticky ?? null,
+        cooldown: entry.cooldown ?? null,
+        delay: entry.delay ?? null,
+        match_persona_description: entry.matchPersonaDescription ?? false,
+        match_character_description: entry.matchCharacterDescription ?? false,
+        match_character_personality: entry.matchCharacterPersonality ?? false,
+        match_character_depth_prompt: entry.matchCharacterDepthPrompt ?? false,
+        match_scenario: entry.matchScenario ?? false,
+        match_creator_notes: entry.matchCreatorNotes ?? false,
+        triggers: entry.triggers ?? [],
+        ignore_budget: entry.ignoreBudget ?? false,
+        ...(entry.mytavern ? { mytavern: entry.mytavern } : {}),
+      },
+    })),
+  } as CardBook;
 }

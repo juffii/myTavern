@@ -4,6 +4,7 @@ import { SlashCommandEnumValue } from '@core/stscript-command';
 import { promptState as st } from './state';
 import { callGenericPopup, POPUP_TYPE } from './popup';
 import { escapeHtml } from './util';
+import { t } from '../i18n';
 
 /** ST return destinations shared by commands and extension callbacks. */
 export const slashCommandReturnHelper = {
@@ -25,7 +26,7 @@ export const slashCommandReturnHelper = {
     const content = html ? DOMPurify.sanitize(new showdown.Converter().makeHtml(text)) : escapeHtml(text);
     if (type.startsWith('popup')) await callGenericPopup(content, POPUP_TYPE.TEXT, '', { wide: true, allowVerticalScrolling: true });
     if (type.startsWith('chat')) {
-      if (!st.session) throw new Error('未打开聊天');
+      if (!st.session) throw new Error(t('No chat is open'));
       await st.session.addMessage({ name: 'SillyTavern System', is_user: false, is_system: true, send_date: new Date().toISOString(), mes: content, extra: { type: 'generic' } }, { type: 'command' });
     }
     if (type.startsWith('toast')) (window as any).toastr?.info(content, null, { escapeHtml: !html });

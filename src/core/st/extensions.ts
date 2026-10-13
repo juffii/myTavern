@@ -92,10 +92,10 @@ export function planExtensions(entries: ExtensionEntry[], opts: { builtins: Buil
     if (opts.safeMode) return { ...entry, state: 'safe-mode' };
     const m = entry.manifest;
     if (m.minimum_client_version && !versionAtLeast(opts.clientVersion, String(m.minimum_client_version))) {
-      return { ...entry, state: 'blocked', reason: `需要 SillyTavern ${m.minimum_client_version} 或更高版本（当前按 ${opts.clientVersion} 兼容）` };
+      return { ...entry, state: 'blocked', reason: `Needs SillyTavern ${m.minimum_client_version} or later (compatible with ${opts.clientVersion} now)` };
     }
     const missingModules = Array.isArray(m.requires) ? m.requires.map(String).filter(r => !modules.includes(r)) : [];
-    if (missingModules.length) return { ...entry, state: 'blocked', reason: `需要 Extras 模块：${missingModules.join(', ')}` };
+    if (missingModules.length) return { ...entry, state: 'blocked', reason: `Needs Extras modules: ${missingModules.join(', ')}` };
     return { ...entry, state: 'load' };
   });
   // Dependencies: a built-in counts while enabled; another extension while it loads (repeat, since a
@@ -111,7 +111,7 @@ export function planExtensions(entries: ExtensionEntry[], opts: { builtins: Buil
         return !planned.some(other => other !== item && other.state === 'load' && sameExtension(other.name, dep));
       });
       if (unmet.length) {
-        Object.assign(item, { state: 'blocked', reason: `依赖的扩展不可用或已停用：${unmet.join(', ')}` });
+        Object.assign(item, { state: 'blocked', reason: `Required extensions are unavailable or disabled: ${unmet.join(', ')}` });
         changed = true;
       }
     }

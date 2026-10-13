@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { readCardFromPng, writeCardToPng } from './png';
-import { normalizeCard, normalizeWorldBook } from '../core/st/card';
+import { convertWorldInfoToCharacterBook, normalizeCard, normalizeWorldBook } from '../core/st/card';
 import { normalizeQuickReplySet, type QuickReplySet } from '../core/quick-reply';
 import { parseChatJsonl, serializeChatJsonl } from '../core/st/chat';
 import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, UsageStats, WorldBook } from '../core/st/types';
@@ -321,6 +321,17 @@ export class STData {
     return safeJoin(this.dir('characters'), avatar);
   }
 
+  /**
+   * ST charaFormatData: a card carries its linked world book as `character_book`, so the PNG works
+   * on its own when shared. `data` is a card's data object; nothing changes when the book is missing.
+   */
+  async embedWorldBook(data: { extensions?: Record<string, any>; character_book?: unknown } | undefined): Promise<void> {
+    const world = data?.extensions?.world;
+    if (!world || typeof world !== 'string') return;
+    const book = await this.getWorld(world).catch(() => null);
+    if (book) data.character_book = convertWorldInfoToCharacterBook(world, book.entries);
+  }
+
   /** Rewrite the card data inside an existing PNG (image untouched). */
   async saveCharacter(avatar: string, character: Character): Promise<void> {
     const full = this.avatarPath(avatar);
@@ -329,8 +340,10 @@ export class STData {
     try {
       previous = readCardFromPng(image);
     } catch { /* image without card data */ }
+    const card = { ...character, data: { ...character.data } };
+    await this.embedWorldBook(card.data);
     await backupFile(full, this.backupRoot, 'characters');
-    await writeAtomic(full, writeCardToPng(image, buildCardJson(character, previous)));
+    await writeAtomic(full, writeCardToPng(image, buildCardJson(card, previous)));
   }
 
   /** Create a new character file; returns the avatar file name actually used. */
@@ -341,7 +354,9 @@ export class STData {
     let name = `${base}.png`;
     for (let i = 1; fs.existsSync(this.avatarPath(name)); i++) name = `${base}${i}.png`;
     const img = image ?? (await this.defaultAvatar());
-    await writeAtomic(path.join(dir, name), writeCardToPng(img, buildCardJson({ ...character, avatar: name })));
+    const card = { ...character, avatar: name, data: { ...character.data } };
+    await this.embedWorldBook(card.data);
+    await writeAtomic(path.join(dir, name), writeCardToPng(img, buildCardJson(card)));
     return name;
   }
 
@@ -356,10 +371,17 @@ export class STData {
     const full = this.avatarPath(avatar);
     await backupFile(full, this.backupRoot, 'characters');
     await fsp.unlink(full);
-    if (deleteChats) {
-      const dir = this.chatDir(avatar);
-      if (fs.existsSync(dir)) await fsp.rm(dir, { recursive: true, force: true });
+    if (deleteChats) await this.deleteChats(avatar);
+  }
+
+  /** Delete all of a character's chats, each kept under `chats-deleted` like a chat deleted alone. */
+  async deleteChats(avatar: string): Promise<void> {
+    const dir = this.chatDir(avatar);
+    if (!fs.existsSync(dir)) return;
+    for (const f of await fsp.readdir(dir)) {
+      if (f.endsWith('.jsonl')) await backupFile(path.join(dir, f), this.backupRoot, 'chats-deleted', path.basename(dir));
     }
+    await fsp.rm(dir, { recursive: true, force: true });
   }
 
   async duplicateCharacter(avatar: string): Promise<string> {
@@ -651,10 +673,10 @@ export class STData {
   async saveQuickReplySet(value: unknown, create = false): Promise<QuickReplySet> {
     let set: QuickReplySet;
     try { set = normalizeQuickReplySet(value); } catch (err) { throw new PathError((err as Error).message); }
-    if (sanitizeFileName(set.name) !== set.name) throw new PathError('回复集名称不能包含文件路径或特殊文件字符');
+    if (sanitizeFileName(set.name) !== set.name) throw new PathError('Set names can\'t contain file paths or special file characters');
     const dir = this.dir('QuickReplies');
     const full = safeJoin(dir, `${set.name}.json`);
-    if (create && fs.existsSync(full)) throw new PathError(`回复集「${set.name}」已存在`);
+    if (create && fs.existsSync(full)) throw new PathError(`The set "${set.name}" already exists`);
     await fsp.mkdir(dir, { recursive: true });
     await backupFile(full, this.backupRoot, 'quick-replies');
     await writeAtomic(full, JSON.stringify(set, null, 4));

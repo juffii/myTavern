@@ -7,6 +7,7 @@ import { has, get as lodashGet, set as lodashSet } from 'lodash-es';
 import { eventSource } from '../bus';
 import { chat } from '../state';
 import { getStringHash } from '../util';
+import { t } from '../../i18n';
 
 type Win = Window & { __TH_IFRAME_ID?: string; [k: string]: any };
 type Fn = (...args: any[]) => any;
@@ -25,13 +26,13 @@ export function _getIframeName(this: Win): string {
 
 export function _getScriptId(this: Win): string {
   const name = _getIframeName.call(this);
-  if (!name.startsWith('TH-script--')) throw new Error('你只能在脚本 iframe 内获取 getScriptId!');
+  if (!name.startsWith('TH-script--')) throw new Error(t('getScriptId only works inside a script iframe!'));
   return name.replace(/TH-script--.+--/, '');
 }
 
 export function getMessageId(iframeName: string): number {
   const m = iframeName.match(/^TH-message--(\d+)--\d+(_\d+)?$/);
-  if (!m) throw Error(`获取 ${iframeName} 所在楼层 id 时出错: 不要对全局脚本 iframe 调用 getMessageId!`);
+  if (!m) throw Error(t`Error getting the message id of ${iframeName}: don't call getMessageId in a global script iframe!`);
   return parseInt(m[1], 10);
 }
 

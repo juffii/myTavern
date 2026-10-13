@@ -15,6 +15,7 @@ import { chatDepths } from '@core/st/history';
 import { st, chat, powerUser, extensionSettings } from './state';
 import { copyText, escapeHtml, escapeRegex } from './util';
 import { MessageFormatter, setMessageFormatting } from './message-formatter';
+import { t } from '../i18n';
 
 let converter: showdown.Converter | null = null;
 
@@ -332,11 +333,11 @@ export function highlightCode(element: HTMLElement): void {
   } catch { /* unknown language */ }
   const copy = document.createElement('i');
   copy.className = 'fa-solid fa-copy code-copy interactable';
-  copy.title = '复制代码';
+  copy.title = t('Copy code');
   copy.addEventListener('click', e => e.stopPropagation());
   copy.addEventListener('pointerup', async () => {
     await copyText(element.textContent ?? '');
-    (window as any).toastr?.info('已复制', '', { timeOut: 2000 });
+    (window as any).toastr?.info(t('Copied!'), '', { timeOut: 2000 });
   });
   element.appendChild(copy);
 }
