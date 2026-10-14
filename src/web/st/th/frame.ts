@@ -247,14 +247,18 @@ export async function waitGlobalInitialized(global: string): Promise<void> {
   });
 }
 
+function hasMvuData(m: any): boolean {
+  const v = Array.isArray(m?.variables) ? m.variables[m.swipe_id ?? 0] : m?.variables?.[m?.swipe_id ?? 0];
+  return !!v && has(v, 'stat_data');
+}
+
 async function waitMvuInitialized(): Promise<void> {
-  // TH waits until message 0 carries stat_data (with a timeout), as a safety net
+  // TH waitMvu: until message 0 or one of the last 10 messages carries stat_data (5 s timeout), as a safety net
   const start = Date.now();
   while (Date.now() - start < 5000) {
-    const m = chat()[0];
-    const v = Array.isArray(m?.variables) ? m.variables[m.swipe_id ?? 0] : m?.variables?.[m?.swipe_id ?? 0];
-    if (v && has(v, 'stat_data')) return;
-    await new Promise(r => setTimeout(r, 100));
+    const msgs = chat();
+    if (hasMvuData(msgs[0]) || msgs.slice(-10).some(hasMvuData)) return;
+    await new Promise(r => setTimeout(r, 50));
   }
 }
 

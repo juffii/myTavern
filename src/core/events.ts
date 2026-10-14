@@ -121,8 +121,11 @@ export const tavern_events = {
 export const iframe_events = {
   MESSAGE_IFRAME_RENDER_STARTED: 'message_iframe_render_started',
   MESSAGE_IFRAME_RENDER_ENDED: 'message_iframe_render_ended',
+  GENERATION_REQUESTED: 'js_generation_requested',
   GENERATION_STARTED: 'js_generation_started',
   STREAM_TOKEN_RECEIVED_FULLY: 'js_stream_token_received_fully',
   STREAM_TOKEN_RECEIVED_INCREMENTALLY: 'js_stream_token_received_incrementally',
+  REASONING_TOKEN_RECEIVED_FULLY: 'js_reasoning_token_received_fully',
+  REASONING_TOKEN_RECEIVED_INCREMENTALLY: 'js_reasoning_token_received_incrementally',
   GENERATION_ENDED: 'js_generation_ended',
 } as const;

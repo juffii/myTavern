@@ -1,6 +1,6 @@
 /** Tavern Helper variables (function/variables.ts) over myTavern's data. */
 import { cloneDeep, get as lodashGet, has, inRange, isPlainObject, mergeWith, range, set as lodashSet, times, unset } from 'lodash-es';
-import { promptState as st, chat, chatMetadata, extensionSettings } from '../state';
+import { promptState as st, st as liveState, chat, chatMetadata, extensionSettings } from '../state';
 import { characterTH, presetTH, persist, runtime } from './scripts';
 import { _getCurrentMessageId, _getIframeName, _getScriptId } from './frame';
 import { t } from '../../i18n';
@@ -13,10 +13,36 @@ export type VariableOption =
   | { type: 'script'; script_id?: string }
   | { type: 'extension'; extension_id: string };
 
-export const schemas: Record<string, unknown> = {};
+export type SchemaType = 'global' | 'preset' | 'character' | 'chat' | 'message';
+const SCHEMA_TYPES: readonly string[] = ['global', 'preset', 'character', 'chat', 'message'];
+
+/** a zod schema as the variable manager uses it */
+export interface VariableSchema {
+  safeParse(data: unknown): { success: boolean; error?: { issues: Array<{ path: PropertyKey[]; message: string }> } };
+}
+
+/**
+ * TH store/variable_schemas: the preset schema belongs to the preset, the character / chat / message
+ * schemas to the card, and TH clears them when those change. A card's scripts start before CHAT_CHANGED
+ * here, so each schema keeps the preset or card it was registered under and only applies while that is current.
+ */
+const schemas: Partial<Record<SchemaType, { schema: VariableSchema; owner?: string }>> = {};
+
+function schemaOwner(type: SchemaType): string | undefined {
+  if (type === 'global') return undefined;
+  return type === 'preset' ? liveState.presetName : liveState.character?.avatar;
+}
 
 export function registerVariableSchema(schema: unknown, { type }: { type: string }): void {
-  schemas[type] = schema;
+  if (!SCHEMA_TYPES.includes(type)) return;
+  schemas[type as SchemaType] = { schema: schema as VariableSchema, owner: schemaOwner(type as SchemaType) };
+}
+
+/** The schema the variable manager validates this scope with, if one was registered for it. */
+export function variableSchema(type: string): VariableSchema | undefined {
+  if (!SCHEMA_TYPES.includes(type)) return undefined;
+  const entry = schemas[type as SchemaType];
+  return entry && entry.owner === schemaOwner(type as SchemaType) ? entry.schema : undefined;
 }
 
 let saveGlobalTimer: ReturnType<typeof setTimeout> | null = null;

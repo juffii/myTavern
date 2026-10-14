@@ -25,7 +25,7 @@ import { t } from '../../i18n';
 
 type Win = Window & Record<string, any>;
 
-export const TH_VERSION = '4.9.2';
+export const TH_VERSION = '4.11.3';
 export const ST_VERSION = '1.18.0';
 
 // ---- script-bound functions --------------------------------------------------------------

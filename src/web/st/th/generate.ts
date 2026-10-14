@@ -1,8 +1,9 @@
 /**
  * Tavern Helper generate() / generateRaw(): one-off completions that do not touch the chat.
- * Event sequence as in JS-Slash-Runner: GENERATION_AFTER_COMMANDS → GENERATE_AFTER_DATA →
- * CHAT_COMPLETION_SETTINGS_READY → js_generation_started → js_stream_token_received_* →
- * js_generation_before_end (listeners may rewrite the text) → js_generation_ended.
+ * Event sequence as in JS-Slash-Runner: js_generation_requested (listeners may change the config) →
+ * GENERATION_AFTER_COMMANDS → GENERATE_AFTER_DATA → CHAT_COMPLETION_SETTINGS_READY → js_generation_started →
+ * js_stream_token_received_* / js_reasoning_token_received_* → js_generation_before_end (listeners may
+ * rewrite the text) → js_generation_ended.
  */
 import { RegexPlacement } from '@core/st/types';
 import type { LLMMessage, LLMRequest } from '@core/llm/types';
@@ -74,16 +75,33 @@ interface Params {
   tools?: any[];
   tool_choice?: any;
   json_schema?: any;
+  should_return_reasoning?: boolean;
+}
+
+/**
+ * TH createGenerateResult: the plain text, or an object when reasoning was asked for or the reply has
+ * tool calls; the object carries only the metadata that is present.
+ */
+function generateResult(content: string, details: { reasoning?: string; reasoning_signature?: string; tool_calls?: any[] }, shouldReturnReasoning = false): string | Record<string, unknown> {
+  const metadata = {
+    ...(details.reasoning ? { reasoning: details.reasoning } : {}),
+    ...(details.reasoning_signature ? { reasoning_signature: details.reasoning_signature } : {}),
+  };
+  const toolCalls = details.tool_calls?.length ? { tool_calls: details.tool_calls } : {};
+  if (!shouldReturnReasoning && !('tool_calls' in toolCalls)) return content;
+  return { content, ...metadata, ...toolCalls };
 }
 
 /** OpenAI-style SSE stream from the ST-compatible proxy endpoint (custom API). */
-async function* customApiStream(body: Record<string, unknown>, signal: AbortSignal): AsyncGenerator<{ text?: string; tool?: any; done?: boolean; error?: string }> {
+async function* customApiStream(body: Record<string, unknown>, signal: AbortSignal): AsyncGenerator<{ text?: string; reasoning?: string; tool?: any; done?: boolean; error?: string }> {
   const res = await fetch('/api/backends/chat-completions/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text().catch(() => '')}`);
   if (!body.stream) {
     const j = await res.json();
     if (j.error) throw new Error(j.error.message ?? 'API error');
     const msg = j.choices?.[0]?.message ?? {};
+    const reasoning = msg.reasoning_content ?? msg.reasoning;
+    if (typeof reasoning === 'string' && reasoning) yield { reasoning };
     if (msg.content) yield { text: msg.content };
     for (const c of msg.tool_calls ?? []) yield { tool: c };
     return;
@@ -105,6 +123,8 @@ async function* customApiStream(body: Record<string, unknown>, signal: AbortSign
       try {
         const j = JSON.parse(data);
         const d = j.choices?.[0]?.delta ?? {};
+        const reasoning = d.reasoning_content ?? d.reasoning;
+        if (typeof reasoning === 'string' && reasoning) yield { reasoning };
         if (typeof d.content === 'string' && d.content) yield { text: d.content };
         for (const tc of d.tool_calls ?? []) yield { tool: tc };
       } catch { /* partial line */ }
@@ -151,13 +171,28 @@ async function run(p: Params): Promise<any> {
     const ca = p.custom_api;
     await eventSource.emit('js_generation_started', id);
     let text = '';
+    let reasoning = '';
+    let signature = '';
+    let emittedText = 0;
+    let emittedReasoning = 0;
     const toolCalls: any[] = [];
+    // TH onProgressStreaming: each tick reports both the text and the reasoning so far
+    const progress = () => {
+      if (!p.stream) return;
+      void eventSource.emit('js_stream_token_received_fully', text, id);
+      void eventSource.emit('js_stream_token_received_incrementally', text.slice(emittedText), id);
+      void eventSource.emit('js_reasoning_token_received_fully', reasoning, id);
+      void eventSource.emit('js_reasoning_token_received_incrementally', reasoning.slice(emittedReasoning), id);
+      emittedText = text.length;
+      emittedReasoning = reasoning.length;
+    };
     const onText = (delta: string) => {
       text += delta;
-      if (p.stream) {
-        void eventSource.emit('js_stream_token_received_fully', text, id);
-        void eventSource.emit('js_stream_token_received_incrementally', delta, id);
-      }
+      progress();
+    };
+    const onReasoning = (delta: string) => {
+      reasoning += delta;
+      progress();
     };
 
     if (ca && (ca.apiurl || ca.model || ca.key)) {
@@ -183,6 +218,7 @@ async function run(p: Params): Promise<any> {
       for (const k of ca.custom_exclude_body ?? []) delete body[k];
       for await (const ev of customApiStream(body, controller.signal)) {
         controller.signal.throwIfAborted();
+        if (ev.reasoning) onReasoning(ev.reasoning);
         if (ev.text) onText(ev.text);
         if (ev.tool) toolCalls.push(ev.tool);
       }
@@ -195,6 +231,8 @@ async function run(p: Params): Promise<any> {
       for await (const ev of session.streamFn(req, controller.signal, { source: 'script' })) {
         controller.signal.throwIfAborted();
         if (ev.type === 'text') onText(ev.delta);
+        else if (ev.type === 'reasoning') onReasoning(ev.delta);
+        else if (ev.type === 'signature') signature += ev.delta;
         else if (ev.type === 'tool_call') {
           const t = (toolCalls[ev.index] ??= { id: ev.id, type: 'function', function: { name: '', arguments: '' } });
           if (ev.id) t.id = ev.id;
@@ -206,15 +244,16 @@ async function run(p: Params): Promise<any> {
 
     controller.signal.throwIfAborted();
     if (owner.closed || liveState.session !== owner) throw new Error('The source chat was closed during generation');
+    const details = { reasoning, reasoning_signature: signature };
     if (p.tools?.length && toolCalls.length) {
-      void eventSource.emit('js_generation_before_end', { message: text }, id);
-      void eventSource.emit('js_generation_ended', text, id);
-      return { content: text, tool_calls: toolCalls };
+      void eventSource.emit('js_generation_before_end', { message: text, ...(reasoning ? { reasoning } : {}) }, id);
+      void eventSource.emit('js_generation_ended', text, id, reasoning || undefined);
+      return generateResult(text, { ...details, tool_calls: toolCalls }, p.should_return_reasoning);
     }
-    const result = { message: text };
+    const result: { message: string; reasoning?: string } = { message: text, ...(reasoning ? { reasoning } : {}) };
     await eventSource.emit('js_generation_before_end', result, id);
-    void eventSource.emit('js_generation_ended', result.message, id);
-    return result.message;
+    void eventSource.emit('js_generation_ended', result.message, id, reasoning || undefined);
+    return generateResult(result.message, details, p.should_return_reasoning);
   } finally {
     releasePreparation?.();
     controllers.delete(id);
@@ -223,6 +262,8 @@ async function run(p: Params): Promise<any> {
 }
 
 export async function generate(config: any = {}): Promise<any> {
+  config.generation_id = config.generation_id || uuidv4();
+  await eventSource.emit('js_generation_requested', config.generation_id, 'generate', config);
   if (config.preset_name && config.preset_name !== 'in_use') {
     // generate with another preset = generateRaw over that preset's prompts
     const preset = getPreset(config.preset_name);
@@ -233,7 +274,7 @@ export async function generate(config: any = {}): Promise<any> {
       .map((p: any) => (['worldInfoBefore', 'personaDescription', 'charDescription', 'charPersonality', 'scenario', 'worldInfoAfter', 'dialogueExamples', 'chatHistory'].includes(p.id) ? snakeCase(p.id) : { role: p.role, content: p.content ?? '' }))
       .filter((p: any) => typeof p === 'string' || p.content.trim());
     const injects = [...(config.injects ?? []), ...inChat.map((p: any) => ({ position: 'in_chat', depth: p.position.depth, role: p.role, content: p.content ?? '' })).filter((p: any) => p.content.trim())];
-    return generateRaw({ ...config, ordered_prompts: order, injects, custom_api: { ...(config.custom_api ?? {}), max_tokens: preset.settings.max_completion_tokens, temperature: preset.settings.temperature } });
+    return runRaw({ ...config, ordered_prompts: order, injects, custom_api: { ...(config.custom_api ?? {}), max_tokens: preset.settings.max_completion_tokens, temperature: preset.settings.temperature } });
   }
   return run({
     generation_id: config.generation_id,
@@ -247,10 +288,17 @@ export async function generate(config: any = {}): Promise<any> {
     tools: config.tools,
     tool_choice: config.tool_choice,
     json_schema: config.json_schema,
+    should_return_reasoning: config.should_return_reasoning,
   });
 }
 
 export async function generateRaw(config: any = {}): Promise<any> {
+  config.generation_id = config.generation_id || uuidv4();
+  await eventSource.emit('js_generation_requested', config.generation_id, 'generateRaw', config);
+  return runRaw(config);
+}
+
+function runRaw(config: any): Promise<any> {
   return run({
     response_length: config.response_length,
     stop: config.stop,
@@ -267,6 +315,7 @@ export async function generateRaw(config: any = {}): Promise<any> {
     tools: config.tools,
     tool_choice: config.tool_choice,
     json_schema: config.json_schema,
+    should_return_reasoning: config.should_return_reasoning,
   });
 }
 

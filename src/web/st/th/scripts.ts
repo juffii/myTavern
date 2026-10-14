@@ -227,7 +227,8 @@ export function isSourceEnabled(source: ScriptSource): boolean {
 
 /**
  * Turn a script library on or off (TH's container switch). myTavern keeps the trust lists in its own
- * settings and mirrors them into `tavern_helper.script.enabled` (by card name, as TH stores them).
+ * settings and mirrors them into `tavern_helper.script.enabled` (cards by avatar file name, presets by
+ * name, as TH stores them).
  */
 export async function setSourceEnabled(source: ScriptSource, enabled: boolean): Promise<void> {
   const s = st.settings;
@@ -240,7 +241,7 @@ export async function setSourceEnabled(source: ScriptSource, enabled: boolean): 
   } else if (source === 'character') {
     const c = st.character;
     if (!c) return;
-    th.script.enabled.characters = toggle(th.script.enabled.characters, c.name);
+    th.script.enabled.characters = toggle(th.script.enabled.characters, c.avatar);
     await st.saveSettings({ trustedScripts: toggle(s.trustedScripts, c.avatar), extensionSettings: extensionSettings() });
   } else {
     if (!st.presetName) return;

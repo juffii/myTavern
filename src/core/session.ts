@@ -64,6 +64,8 @@ export interface SessionConfig {
   sendIfEmpty?: string;
   model: string;
   api: string;
+  /** ST chat_completion_source of the connection (openrouter, claude, makersuite …) */
+  completionSource?: string;
 }
 
 /** Rendering callbacks. The UI renders synchronously; events that read the DOM fire afterwards. */
@@ -776,7 +778,7 @@ export class ChatSession {
       stream: true,
       logit_bias: r.logit_bias ?? {},
       stop: r.stop ?? [],
-      chat_completion_source: this.config.api === 'anthropic' ? 'claude' : this.config.api === 'gemini' ? 'makersuite' : 'custom',
+      chat_completion_source: this.config.completionSource ?? (this.config.api === 'anthropic' ? 'claude' : this.config.api === 'gemini' ? 'makersuite' : 'custom'),
       n: 1,
       user_name: this.config.userName,
       char_name: this.charName,
@@ -818,7 +820,8 @@ export class ChatSession {
         tool_choice: data.tool_choice,
         frequency_penalty: data.frequency_penalty,
         presence_penalty: data.presence_penalty,
-        max_tokens: data.max_tokens,
+        // a listener may set the reply limit as max_completion_tokens (ST sends it for newer OpenAI models)
+        max_tokens: typeof data.max_completion_tokens === 'number' ? data.max_completion_tokens : data.max_tokens,
         stop: Array.isArray(data.stop) && data.stop.length ? data.stop : r.stop,
         reasoning_effort: data.reasoning_effort ?? r.reasoning_effort,
       },

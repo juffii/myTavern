@@ -6,14 +6,15 @@ import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, t
 import { createPortal } from 'react-dom';
 import { cloneDeep, debounce, escapeRegExp, isEqual, isPlainObject } from 'lodash-es';
 import DOMPurify from 'dompurify';
-import { createJSONEditor, Mode, type JsonEditor as JsonEditorInstance } from 'vanilla-jsoneditor';
+import { createJSONEditor, Mode, ValidationSeverity, type JsonEditor as JsonEditorInstance, type ValidationError } from 'vanilla-jsoneditor';
 import { countTokens } from '@core/tokens';
+import { isEmptyMessage } from '@core/prompt/postprocess';
 import { st, chat } from '../st/state';
 import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { copyText } from '../st/util';
 import { getConverter } from '../st/format';
 import { eventSource, event_types } from '../st/bus';
-import { getVariables, replaceVariables, type VariableOption } from '../st/th/variables';
+import { getVariables, replaceVariables, variableSchema, type VariableOption, type VariableSchema } from '../st/th/variables';
 import { refreshOneMessage } from '../st/th/chat';
 import { iframeLogs, type LogLevel } from '../st/th/logs';
 import { notify, previewWithoutChat, useApp } from '../store';
@@ -413,7 +414,9 @@ const ROLE_ICONS: Record<string, string> = { system: '⚙️', user: '👤', ass
 
 function toPromptItems(messages: any[]): PromptItem[] {
   const model = st.session?.config.tokenizerModel;
-  return messages.map((m, id) => {
+  // a message the templates left empty is not sent (dropEmptyMessages), so it is not listed either
+  return messages.flatMap((m, id) => {
+    if (isEmptyMessage(m)) return [];
     const parts: any[] = Array.isArray(m.blocks) ? m.blocks : Array.isArray(m.content) ? m.content : [];
     const images: string[] = [];
     let content: string;
@@ -428,7 +431,7 @@ function toPromptItems(messages: any[]): PromptItem[] {
       content = text.join('\n\n');
     } else content = typeof m.content === 'string' ? m.content : String(m.content ?? '');
     const token = content ? countTokens(content, model) : m.role === 'assistant' && m.tool_calls?.length ? countTokens(JSON.stringify(m.tool_calls), model) : 0;
-    return { id, role: m.role, content, images, token, tool_calls: m.tool_calls?.length ? m.tool_calls : undefined, tool_call_id: m.tool_call_id };
+    return [{ id, role: m.role, content, images, token, tool_calls: m.tool_calls?.length ? m.tool_calls : undefined, tool_call_id: m.tool_call_id }];
   });
 }
 
@@ -773,13 +776,23 @@ function diffPaths(a: any, b: any, path: string[] = [], out = { added: new Set<s
   return out;
 }
 
-/** vanilla-jsoneditor bound to a plain object; external changes flash like TH's. */
-function JsonEditor({ value, onChange }: { value: Record<string, any>; onChange: (v: Record<string, any>) => void }) {
+/** Zod issues as the editor's validation errors, shown on the paths they are about. */
+function validateWith(schema: VariableSchema | undefined, json: unknown): ValidationError[] {
+  if (!schema) return [];
+  const result = schema.safeParse(json);
+  if (result.success) return [];
+  return (result.error?.issues ?? []).map(issue => ({ path: issue.path.map(String), message: issue.message, severity: ValidationSeverity.error }));
+}
+
+/** vanilla-jsoneditor bound to a plain object; external changes flash like TH's. With `schema` the content is validated against it. */
+function JsonEditor({ value, onChange, schema }: { value: Record<string, any>; onChange: (v: Record<string, any>) => void; schema?: VariableSchema }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<JsonEditorInstance | null>(null);
   const shown = useRef(value);
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
+  const schemaRef = useRef(schema);
+  schemaRef.current = schema;
   const queue = useRef(Promise.resolve());
 
   useEffect(() => {
@@ -803,6 +816,7 @@ function JsonEditor({ value, onChange }: { value: Record<string, any>; onChange:
       props: {
         content: { json: cloneDeep(value) },
         mode,
+        validator: (json: unknown) => validateWith(schemaRef.current, json),
         onChangeMode: (m: Mode) => (mode = m),
         onChange: (updated: any, _previous: unknown, { contentErrors }: { contentErrors: unknown }) => {
           if (updated.json !== undefined) emit(updated.json);
@@ -820,6 +834,11 @@ function JsonEditor({ value, onChange }: { value: Record<string, any>; onChange:
       void editor.destroy();
     };
   }, []);
+
+  // a schema registered (or dropped) after the editor opened: validate the content again
+  useEffect(() => {
+    editorRef.current?.updateProps({ validator: json => validateWith(schema, json) });
+  }, [schema]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -861,6 +880,8 @@ function VariableScope({ option, refreshKey }: { option: VariableOption; refresh
     }
   };
   const [vars, setVars] = useState<Record<string, any>>(read);
+  // scripts register schemas whenever they start, so it is looked up again with the variables
+  const [schema, setSchema] = useState(() => variableSchema(option.type));
   const varsRef = useRef(vars);
   varsRef.current = vars;
   const key = JSON.stringify(option);
@@ -868,6 +889,7 @@ function VariableScope({ option, refreshKey }: { option: VariableOption; refresh
     const sync = () => {
       const next = read();
       if (!isEqual(varsRef.current, next)) setVars(next);
+      setSchema(() => variableSchema(option.type));
     };
     sync();
     const timer = setInterval(sync, 2000);
@@ -876,6 +898,7 @@ function VariableScope({ option, refreshKey }: { option: VariableOption; refresh
   return (
     <JsonEditor
       value={vars}
+      schema={schema}
       onChange={v => {
         varsRef.current = v;
         setVars(v);

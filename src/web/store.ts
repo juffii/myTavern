@@ -9,7 +9,7 @@ import { branchMessages } from '@core/st/history';
  * the reactive bits the React panels need in a zustand store.
  */
 import { create } from 'zustand';
-import { debounce } from 'lodash-es';
+import { debounce, isEqual } from 'lodash-es';
 import { ChatSession, createGreetingMessage, type SessionConfig, type SessionDeps } from '@core/session';
 import type { LLMMessage } from '@core/llm/types';
 import { presetSourceParams, sourceOf } from '@core/llm/connections';
@@ -30,7 +30,7 @@ import { executeSlashCommands } from './st/slash';
 import { setWorldNames, setPresetNames, loadPresetData, loadWorldInfo, getCharacterFull, invalidatePreset, saveCharacterDebounced } from './st/data';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from './st/popup';
 import { escapeHtml, uuidv4 } from './st/util';
-import { runtime, characterTH, presetTH, flattenTrees, getTrees, isSourceEnabled, persist } from './st/th/scripts';
+import { runtime, characterTH, presetTH, flattenTrees, getTrees, isSourceEnabled, persist, thSettings } from './st/th/scripts';
 import { maxContextOverride } from './st/th/optimize';
 import { stopAllAudio } from './st/th/audio';
 import { installGlobals } from './st/globals';
@@ -140,6 +140,8 @@ export async function adoptSettings(saved: AppSettings): Promise<void> {
 export async function saveSettings(patch: Partial<AppSettings>, opts: { reload?: boolean } = {}): Promise<void> {
   const s = st.settings;
   if (!s) return;
+  // ST emits WORLDINFO_SETTINGS_UPDATED when the global lorebooks or a world info setting change
+  const wiChanged = (['worldInfo', 'globalLorebooks'] as const).some(k => k in patch && !isEqual(s[k], patch[k]));
   for (const [k, v] of Object.entries(patch)) {
     // keep the identity of objects scripts hold (extension_settings, power_user)
     if ((s as any)[k] !== v) (s as any)[k] = v;
@@ -153,6 +155,7 @@ export async function saveSettings(patch: Partial<AppSettings>, opts: { reload?:
   if (patch.profiles || patch.activeProfile || patch.powerUser) void preloadTokenizer();
   const done = new Promise<void>(resolve => pendingWaiters.push(resolve));
   void flushSettings();
+  if (wiChanged) void eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
   useApp.setState({ settings: s });
   bump();
   if (opts.reload) await refreshSession();
@@ -234,6 +237,7 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
     sendIfEmpty: preset.send_if_empty,
     model: profile.model,
     api: profile.provider === 'openai' ? 'custom' : profile.provider,
+    completionSource: profile.provider === 'mock' ? 'custom' : sourceOf(profile).id,
   };
 }
 
@@ -346,8 +350,12 @@ async function confirmEmbedded(character: Character): Promise<void> {
     { okButton: t('Allow'), cancelButton: t('Don\'t allow') },
   );
   asked.push(character.avatar);
+  // TH's own records: the cards it asked about and the cards whose scripts run, by avatar file name
+  const th = thSettings().script;
+  if (needScripts && !th.popuped.characters.includes(character.avatar)) th.popuped.characters.push(character.avatar);
   const patch: Partial<AppSettings> = { extensionSettings: extensionSettings() };
   if (result === POPUP_RESULT.AFFIRMATIVE) {
+    if (needScripts && !th.enabled.characters.includes(character.avatar)) th.enabled.characters.push(character.avatar);
     if (needScripts) patch.trustedScripts = [...s.trustedScripts, character.avatar];
     if (needRegex) patch.allowedRegex = [...s.allowedRegex, character.avatar];
   }

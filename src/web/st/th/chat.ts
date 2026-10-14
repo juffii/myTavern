@@ -318,6 +318,16 @@ function applyFormat(context: MacroLikeContext, _s: string, prefix: string, type
   return prefix + (typeof value === 'string' ? value : YAML.stringify(value, { blockQuote: 'literal' }).trimEnd()).replaceAll('\n', '\n' + ' '.repeat(prefix.length));
 }
 
+/** like format_*_variable, but string values inside the YAML are always double-quoted */
+const FORMAT_QUOTED_RE = /^(.*)\{\{format_(message|chat|character|preset|global)_variable_quoted::(.*?)\}\}/im;
+function applyFormatQuoted(context: MacroLikeContext, _s: string, prefix: string, type: string, path: string): string {
+  const m = prefix.match(FORMAT_QUOTED_RE);
+  if (m) prefix = applyFormatQuoted(context, '', m[1], m[2], m[3]) + prefix.slice(m[0].length);
+  const value = omitDollar(lodashGet(safeVariables(variableOption(context, type)), lodashUnescape(path), null));
+  const text = typeof value === 'string' ? value : YAML.stringify(value, { blockQuote: 'literal', defaultKeyType: 'PLAIN', defaultStringType: 'QUOTE_DOUBLE' }).trimEnd();
+  return prefix + text.replaceAll('\n', '\n' + ' '.repeat(prefix.length));
+}
+
 export const macros: MacroLike[] = [
   {
     regex: /\{\{get_(message|chat|character|preset|global)_variable::(.*?)\}\}/gi,
@@ -325,6 +335,10 @@ export const macros: MacroLike[] = [
       const value = omitDollar(lodashGet(safeVariables(variableOption(context, type)), lodashUnescape(path), null));
       return typeof value === 'string' ? value : JSON.stringify(value);
     },
+  },
+  {
+    regex: /^(.*)\{\{format_(message|chat|character|preset|global)_variable_quoted::(.*?)\}\}/gim,
+    replace: applyFormatQuoted as MacroLike['replace'],
   },
   {
     regex: /^(.*)\{\{format_(message|chat|character|preset|global)_variable::(.*?)\}\}/gim,
@@ -377,12 +391,13 @@ export function demacroOnRender(messageId: number): void {
   const mes = chatRenderer.messageElement(messageId);
   const text = mes?.querySelector<HTMLElement>('.mes_text');
   if (!mes || !text || !macroMatches(text.textContent ?? '')) return;
+  // as in TH, message variables come from the latest message that has them, not from this message
   const role = mes.getAttribute('is_user') === 'true' ? 'user' : 'assistant';
   disposeMessageFrames(text);
-  text.innerHTML = replaceMacroLike(text.innerHTML, { role, message_id: messageId });
+  text.innerHTML = replaceMacroLike(text.innerHTML, { role });
   for (const code of text.querySelectorAll<HTMLElement>('code')) {
     if (!macroMatches(code.textContent ?? '')) continue;
-    code.textContent = replaceMacroLike(code.textContent ?? '', { role, message_id: messageId });
+    code.textContent = replaceMacroLike(code.textContent ?? '', { role });
     code.classList.remove('hljs');
     highlightCode(code);
   }
