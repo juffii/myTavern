@@ -396,6 +396,19 @@ describe('conversation lifecycle', () => {
     expect(requests[0].messages.at(-1)?.blocks).toHaveLength(2);
   });
 
+  it('drops messages a request hook left empty, keeping their cache breakpoint', async () => {
+    const { stream, requests } = scriptedStream([answer]);
+    const { session, events } = makeSession(stream);
+    events.on(tavern_events.CHAT_COMPLETION_SETTINGS_READY, (data: any) => {
+      // like prompt template entries whose condition is off: the text renders to nothing
+      data.messages.push({ role: 'user', content: 'KEPT' }, { role: 'user', content: '' }, { role: 'system', content: '  \n', cache: true });
+    });
+    await session.send('Hello');
+    const sent = requests[0].messages;
+    expect(sent.some(m => !m.content.trim() && !m.tool_calls?.length && m.role !== 'tool')).toBe(false);
+    expect(sent.at(-1)).toMatchObject({ content: 'KEPT', cache: true });
+  });
+
   it('does not retry unrelated HTTP errors as text tool calls', async () => {
     const { stream, requests } = scriptedStream([[{ type: 'error', message: 'invalid context length', status: 400 }]]);
     const { session } = makeSession(stream);

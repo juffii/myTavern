@@ -1,5 +1,6 @@
 import { isActiveMessage } from '@core/st/history';
 import { countTokens } from '@core/tokens';
+import { countsLocally, encodeTextAsync } from './tokenizers';
 /**
  * The chat DOM, rendered the way SillyTavern does it (`#chat > .mes[mesid]` from ST's message
  * template, `addOneMessage` / `updateMessageElement` / `printMessages`). It is plain DOM on
@@ -122,6 +123,23 @@ export const TOOL_CALL_RENDERS: Array<[AppSettings['ui']['toolCallRender'], stri
   ['sillytavern', 'SillyTavern style'],
   ['hidden', 'Hidden'],
 ];
+/**
+ * A message's token count (`text` null: none). Counted in place when the tokenizer is in the page; otherwise it
+ * fills in once counted, so rendering never waits on the server. A later render replaces a count still pending.
+ */
+function showTokenCount(counter: HTMLElement, text: string | null): void {
+  counting.set(counter, text);
+  if (text === null) counter.textContent = '';
+  else if (countsLocally()) counter.textContent = `${countTokens(text)}t`;
+  else {
+    counter.textContent = '';
+    void encodeTextAsync(text).then(ids => {
+      if (counting.get(counter) === text) counter.textContent = `${ids.length}t`;
+    }, () => {});
+  }
+}
+const counting = new WeakMap<HTMLElement, string | null>();
+
 const toolCallRender = () => st.settings?.ui.toolCallRender ?? 'block';
 
 /** Tool calls show the tool's own name (not a card's display name), the same before and after its script registers it. */
@@ -510,8 +528,7 @@ export class ChatRenderer implements SessionUI {
     ts.textContent = timestamp;
     ts.title = `${extra.api ? extra.api + ' - ' : ''}${extra.model ?? ''}`;
     el.querySelector('.mesIDDisplay')!.textContent = `#${index}`;
-    el.querySelector('.tokenCounterDisplay')!.textContent = powerUser().message_token_count_enabled
-      ? `${countTokens(mes.mes)}t` : '';
+    showTokenCount(el.querySelector<HTMLElement>('.tokenCounterDisplay')!, powerUser().message_token_count_enabled ? mes.mes : null);
     const timer = el.querySelector<HTMLElement>('.mes_timer')!;
     if (mes.gen_started && mes.gen_finished) {
       const secs = (new Date(mes.gen_finished).getTime() - new Date(mes.gen_started).getTime()) / 1000;

@@ -217,6 +217,53 @@ describe('conversation layout', () => {
     expect(cont.indexOf('NOTE')).toBeLessThan(cont.indexOf('Reply'));
   });
 
+  it('sorts in-chat world info and preset prompts at the same depth together by their order', () => {
+    const withTail = (order: number) => {
+      const p = structuredClone(preset);
+      p.prompts.push({ identifier: 'tail', role: 'system', content: 'TAIL', injection_position: 1, injection_depth: 0, injection_order: order });
+      p.prompt_order[0].order.push({ identifier: 'tail', enabled: true });
+      return p;
+    };
+    const greetingOnly = chat.slice(0, 1);
+    for (const history of [chat, greetingOnly]) {
+      for (const [order, after] of [[1000, true], [2, false]] as const) {
+        const texts = build(history, {}, { preset: withTail(order) }).messages.map(m => m.content);
+        const tail = texts.findIndex(x => x.includes('TAIL'));
+        const lore = texts.findIndex(x => x.includes('DEPTH-ONCE'));
+        expect(tail >= 0 && lore >= 0).toBe(true);
+        // the world info entry has order 3: TAIL at 1000 goes below it, at 2 above it
+        expect(tail > lore, `order ${order}, ${history.length} messages`).toBe(after);
+      }
+    }
+  });
+
+  it('keeps in-chat entries as separate messages with or without an input, even when system messages are squashed', () => {
+    const p = { ...structuredClone(preset), squash_system_messages: true };
+    for (const id of ['TAIL_A', 'TAIL_B']) {
+      p.prompts.push({ identifier: id, role: 'system', content: id, injection_position: 1, injection_depth: 0, injection_order: 100 });
+      p.prompt_order[0].order.push({ identifier: id, enabled: true });
+    }
+    for (const history of [chat, chat.slice(0, 1)]) {
+      const texts = build(history, {}, { preset: p }).messages.map(m => m.content);
+      for (const part of ['TAIL_A', 'TAIL_B', 'DEPTH-ONCE']) expect(texts.filter(x => x.includes(part)), `${part}, ${history.length} messages`).toHaveLength(1);
+      expect(texts.some(x => x.includes('TAIL_A') && x.includes('TAIL_B')), `${history.length} messages`).toBe(false);
+      expect(texts.some(x => x.includes('TAIL_') && x.includes('DEPTH-ONCE')), `${history.length} messages`).toBe(false);
+      // the order holds: world info (order 3) above the two prompts (order 100), which keep the prompt order
+      expect(texts.findIndex(x => x.includes('DEPTH-ONCE'))).toBeLessThan(texts.indexOf('TAIL_A'));
+      expect(texts.indexOf('TAIL_A')).toBeLessThan(texts.indexOf('TAIL_B'));
+    }
+  });
+
+  it('puts triggered lore at the end of the history when there is no input yet, before depth 0 entries', () => {
+    const p = structuredClone(preset);
+    p.prompts.push({ identifier: 'tail', role: 'system', content: 'TAIL', injection_position: 1, injection_depth: 0 });
+    p.prompt_order[0].order.push({ identifier: 'tail', enabled: true });
+    const texts = build([{ name: 'Bob', is_user: false, mes: 'A dragon greets you.' }], {}, { preset: p }).messages.map(m => m.content);
+    const green = texts.findIndex(x => x.includes('GREEN:'));
+    expect(green).toBeGreaterThan(texts.indexOf('A dragon greets you.'));
+    expect(green).toBeLessThan(texts.findIndex(x => x.includes('TAIL')));
+  });
+
   it('keeps the latest input at regex depth 0 between tool steps', () => {
     const latestOnly = normalizeRegexScript({ scriptName: 'latest only', findRegex: '/.*/s', replaceString: '', placement: [1], promptOnly: true, minDepth: 1, maxDepth: null });
     const step: ChatMessage = { name: 'Bob', is_user: false, mes: 'Step prose', extra: { mytavern: { schemaVersion: 1, id: 's1', responseId: 'r1', intermediate: true } } };

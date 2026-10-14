@@ -242,12 +242,14 @@ app.post('/api/tokenizers/:tokenizer/encode', async c => {
   return c.json({ ids, count: ids.length });
 });
 // lets the browser count tokens itself: over a remote link every server round trip freezes the page
-app.get('/api/tokenizers/:tokenizer/json', async c => {
-  const name = c.req.param('tokenizer');
-  if (getTokenizerModel(name) !== name) return c.json({ error: 'Unknown tokenizer' }, 400);
-  const file = await tokenizerService.jsonPath(name);
-  return (await sendFile(c, file, 'private, max-age=86400')) ?? c.json({ error: 'not available in the browser' }, 404);
-});
+for (const [route, sentencePiece] of [['json', false], ['model', true]] as const) {
+  app.get(`/api/tokenizers/:tokenizer/${route}`, async c => {
+    const name = c.req.param('tokenizer');
+    if (getTokenizerModel(name) !== name) return c.json({ error: 'Unknown tokenizer' }, 400);
+    const file = await tokenizerService.browserFile(name, sentencePiece);
+    return (await sendFile(c, file, 'private, max-age=86400')) ?? c.json({ error: 'not available in the browser' }, 404);
+  });
+}
 app.post('/api/tokenizers/:tokenizer/decode', async c => {
   const body = await c.req.json();
   const name = c.req.param('tokenizer');
@@ -1254,7 +1256,7 @@ app.get('/api/llm/openrouter/models', async c => {
   return c.json(openRouterModels!.list);
 });
 
-/** Providers serving a model (ST /api/openrouter/models/providers); [] when unknown. */
+/** Endpoints serving a model (ST /api/openrouter/models/providers), with the tag provider.order takes; [] when unknown. */
 app.get('/api/llm/openrouter/providers', async c => {
   const model = c.req.query('model') ?? '';
   if (!model.includes('/')) return c.json([]);
@@ -1262,7 +1264,13 @@ app.get('/api/llm/openrouter/providers', async c => {
     const res = await fetch(`${OPENROUTER_API}/models/${model.split('/').map(encodeURIComponent).join('/')}/endpoints`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
     if (!res.ok) return c.json([]);
     const j: any = await res.json();
-    return c.json((j?.data?.endpoints ?? []).map((e: any) => e?.provider_name).filter((n: unknown) => typeof n === 'string'));
+    const endpoints: Array<{ name: string; tag: string }> = [];
+    for (const e of j?.data?.endpoints ?? []) {
+      if (typeof e?.provider_name !== 'string') continue;
+      const tag = typeof e.tag === 'string' && e.tag ? e.tag : e.provider_name;
+      if (!endpoints.some(x => x.tag === tag)) endpoints.push({ name: e.provider_name, tag });
+    }
+    return c.json(endpoints);
   } catch {
     return c.json([]);
   }

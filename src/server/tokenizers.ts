@@ -4,10 +4,9 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { Tokenizer } from '@agnai/web-tokenizers';
 import { SentencePieceProcessor } from '@agnai/sentencepiece-js';
-import { encodeText, decodeText, getTokenizerModel, isTiktokenModel, registerTokenizer } from '../core/tokens';
+import { encodeText, decodeText, getTokenizerModel, isTiktokenModel, registerTokenizer, SENTENCEPIECE_TOKENIZERS as sentencepiece } from '../core/tokens';
 import type { ServerConfig } from './config';
 
-const sentencepiece = new Set(['llama', 'nerdstash', 'nerdstash_v2', 'mistral', 'yi', 'gemma', 'jamba']);
 const downloadable = new Set(['qwen2', 'command-r', 'command-a', 'nemo', 'deepseek']);
 
 export class TokenizerService {
@@ -73,10 +72,10 @@ export class TokenizerService {
     }
   }
 
-  /** The tokenizer.json a browser can run itself (HF tokenizers; SentencePiece models stay here). */
-  async jsonPath(model: string): Promise<string | null> {
+  /** The file a browser runs the tokenizer from: tokenizer.json (HF) or, with `sentencePiece`, the .model file. */
+  async browserFile(model: string, sentencePiece: boolean): Promise<string | null> {
     const selected = getTokenizerModel(model);
-    if (isTiktokenModel(selected) || sentencepiece.has(selected)) return null;
+    if (isTiktokenModel(selected) || sentencepiece.has(selected) !== sentencePiece) return null;
     return this.modelPath(selected);
   }
 

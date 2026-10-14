@@ -1271,6 +1271,11 @@ input.mt-num {
   opacity: 0.35;
   cursor: default;
 }
+.mt-pm-count {
+  margin-left: 0.25em;
+  color: var(--white50a);
+  font-size: calc(var(--mainFontSize) * 0.9);
+}
 .mt-pm-pool-drawer {
   padding: 0 0.25em;
 }
@@ -1394,19 +1399,19 @@ input.mt-num {
   margin-left: 0.25em;
   opacity: 0.4;
   filter: drop-shadow(0px 0px 2px black);
-  transition: var(--animation-duration-2x) ease-in-out;
+  transition: opacity var(--animation-duration-2x) ease-in-out;
   cursor: pointer;
 }
 .mt-pm-list .prompt_manager_prompt_controls > span:hover {
   opacity: 1;
 }
-/* delete / remove / insert show on the row under the pointer, the selected row or a focused one */
+/* delete / remove / insert show on the row under the pointer, the row selected last or a focused one */
 .mt-pm-list .prompt_manager_prompt_controls > .mt-pm-hover {
   visibility: hidden;
 }
 .mt-pm-list > li:hover .mt-pm-hover,
 .mt-pm-list > li:focus-within .mt-pm-hover,
-.mt-pm-list > li.mt-pm-selected .mt-pm-hover {
+.mt-pm-list > li.mt-pm-current .mt-pm-hover {
   visibility: visible;
 }
 .mt-pm-list .completion_prompt_manager_prompt:not(.completion_prompt_manager_prompt_disabled) .prompt-manager-toggle-action {
@@ -1427,6 +1432,21 @@ input.mt-num {
   right: 0;
   width: auto;
   opacity: 0;
+}
+/* the other selected rows, which go along with the dragged one */
+.mt-pm-list > li.completion_prompt_manager_prompt.mt-pm-carried {
+  opacity: 0.4;
+}
+/* how many more rows the dragged copy carries */
+.mt-pm-ghost-count {
+  position: absolute;
+  top: -0.7em;
+  right: -0.5em;
+  padding: 0 0.45em;
+  border: 1px solid var(--SmartThemeQuoteColor);
+  border-radius: 1em;
+  background-color: var(--SmartThemeBlurTintColor);
+  font-size: calc(var(--mainFontSize) * 0.8);
 }
 .mt-pm-list.mt-pm-ghost {
   position: fixed;

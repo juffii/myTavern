@@ -364,6 +364,21 @@ class TimedEffects {
   }
 }
 
+/**
+ * An upper bound on a text's token count: no tokenizer splits finer than UTF-8 bytes (byte-level BPE, SentencePiece
+ * byte fallback), plus a few special tokens. While it stays under the budget the exact count, which for many models
+ * is a request to the server, cannot change the outcome and is skipped.
+ */
+function tokensAtMost(text: string): number {
+  let bytes = 16;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    // a surrogate pair is 4 bytes, 2 per half
+    bytes += c < 0x80 ? 1 : c < 0x800 || (c >= 0xd800 && c < 0xe000) ? 2 : 3;
+  }
+  return bytes;
+}
+
 export function checkWorldInfo(input: WIScanInput): WIScanResult {
   const { settings, substitute, countTokens } = input;
   const random = input.random ?? Math.random;
@@ -525,7 +540,10 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
     });
 
     let newContent = '';
-    const textTokens = countTokens(allActivatedText);
+    // exact counts only when the bound could reach the budget
+    const textBound = tokensAtMost(allActivatedText);
+    let newBound = 0;
+    let textTokens: number | undefined;
     const reused = newEntries.filter(e => !e.constant && input.reuseConditional?.includes(`${e.world}#${e.uid}`));
     const fresh = newEntries.filter(e => !reused.includes(e));
     filterByInclusionGroups(fresh, allActivated, buffer, scanState, timed, settings, substitute, random);
@@ -548,7 +566,8 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
         : entry.position === WIPosition.atDepth ? input.frozenInChat?.[`${entry.world}#${entry.uid}`] : undefined;
       entry.content = frozen ?? substitute(entry.content);
       newContent += `${entry.content}\n`;
-      if (!entry.ignoreBudget && textTokens + countTokens(newContent) >= budget) {
+      newBound += tokensAtMost(`${entry.content}\n`);
+      if (!entry.ignoreBudget && textBound + newBound >= budget && (textTokens ??= countTokens(allActivatedText)) + countTokens(newContent) >= budget) {
         overflowed = true;
         continue;
       }

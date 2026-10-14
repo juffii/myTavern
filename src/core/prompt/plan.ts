@@ -77,7 +77,7 @@ export interface PlanInjection {
   order: number;
   content: string;
   kind: SectionKind;
-  /** extension prompts (AN, depth prompt, WI@depth, scripts) are merged into the order-100 bucket */
+  /** extension prompts (AN, depth prompt, scripts) are merged into the order-100 bucket; in-chat world info keeps its own order */
   extension: boolean;
 }
 

@@ -139,6 +139,9 @@ try {
   // Remove takes an entry out of the order; dragging a row onto the collapsed remaining prompts does the same
   assert.equal(await row('main').locator('.prompt-manager-detach-action').isVisible(), false, 'Remove only shows on the hovered or selected row');
   await row('main').hover();
+  await page.mouse.move(0, 0);
+  assert.equal(await row('main').locator('.prompt-manager-detach-action').evaluate(el => getComputedStyle(el).visibility), 'hidden', 'Remove hides as soon as the pointer leaves');
+  await row('main').hover();
   await row('main').locator('.prompt-manager-detach-action').click();
   await expectOrder([created, 'note', 'chatHistory'], 'Remove takes the entry out of the order');
   await drag(row('note').locator('.drag-handle'), poolToggle, 'below', async () => {
@@ -184,18 +187,50 @@ try {
     await page.locator('.mt-pm').screenshot({ path: process.env.PM_SCREENSHOT });
   }
 
+  // Ctrl + click selects several rows, which the toolbar arrows step together
+  const name = r => r.locator('.completion_prompt_manager_prompt_name');
+  await name(row('main')).click();
+  await name(row('spare')).click({ modifiers: ['Control'] });
+  assert.equal(await page.locator('.mt-pm-count').textContent(), '2 selected', 'The toolbar counts the selected rows');
+  await tool('fa-arrow-down').click();
+  await expectOrder([created, 'main', 'note', 'spare', 'chatHistory'], 'Move down steps every selected row');
+
+  // Shift + click selects a range from the row selected last; dragging one of them carries them all
+  await name(row('main')).click({ modifiers: ['Shift'] });
+  assert.equal(await page.locator('.mt-pm-count').textContent(), '3 selected', 'Shift + click selects a range');
+  await drag(row('main').locator('.drag-handle'), row('chatHistory'), 'below', async () => {
+    assert.equal(await page.locator('body > .mt-pm-ghost .mt-pm-ghost-count').textContent(), '+2', 'The dragged copy counts the rows it carries');
+    assert.equal(await row('note').evaluate(li => li.classList.contains('mt-pm-carried')), true, 'The carried rows are marked');
+  });
+  await expectOrder([created, 'chatHistory', 'main', 'note', 'spare'], 'Dragging a selected row moves the whole selection');
+  await row('main').focus();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expectOrder([created, 'main', 'note', 'spare', 'chatHistory'], 'Alt+ArrowUp steps the selection');
+
+  // The selection drags out of the order and back in together
+  await drag(row('main').locator('.drag-handle'), poolToggle, 'below');
+  await expectOrder([created, 'chatHistory'], 'Dragging the selection out removes it from the order');
+  assert.deepEqual(await poolIds(), ['main', 'note', 'spare']);
+  await name(poolRow('main')).click();
+  await name(poolRow('spare')).click({ modifiers: ['Control'] });
+  await drag(poolRow('spare').locator('.drag-handle'), row(created), 'above');
+  await expectOrder(['main', 'spare', created, 'chatHistory'], 'Dragging selected unused prompts inserts them together');
+  assert.deepEqual(await poolIds(), ['note']);
+  assert.equal(await row('main').getAttribute('aria-selected'), 'true', 'The inserted rows stay selected');
+  assert.equal(await row('spare').getAttribute('aria-selected'), 'true');
+
   // The edits reach the preset file
   const deadline = Date.now() + 8000;
   let saved;
   do {
     await new Promise(r => setTimeout(r, 300));
     saved = await fetch(`${url}/api/presets/Default`).then(r => r.json());
-  } while (saved.prompt_order[0].order.length !== 5 && Date.now() < deadline);
-  assert.deepEqual(saved.prompt_order[0].order.map(o => o.identifier), ['main', created, 'spare', 'note', 'chatHistory']);
+  } while (saved.prompt_order[0].order.length !== 4 && Date.now() < deadline);
+  assert.deepEqual(saved.prompt_order[0].order.map(o => o.identifier), ['main', 'spare', created, 'chatHistory']);
   assert.deepEqual(saved.prompt_order[1], { character_id: 5, order: ['note', 'main'].map(identifier => ({ identifier, enabled: true })) }, 'Other characters keep their own order');
   assert(!saved.prompts.some(p => p.identifier === copy), 'Deleted prompt is removed from the file');
   assert.deepEqual(errors, []);
-  console.log('PASS prompt manager: insert below selection, drag in/out/within both lists, arrows, keyboard, duplicate, delete, remove, saved');
+  console.log('PASS prompt manager: insert below selection, drag in/out/within both lists, arrows, keyboard, duplicate, delete, remove, multi-select moves, saved');
 } finally {
   await browser?.close();
   const exited = child.exitCode === null ? once(child, 'exit') : Promise.resolve();

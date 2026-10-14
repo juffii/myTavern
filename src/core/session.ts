@@ -28,7 +28,7 @@ import type { LoreBookRef, LoreSource, WIScanSettings } from './worldinfo/scan';
 import { assemble, type ScriptInjection, type AssembleResult } from './prompt/assemble';
 import type { GenerationType, PromptPlan } from './prompt/plan';
 import { layoutPrompt, loreId, type LayoutMode, type LayoutResult } from './prompt/layout';
-import { postProcess, postProcessingAllowsTools, type PostProcessing } from './prompt/postprocess';
+import { dropEmptyMessages, postProcess, postProcessingAllowsTools, type PostProcessing } from './prompt/postprocess';
 import { runAgent, stepRequest, type AgentEvent, type StreamFn } from './agent/loop';
 import { toolGuide, type AgentTool, type ToolHost } from './agent/tools';
 import type { LLMMessage, LLMRequest } from './llm/types';
@@ -113,6 +113,8 @@ export interface SessionDeps {
   interceptors?: () => GenerationInterceptor[];
   /** Store pictures a reply came with (data URLs) as the message's media; without it they stay inline. */
   saveReplyImages?: (message: ChatMessage, urls: string[]) => Promise<void>;
+  /** Resolves once counting for the tokenizer model is cheap (loaded in the page); prompt building counts a lot. */
+  tokenizerReady?: (model: string | undefined) => Promise<void>;
 }
 
 /** ST interceptor signature: may edit `chat` (this prompt's copy of the messages); `abort()` cancels the generation. */
@@ -489,6 +491,7 @@ export class ChatSession {
   async buildPrompt(type: GenerationType, chat: ChatMessage[], opts: { quietPrompt?: string; isDryRun?: boolean; skipWIAN?: boolean; forRequest?: boolean } = {}): Promise<PromptSnapshot & { assembled: AssembleResult }> {
     const dryRun = !!opts.isDryRun;
     const preview = dryRun && !opts.forRequest;
+    await this.deps.tokenizerReady?.(this.config.tokenizerModel);
     if (dryRun) chat = cloneDeep(chat);
     const metadata = dryRun ? cloneDeep(this.header.chat_metadata) : this.header.chat_metadata;
     const tools = preview ? [] : await this.tools(type);
@@ -676,6 +679,7 @@ export class ChatSession {
   }
 
   private async buildPromptPlanOnly(type: GenerationType, chat: ChatMessage[]): Promise<PromptSnapshot & { assembled: AssembleResult }> {
+    await this.deps.tokenizerReady?.(this.config.tokenizerModel);
     const books = await this.loadLore(false);
     await this.loadFileTexts(chat);
     const { injections, around } = await this.activeInjections();
@@ -785,7 +789,8 @@ export class ChatSession {
       ...(jsonSchema ? { json_schema: jsonSchema } : {}),
     };
     await this.events.emit(tavern_events.CHAT_COMPLETION_SETTINGS_READY, data);
-    const out = (Array.isArray(data.messages) ? data.messages : messages).map(fromSTMessage);
+    // listeners such as prompt templates may render a message to nothing; it is not sent
+    const out = dropEmptyMessages((Array.isArray(data.messages) ? data.messages : messages).map(fromSTMessage));
     const selectedTools = available === undefined ? undefined : (data.tools ?? []).map((def: any) => {
       const d = def.function ?? def;
       const tool = available.find(t => t.name === d.name);

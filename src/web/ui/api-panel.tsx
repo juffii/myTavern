@@ -434,8 +434,8 @@ function OpenRouterKeyNote({ profile }: { profile: Profile }) {
 
 /** ST's OpenRouter routing: fallback models, provider order with its fallbacks, quantizations. */
 function OpenRouterRouting({ profile }: { profile: Profile }) {
-  // ST syncOpenRouterProvidersForModel: providers that don't serve the model are disabled
-  const [serving, setServing] = useState<string[] | null>(null);
+  // the model's own endpoints (google-vertex/global …) replace the provider list once they are known
+  const [serving, setServing] = useState<Array<{ name: string; tag: string }> | null>(null);
   useEffect(() => {
     let live = true;
     setServing(null);
@@ -444,7 +444,8 @@ function OpenRouterRouting({ profile }: { profile: Profile }) {
   }, [profile.model]);
   const providers = profile.openrouterProviders ?? [];
   const allowFallbacks = profile.openrouterAllowFallbacks ?? true;
-  const inapplicable = (name: string) => !!serving && !serving.includes(name);
+  // a provider name or endpoint tag the model's endpoints don't match; typed values aren't judged
+  const inapplicable = (value: string) => !!serving && OPENROUTER_PROVIDERS.includes(value) && !serving.some(e => e.name === value || e.tag === value);
   const warning = !allowFallbacks && providers.length > 0 && providers.every(inapplicable);
   return <>
     <label htmlFor="openrouter_use_fallback" className="checkbox_label marginTopBot5" title={t('Allow fallback routes Description', "Automatically chooses an alternative model if the chosen model can't serve your request.")}>
@@ -456,8 +457,8 @@ function OpenRouterRouting({ profile }: { profile: Profile }) {
         <span>{t('Model Providers')}</span>
         {warning ? <> <i id="openrouter_provider_warning_chat" className="fa-solid fa-circle-exclamation" title={t('Deselect inapplicable provider(s) or select an applicable provider to avoid a 404 error.')} /></> : null}
       </h4>
-      <Select2 id="openrouter_providers_chat" className="openrouter_providers" value={providers} placeholder={t('Select providers. No selection = all providers.')}
-        options={OPENROUTER_PROVIDERS.map(name => ({ value: name, label: name, disabled: inapplicable(name) }))}
+      <Select2 tags id="openrouter_providers_chat" className="openrouter_providers" value={providers} placeholder={t('Select providers. No selection = all providers.')}
+        options={serving ? serving.map(e => ({ value: e.tag, label: e.tag === e.name ? e.tag : `${e.tag} (${e.name})` })) : OPENROUTER_PROVIDERS.map(name => ({ value: name, label: name }))}
         onChange={value => void updateProfile(profile.id, { openrouterProviders: value })} />
       <label className="checkbox_label marginTopBot5" htmlFor="openrouter_allow_fallbacks" title={t("Automatically chooses an alternative provider if chosen providers can't serve your request.")}>
         <input id="openrouter_allow_fallbacks" type="checkbox" checked={allowFallbacks} onChange={e => void updateProfile(profile.id, { openrouterAllowFallbacks: e.target.checked })} />

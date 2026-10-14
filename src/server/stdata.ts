@@ -116,8 +116,14 @@ async function summarizeChat(full: string, stat: fs.Stats): Promise<ChatSummary>
   try {
     const lines = (await fsp.readFile(full, 'utf8')).split('\n').filter(l => l.trim());
     messageCount = Math.max(0, lines.length - 1);
-    const last = lines.length > 1 ? JSON.parse(lines[lines.length - 1]) : null;
-    lastMessage = String(last?.mes ?? '').replace(/<[^>]+>/g, '').slice(0, 160);
+    // Tool loops end with hidden system tool results and often an empty reply, so preview the last visible text
+    for (let i = lines.length - 1; i > 0 && !lastMessage; i--) {
+      let msg: { mes?: unknown; is_system?: boolean } | null = null;
+      try { msg = JSON.parse(lines[i]); } catch { continue; }
+      if (msg?.is_system) continue;
+      lastMessage = String(msg?.mes ?? '').replace(/<[^>]+>/g, '').trim().slice(0, 160);
+    }
+    if (!lastMessage && messageCount) lastMessage = '[The message is empty]';
   } catch { /* keep the defaults */ }
   return { file: path.basename(full).replace(/\.jsonl$/, ''), messageCount, lastMessage, lastDate: stat.mtimeMs, size: stat.size };
 }

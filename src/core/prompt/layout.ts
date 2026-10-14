@@ -20,52 +20,42 @@ export interface LayoutResult {
   /** In-chat snapshots to save on the latest input before sending. */
   newHistoryEntries: HistoryEntry[];
 }
-interface Msg extends LLMMessage { identifier: string; label: string; kind: SectionKind; injected?: boolean; lore?: InjectedLore[] }
+/** `entry`: an in-chat prompt order or world info entry, its own message (never squashed) like a saved one. */
+interface Msg extends LLMMessage { identifier: string; label: string; kind: SectionKind; injected?: boolean; lore?: InjectedLore[]; entry?: boolean }
 export const loreId = (e: { world: string; uid: number }) => `${e.world}#${e.uid}`;
 export const loreTitle = (e: ScannedEntry) => e.comment || e.key?.[0] || `#${e.uid}`;
 export const isBlue = (e: ScannedEntry) => !!e.constant;
 export const isDynamicEntry = (e: ScannedEntry) => /\{\{|<%/.test(e.rawContent ?? e.content);
+/** Top-to-bottom role order of in-chat messages at one depth and order (ST). */
+const DEPTH_ROLES: Role[] = ['assistant', 'user', 'system'];
+/**
+ * Puts the injections into `reversed` (newest first) at their depths. Prompt order and world info entries
+ * (`entry`) are one message each, as when a turn saves them with its input; ST's extension prompts (Author's Note,
+ * character notes, scripts) are merged per role, sorted by key, at order 100. Top to bottom: order, role, entries
+ * before the extension message.
+ */
 export function injectIntoHistory<T>(
   reversed: T[],
   injections: PlanInjection[],
-  make: (inj: { role: Role; content: string; label: string; kind: SectionKind; key: string }) => T,
+  make: (inj: { role: Role; content: string; label: string; kind: SectionKind; key: string; entry: boolean }) => T,
 ): T[] {
   const messages = [...reversed];
   let inserted = 0;
   const maxDepth = Math.max(-1, ...injections.map(i => i.depth));
   for (let depth = 0; depth <= maxDepth; depth++) {
-    const atDepth = injections.filter(i => i.depth === depth && i.content);
+    const atDepth = injections.filter(i => i.depth === depth && i.content.trim());
     if (!atDepth.length) continue;
-    const groups = new Map<number, PlanInjection[]>([[100, []]]);
-    for (const inj of atDepth) {
-      const order = inj.extension ? 100 : inj.order ?? 100;
-      if (!groups.has(order)) groups.set(order, []);
-      groups.get(order)!.push(inj);
+    const items: Array<{ order: number; role: Role; extension: boolean; message: T }> = atDepth
+      .filter(i => !i.extension)
+      .map(i => ({ order: i.order ?? 100, role: i.role, extension: false, message: make({ role: i.role, content: i.content.trim(), label: i.label, kind: i.kind, key: i.key, entry: true }) }));
+    for (const role of DEPTH_ROLES) {
+      const ext = atDepth.filter(i => i.extension && i.role === role).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      if (ext.length) items.push({ order: 100, role, extension: true, message: make({ role, content: ext.map(i => i.content).join('\n').trim(), label: ext.map(i => i.label).join(' + '), kind: ext[0].kind, key: `depth-${depth}-100-${role}`, entry: false }) });
     }
-    const roleMessages: T[] = [];
-    for (const order of [...groups.keys()].sort((a, b) => b - a)) {
-      const group = groups.get(order)!;
-      for (const role of ['system', 'user', 'assistant'] as Role[]) {
-        const presetParts = group.filter(i => i.role === role && !i.extension).map(i => i.content);
-        const extParts = group
-          .filter(i => i.role === role && i.extension)
-          .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-          .map(i => i.content);
-        const joint = [presetParts.join('\n'), extParts.join('\n')]
-          .filter(Boolean)
-          .map(x => x.trim())
-          .join('\n');
-        if (joint) {
-          const labels = group.filter(i => i.role === role).map(i => i.label);
-          const kinds = group.filter(i => i.role === role).map(i => i.kind);
-          roleMessages.push(make({ role, content: joint, label: labels.join(' + '), kind: kinds[0] ?? 'injection', key: `depth-${depth}-${order}-${role}` }));
-        }
-      }
-    }
-    if (roleMessages.length) {
-      messages.splice(depth + inserted, 0, ...roleMessages);
-      inserted += roleMessages.length;
-    }
+    // stable: entries of the same order and role keep their plan order (world info, then the prompt order)
+    items.sort((a, b) => a.order - b.order || DEPTH_ROLES.indexOf(a.role) - DEPTH_ROLES.indexOf(b.role) || Number(a.extension) - Number(b.extension));
+    messages.splice(depth + inserted, 0, ...items.reverse().map(x => x.message));
+    inserted += items.length;
   }
   return messages.reverse();
 }
@@ -113,7 +103,7 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     else pending.push(l);
   }
   const msg = (role: LLMRole, content: string, identifier: string, kind: SectionKind, label = identifier): Msg => ({ role, content, identifier, kind, label, injected: true });
-  const after = loreMessages(pending).map(m => ({ ...m, frozen: false }));
+  let after = loreMessages(pending).map(m => ({ ...m, frozen: false }));
   const controls: Msg[] = [];
   if (plan.impersonatePrompt) controls.push(msg('system', plan.impersonatePrompt, 'impersonate', 'control'));
   if (plan.quietPrompt) controls.push(msg('system', plan.quietPrompt, 'quiet', 'control'));
@@ -155,8 +145,15 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
   });
   // Depth is counted from the end of the completed history; the response being generated follows.
   const inFlight = history.length && history[history.length - 1].depth < 0 ? 1 : 0;
+  // With no input yet, this request's lore ends the completed history, where an input would carry it, so in-chat
+  // entries land after it as they do after an input's lore; with no history at all it stays after the history marker
+  const lastDone = base.length - inFlight - 1;
+  if (lastDone >= 0 && after.length) {
+    base[lastDone].push(...after);
+    after = [];
+  }
   base = [...injectIntoHistory<Msg[]>(base.slice(0, base.length - inFlight).reverse(), plan.injections,
-    i => [msg(i.role, i.content, i.key, i.kind, i.label)]), ...base.slice(base.length - inFlight)];
+    i => [{ ...msg(i.role, i.content, i.key, i.kind, i.label), ...(i.entry ? { entry: true } : {}) }]), ...base.slice(base.length - inFlight)];
   if (opts.sendIfEmpty && base.at(-1)?.at(-1)?.role === 'assistant') base.push([msg('user', opts.sendIfEmpty, 'emptyUser', 'control')]);
   const sections = plan.sections.map(s => {
     const out: Msg[] = [];
@@ -229,7 +226,9 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     const merged: Msg[] = [];
     for (const m of flat) {
       const last = merged.at(-1);
-      if (m.role === 'system' && !m.name && !m.frozen && !m.sourceId && !last?.cache && last?.role === 'system' && !last.name && !last.frozen && !last.sourceId) {
+      // in-chat entries stay apart, as their saved snapshots do (which carry a sourceId)
+      const squashable = (x: Msg) => x.role === 'system' && !x.name && !x.frozen && !x.sourceId && !x.entry;
+      if (squashable(m) && last && !last.cache && squashable(last)) {
         last.content += '\n' + m.content;
         last.cache ||= m.cache;
       } else merged.push({ ...m });
@@ -237,7 +236,7 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     flat = merged;
   }
   const present = new Set(flat.flatMap(m => m.lore?.map(l => l.id) ?? []));
-  const messages = flat.map(({ identifier, label, kind, injected, lore, ...m }) => m);
+  const messages = flat.map(({ identifier, label, kind, injected, lore, entry, ...m }) => m);
   for (const m of messages) if (newLore.some(l => m.sourceId === l.sourceId)) m.frozen = false;
   return { messages, tokens: countMessagesTokens(messages, plan.tokenizerModel),
     newHistoryEntries: hasHistory ? plan.historyEntries.filter(e => e.fresh).map(e => e.entry) : [],

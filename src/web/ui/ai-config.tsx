@@ -21,7 +21,7 @@ import { t } from '../i18n';
 import { activeProfile, applyLiveEdits, notify, saveSettings, selectPreset, refreshSession } from '../store';
 import { Range, Select2, useVersion } from './kit';
 import { StepLimit } from './agent';
-import { placeEntry, sameOrder, slotBelow, slotStep } from './prompt-order';
+import { NO_PICK, pickRow, placeEntries, placeEntry, sameOrder, slotBelow, stepEntries, unpick, type RowPick } from './prompt-order';
 
 const persistPreset = debounce(() => {
   if (st.preset && st.presetName) void savePresetData(st.presetName, st.preset).catch(err => notify('error', `${(err as Error).message}`));
@@ -372,10 +372,10 @@ const within = (el: HTMLElement | null, x: number, y: number) => {
   return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 };
 
-/** The row of `ul` a dragged row lands before (null: the end), skipping the dragged row itself. */
-function slotAt(ul: HTMLElement | null, y: number, dragged: string): string | null {
+/** The row of `ul` dragged rows land before (null: the end), skipping the dragged rows themselves. */
+function slotAt(ul: HTMLElement | null, y: number, dragged: string[]): string | null {
   for (const li of ul?.querySelectorAll<HTMLElement>(':scope > li[data-pm-row]') ?? []) {
-    if (li.dataset.pmRow === dragged) continue;
+    if (dragged.includes(li.dataset.pmRow!)) continue;
     const r = li.getBoundingClientRect();
     if (y < r.top + r.height / 2) return li.dataset.pmRow!;
   }
@@ -423,16 +423,22 @@ function PromptName({ pr, onInspect }: { pr: PresetPrompt; onInspect?: () => voi
 
 /** `order`: the prompt order (ST's list); `pool`: the preset's prompts that are not in it. */
 type PromptList = 'order' | 'pool';
-/** A row being dragged: it follows the pointer and a gap opens where it lands (`before`; undefined: the collapsed pool). */
-type PromptDrag = { id: string; from: PromptList; to: PromptList; before?: string | null; height: number };
+/**
+ * A row being dragged with the rows it carries (`ids`, in list order: the selection when the row is in it). It follows
+ * the pointer and a gap opens where they land (`before`; undefined: the collapsed pool).
+ */
+type PromptDrag = { id: string; ids: string[]; from: PromptList; to: PromptList; before?: string | null; height: number };
 /** A pressed handle; once it moves, a copy of the row (`ghost`, on <body> so no scroll box clips it) follows the pointer. */
-type PromptPress = { id: string; from: PromptList; x: number; y: number; dx: number; dy: number; ghost: HTMLElement | null };
+type PromptPress = { id: string; ids: string[]; from: PromptList; x: number; y: number; dx: number; dy: number; ghost: HTMLElement | null };
+/** How a click picks rows: Shift picks a range, Ctrl / ⌘ adds or drops one. */
+const pickMode = (e: React.MouseEvent) => (e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'only');
 
 /**
  * ST's prompt manager: the prompt order of the active (global, 100001) character. The header, toolbar and the
  * preset's unused prompts stay pinned at the top while the order scrolls. Rows drag by the handle like ST's sortable
- * list, also between the two lists (into the order = insert, out of it = remove). A selected row is where
- * New / Duplicate / Insert land (right below).
+ * list, also between the two lists (into the order = insert, out of it = remove). Ctrl / Shift + click select several
+ * rows of a list, which then drag and step together. The row selected last is where New / Duplicate / Insert land
+ * (right below).
  */
 function PromptManager() {
   useVersion();
@@ -447,9 +453,9 @@ function PromptManager() {
   const refocus = useRef<string | null>(null);
   const [editing, setEditing] = useState<PresetPrompt | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  /** Selected unused prompt; kept apart so picking one does not move where New / Insert land in the order. */
-  const [poolSelected, setPoolSelected] = useState<string | null>(null);
+  const [pick, setPick] = useState<RowPick>(NO_PICK);
+  /** Selected unused prompts; kept apart so picking them does not move where New / Insert land in the order. */
+  const [poolPick, setPoolPick] = useState<RowPick>(NO_PICK);
   const [drag, setDragState] = useState<PromptDrag | null>(null);
   const [showPool, setShowPool] = useState(false);
   const setDrag = (next: PromptDrag | null) => {
@@ -471,7 +477,7 @@ function PromptManager() {
     const overPool = within(poolRef.current, x, y) || within(poolToggleRef.current, x, y);
     const to: PromptList = overPool ? 'pool' : 'order';
     const ul = to === 'order' ? listRef.current : poolListRef.current;
-    const before = ul ? slotAt(ul, y, d.id) : undefined;
+    const before = ul ? slotAt(ul, y, d.ids) : undefined;
     if (to !== d.to || before !== d.before) setDrag({ ...d, to, before });
   };
   const dragging = !!drag;
@@ -524,12 +530,16 @@ function PromptManager() {
   const total = enabledCounts.some(n => n === undefined) ? '—' : enabledCounts.reduce<number>((n, value) => n + value!, 0);
   const listed = new Set(order.map(o => o.identifier));
   const pool = p.prompts.filter(x => !listed.has(x.identifier));
-  const current = selected !== null && visible.includes(selected) ? selected : null;
+  const poolList = pool.map(x => x.identifier);
+  const picked = visible.filter(x => pick.ids.includes(x));
+  const poolPicked = poolList.filter(x => poolPick.ids.includes(x));
+  const current = pick.anchor !== null && visible.includes(pick.anchor) ? pick.anchor : null;
   const currentPrompt = current === null ? null : byId.get(current)!;
+  const select = (id: string) => setPick({ ids: [id], anchor: id });
 
-  /** Put `id` before `before` (null: the end) in the order, adding it when it is not there yet. */
-  const move = (id: string, before: string | null) => {
-    const next = placeEntry(order, order.find(x => x.identifier === id) ?? { identifier: id, enabled: true }, before);
+  /** Put `ids` together before `before` (null: the end) in the order, adding those that are not there yet. */
+  const move = (ids: string[], before: string | null) => {
+    const next = placeEntries(order, ids.map(id => order.find(x => x.identifier === id) ?? { identifier: id, enabled: true }), before);
     if (!sameOrder(next, order)) editPreset(pr => (orderEntry(pr).order = next));
   };
   const addPrompt = (prompt: PresetPrompt, enabled: boolean) => {
@@ -539,7 +549,7 @@ function PromptManager() {
       const o = orderEntry(pr);
       o.order = placeEntry(o.order, { identifier: prompt.identifier, enabled }, before);
     });
-    setSelected(prompt.identifier);
+    select(prompt.identifier);
   };
   const toggle = (id: string) =>
     editPreset(pr => {
@@ -558,23 +568,30 @@ function PromptManager() {
     addPrompt(copy, rows.find(o => o.identifier === current)?.enabled ?? true);
   };
   const insert = (id: string) => {
-    move(id, slotBelow(visible, current));
-    setSelected(id);
-    setPoolSelected(null);
+    move([id], slotBelow(visible, current));
+    select(id);
+    setPoolPick(pk => unpick(pk, [id]));
   };
-  const step = (id: string, dir: -1 | 1) => {
-    const before = slotStep(visible, id, dir);
-    if (before !== undefined) move(id, before);
+  /** The order with `ids` stepped one row up or down together. */
+  const stepped = (ids: string[], dir: -1 | 1) => stepEntries(order, visible, new Set(ids), dir);
+  const step = (ids: string[], dir: -1 | 1) => {
+    const next = stepped(ids, dir);
+    if (!sameOrder(next, order)) editPreset(pr => (orderEntry(pr).order = next));
   };
-  const reselect = (id: string) => {
-    if (id !== current) return;
-    const i = visible.indexOf(id);
-    setSelected(visible[i + 1] ?? visible[i - 1] ?? null);
+  const canStep = (dir: -1 | 1) => picked.length > 0 && !sameOrder(stepped(picked, dir), order);
+  /** Drops `ids`, which leave the order, from the selection; when the last selected row goes, the row after them (or before) takes over. */
+  const reselect = (ids: string[]) => {
+    const rest = unpick(pick, ids);
+    if (current === null || !ids.includes(current)) return setPick(rest);
+    if (rest.ids.length) return setPick({ ...rest, anchor: rest.ids[rest.ids.length - 1] });
+    const i = visible.indexOf(current);
+    const next = visible.slice(i + 1).find(x => !ids.includes(x)) ?? visible.slice(0, i).reverse().find(x => !ids.includes(x));
+    setPick(next === undefined ? NO_PICK : { ids: [next], anchor: next });
   };
   /** ST detachPrompt: out of the order, still in the preset (listed with the remaining prompts). */
   const detach = (id: string) => {
     editPreset(pr => (orderEntry(pr).order = orderEntry(pr).order.filter(x => x.identifier !== id)));
-    reselect(id);
+    reselect([id]);
   };
   /** ST handleDeletePrompt: gone from the preset; the other characters' orders drop it too. */
   const remove = async (id: string) => {
@@ -584,7 +601,7 @@ function PromptManager() {
       for (const o of pr.prompt_order ?? []) o.order = o.order.filter(x => x.identifier !== id);
     });
     if (editing?.identifier === id) setEditing(null);
-    reselect(id);
+    reselect([id]);
   };
   /** ST handleCharacterReset: the global order (dummy character 100001) back to the default; prompts are kept. */
   const resetOrder = async () => {
@@ -627,23 +644,26 @@ function PromptManager() {
     setEditing(null);
     setInspecting(pr.identifier);
   };
-  /** Applies a finished drag: order ↔ order moves, pool → order inserts, order → pool removes; the pool keeps its own order. */
+  /**
+   * Applies a finished drag to all the carried rows: order ↔ order moves, pool → order inserts, order → pool removes;
+   * the pool keeps its own order.
+   */
   const drop = (d: PromptDrag) => {
     if (d.to === 'order') {
-      if (d.before !== undefined) move(d.id, d.before);
-      setSelected(d.id);
-      if (d.from === 'pool') setPoolSelected(null);
+      if (d.before !== undefined) move(d.ids, d.before);
+      setPick({ ids: d.ids, anchor: d.id });
+      if (d.from === 'pool') setPoolPick(pk => unpick(pk, d.ids));
       return;
     }
-    const prompt = byId.get(d.id);
-    if (!prompt) return;
-    const prompts = d.before === undefined ? p.prompts : placeEntry(p.prompts, prompt, d.before);
+    const carried = d.ids.flatMap(id => byId.get(id) ?? []);
+    if (!carried.length) return;
+    const prompts = d.before === undefined ? p.prompts : placeEntries(p.prompts, carried, d.before);
     if (d.from === 'pool' && sameOrder(prompts, p.prompts)) return;
     editPreset(pr => {
       pr.prompts = prompts;
-      if (d.from === 'order') orderEntry(pr).order = orderEntry(pr).order.filter(x => x.identifier !== d.id);
+      if (d.from === 'order') orderEntry(pr).order = orderEntry(pr).order.filter(x => !d.ids.includes(x.identifier));
     });
-    if (d.from === 'order') reselect(d.id);
+    if (d.from === 'order') reselect(d.ids);
   };
   const endDrag = (commit: boolean) => {
     press.current?.ghost?.remove();
@@ -658,8 +678,11 @@ function PromptManager() {
       e.preventDefault();
       e.stopPropagation();
       e.currentTarget.setPointerCapture(e.pointerId);
-      press.current = { id, from, x: e.clientX, y: e.clientY, dx: 0, dy: 0, ghost: null };
-      (from === 'order' ? setSelected : setPoolSelected)(id);
+      // A selected row carries the rest of its list's selection; any other row goes alone and becomes the selection
+      const [list, pk, setList] = from === 'order' ? [visible, pick, setPick] : [poolList, poolPick, setPoolPick];
+      const ids = pk.ids.includes(id) ? list.filter(x => pk.ids.includes(x)) : [id];
+      press.current = { id, ids, from, x: e.clientX, y: e.clientY, dx: 0, dy: 0, ghost: null };
+      if (ids.length === 1) setList({ ids: [id], anchor: id });
     },
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
       const pr = press.current;
@@ -673,14 +696,21 @@ function PromptManager() {
         ghost.className = 'mt-pm-list mt-pm-ghost';
         ghost.style.width = `${box.width}px`;
         const copy = li.cloneNode(true) as HTMLElement;
-        copy.classList.remove('mt-pm-selected');
+        copy.classList.remove('mt-pm-selected', 'mt-pm-current');
         for (const a of ['data-pm-row', 'data-pm-identifier', 'data-pm-unused', 'tabindex']) copy.removeAttribute(a);
+        if (pr.ids.length > 1) {
+          const count = document.createElement('span');
+          count.className = 'mt-pm-ghost-count';
+          count.textContent = `+${pr.ids.length - 1}`;
+          copy.append(count);
+        }
         ghost.append(copy);
         document.body.append(ghost);
         Object.assign(pr, { ghost, dx: pr.x - box.left, dy: pr.y - box.top });
         placeHelper();
-        const list = from === 'order' ? visible : pool.map(x => x.identifier);
-        setDrag({ id, from, to: from, before: list[list.indexOf(id) + 1] ?? null, height: box.height + parseFloat(getComputedStyle(li).marginBottom) });
+        const list = from === 'order' ? visible : poolList;
+        const before = list.slice(list.indexOf(id) + 1).find(x => !pr.ids.includes(x)) ?? null;
+        setDrag({ id, ids: pr.ids, from, to: from, before, height: box.height + parseFloat(getComputedStyle(li).marginBottom) });
         return;
       }
       placeHelper();
@@ -696,11 +726,23 @@ function PromptManager() {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
       const dir = e.key === 'ArrowUp' ? -1 : 1;
-      const target = e.altKey ? id : visible[visible.indexOf(id) + dir];
+      if (e.altKey) {
+        // Alt moves the selection when the row is in it, otherwise the row alone
+        if (picked.includes(id)) step(picked, dir);
+        else {
+          step([id], dir);
+          select(id);
+        }
+        refocus.current = id;
+        return;
+      }
+      const target = visible[visible.indexOf(id) + dir];
       if (!target) return;
-      if (e.altKey) step(id, dir);
-      setSelected(target);
+      if (e.shiftKey) setPick(pickRow(current === null ? { ids: [id], anchor: id } : pick, visible, target, 'range'));
+      else select(target);
       refocus.current = target;
+    } else if (e.key === 'Escape') {
+      setPick(NO_PICK);
     } else if (e.key === 'Enter' && promptKind(pr).canEdit) {
       e.preventDefault();
       open(pr);
@@ -714,7 +756,9 @@ function PromptManager() {
   const slot = (list: PromptList, id: string | null) => (drag && drag.to === list && drag.before === id ? drag.height : 0);
   const endSlot = (list: PromptList) => <li className="mt-pm-end" style={{ height: slot(list, null) }} aria-hidden="true"></li>;
   const rowClass = (id: string, enabled: boolean, ...extra: Array<string | false>) =>
-    ['completion_prompt_manager_prompt', !enabled && 'completion_prompt_manager_prompt_disabled', drag?.id === id && 'mt-pm-helper', ...extra].filter(Boolean).join(' ');
+    ['completion_prompt_manager_prompt', !enabled && 'completion_prompt_manager_prompt_disabled', drag?.id === id && 'mt-pm-helper', drag && drag.id !== id && drag.ids.includes(id) && 'mt-pm-carried', ...extra].filter(Boolean).join(' ');
+  /** Shift + click picks a range; keep it from selecting the text in between. */
+  const noTextRange = (e: React.MouseEvent) => e.shiftKey && e.preventDefault();
   const grip = (id: string, from: PromptList) => (
     <span className="drag-handle" title={t('Drag to reorder tag')} {...handle(id, from)}>
       ☰
@@ -734,9 +778,10 @@ function PromptManager() {
           </div>
           <div className="mt-pm-toolbar">
             <button type="button" className="menu_button fa-solid fa-fw fa-plus" title={t('New prompt')} onClick={create}></button>
-            <button type="button" className="menu_button fa-solid fa-fw fa-clone" title={t('Duplicate')} disabled={!currentPrompt || promptKind(currentPrompt).marker} onClick={duplicate}></button>
-            <button type="button" className="menu_button fa-solid fa-fw fa-arrow-up" title={t('Move up')} disabled={current === null || slotStep(visible, current, -1) === undefined} onClick={() => current !== null && step(current, -1)}></button>
-            <button type="button" className="menu_button fa-solid fa-fw fa-arrow-down" title={t('Move down')} disabled={current === null || slotStep(visible, current, 1) === undefined} onClick={() => current !== null && step(current, 1)}></button>
+            <button type="button" className="menu_button fa-solid fa-fw fa-clone" title={t('Duplicate')} disabled={!currentPrompt || promptKind(currentPrompt).marker || picked.length > 1} onClick={duplicate}></button>
+            <button type="button" className="menu_button fa-solid fa-fw fa-arrow-up" title={t('Move up')} disabled={!canStep(-1)} onClick={() => step(picked, -1)}></button>
+            <button type="button" className="menu_button fa-solid fa-fw fa-arrow-down" title={t('Move down')} disabled={!canStep(1)} onClick={() => step(picked, 1)}></button>
+            {picked.length > 1 ? <span className="mt-pm-count">{t`${picked.length} selected`}</span> : null}
             <span className="flex1"></span>
             <button type="button" className="menu_button fa-solid fa-fw fa-file-import" id="prompt-manager-import" title={t('Import a prompt list')} onClick={() => void importList()}></button>
             <button type="button" className="menu_button fa-solid fa-fw fa-file-export" id="prompt-manager-export" title={t('Export this prompt list')} onClick={exportList}></button>
@@ -764,13 +809,14 @@ function PromptManager() {
                     return (
                       <li
                         key={pr.identifier}
-                        className={rowClass(pr.identifier, false, poolSelected === pr.identifier && 'mt-pm-selected')}
+                        className={rowClass(pr.identifier, false, poolPicked.includes(pr.identifier) && 'mt-pm-selected', poolPick.anchor === pr.identifier && 'mt-pm-current')}
                         style={{ marginTop: slot('pool', pr.identifier) || undefined }}
                         data-pm-unused={pr.identifier}
                         data-pm-row={pr.identifier}
                         tabIndex={0}
-                        aria-selected={poolSelected === pr.identifier}
-                        onClick={() => setPoolSelected(s => (s === pr.identifier ? null : pr.identifier))}
+                        aria-selected={poolPicked.includes(pr.identifier)}
+                        onMouseDown={noTextRange}
+                        onClick={e => setPoolPick(pickRow(poolPick, poolList, pr.identifier, pickMode(e)))}
                         onDoubleClick={() => promptKind(pr).canEdit && open(raw)}
                         onKeyDown={e => e.target === e.currentTarget && e.key === 'Enter' && promptKind(pr).canEdit && open(raw)}
                       >
@@ -812,13 +858,14 @@ function PromptManager() {
             return (
               <li
                 key={o.identifier}
-                className={rowClass(o.identifier, o.enabled, !!pr.marker && 'completion_prompt_manager_marker', kind.isImportant && 'completion_prompt_manager_important', current === o.identifier && 'mt-pm-selected')}
+                className={rowClass(o.identifier, o.enabled, !!pr.marker && 'completion_prompt_manager_marker', kind.isImportant && 'completion_prompt_manager_important', picked.includes(o.identifier) && 'mt-pm-selected', current === o.identifier && 'mt-pm-current')}
                 style={{ marginTop: slot('order', o.identifier) || undefined }}
                 data-pm-identifier={o.identifier}
                 data-pm-row={o.identifier}
                 tabIndex={0}
-                aria-selected={current === o.identifier}
-                onClick={() => setSelected(s => (s === o.identifier ? null : o.identifier))}
+                aria-selected={picked.includes(o.identifier)}
+                onMouseDown={noTextRange}
+                onClick={e => setPick(pickRow(pick, visible, o.identifier, pickMode(e)))}
                 onDoubleClick={() => kind.canEdit && open(raw)}
                 onKeyDown={e => onRowKey(e, raw)}
               >

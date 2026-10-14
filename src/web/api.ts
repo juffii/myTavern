@@ -316,7 +316,7 @@ export const api = {
   modelCatalog: () => fetch('/api/llm/catalog').then(r => json<Record<string, Array<{ id: string; name: string }>>>(r)),
   models: (profileId: string, signal?: AbortSignal) => fetch(`/api/llm/models?profileId=${enc(profileId)}`, { signal }).then(r => json<string[]>(r)),
   openRouterModels: () => fetch('/api/llm/openrouter/models').then(r => json<OpenRouterModel[]>(r)),
-  openRouterProviders: (model: string) => fetch(`/api/llm/openrouter/providers?model=${enc(model)}`).then(r => json<string[]>(r)),
+  openRouterProviders: (model: string) => fetch(`/api/llm/openrouter/providers?model=${enc(model)}`).then(r => json<Array<{ name: string; tag: string }>>(r)),
   openRouterCredits: (profileId: string) => fetch(`/api/llm/openrouter/credits?profileId=${enc(profileId)}`).then(r => json<{ remaining: number; total_credits: number; total_usage: number }>(r)),
 
   usage: (from?: number, to?: number) => fetch(`/api/usage?${new URLSearchParams({ ...(from ? { from: String(from) } : {}), ...(to ? { to: String(to) } : {}) })}`, { cache: 'no-cache' }).then(r => json<UsageRecord[]>(r)),

@@ -239,6 +239,8 @@ try {
   let releaseTokens;
   const tokenGate = new Promise(resolve => { releaseTokens = resolve; });
   let tokenRequests = 0;
+  // Gemini's tokenizer runs in the page; failing its download leaves counting to the (held) server requests
+  await page.route('**/api/tokenizers/gemma/model', route => route.fulfill({ status: 503, body: 'unavailable' }));
   await page.route('**/api/tokenizers/gemma/encode', async route => {
     ++tokenRequests;
     await tokenGate;
@@ -268,6 +270,19 @@ try {
   const claudeTokens = await fetch(`${url}/api/tokenizers/claude/encode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '\n\nHuman: Phone prompt' }) }).then(r => r.json());
   await page.waitForFunction(expected => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === String(expected), Math.max(0, claudeTokens.ids.length - 1));
   assert.equal(claudeServerCounts, 0, 'Switching to Claude loads its browser tokenizer before counting, without server encode requests');
+  // Gemini's SentencePiece tokenizer loads in the page too once its file can be downloaded
+  await page.unroute('**/api/tokenizers/gemma/model');
+  await page.unroute('**/api/tokenizers/gemma/encode');
+  let gemmaServerCounts = 0;
+  await page.route('**/api/tokenizers/gemma/encode', async route => { ++gemmaServerCounts; await route.continue(); });
+  const gemmaLoad = page.waitForResponse(r => r.url().endsWith('/api/tokenizers/gemma/model') && r.ok());
+  await page.locator('#API-status-top').click();
+  await page.locator('#connection_profiles').selectOption('phone-gemini');
+  await gemmaLoad;
+  // ST's SentencePiece message count: role and content joined, less 3; it must match the server's tokenizer exactly
+  const gemmaTokens = await fetch(`${url}/api/tokenizers/gemma/encode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'system\n\nPhone prompt' }) }).then(r => r.json());
+  await page.waitForFunction(expected => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === String(expected), gemmaTokens.ids.length - 3);
+  assert.equal(gemmaServerCounts, 0, 'Switching to Gemini loads its SentencePiece tokenizer in the page, without server encode requests');
   assert.deepEqual(await page.evaluate(() => window.__syncTokenizerRequests), []);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ checks: 'profiles, keys, source isolation, proxy, models, extra parameters, test failure, cancellation, auto-connect, mobile, cold tokenizer responsiveness', requests: requests.length, screenshots: root, errors }));

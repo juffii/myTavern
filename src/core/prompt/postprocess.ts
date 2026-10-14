@@ -97,3 +97,22 @@ export async function mapContents(messages: LLMMessage[], fn: (text: string, msg
   }
   return out;
 }
+
+/** Whether a message has nothing to send: no text, media, tool calls or replayed reasoning (tool results always count). */
+export function isEmptyMessage(m: { role: string; content?: unknown; tool_calls?: unknown[]; blocks?: unknown[]; images?: unknown[]; reasoning?: string }): boolean {
+  const text = typeof m.content === 'string' ? m.content : Array.isArray(m.content) && m.content.length ? 'parts' : '';
+  return !text.trim() && m.role !== 'tool' && !m.tool_calls?.length && !m.blocks?.length && !m.images?.length && !m.reasoning;
+}
+
+/**
+ * Messages a request hook left empty, such as prompt template (EJS) entries that render nothing, are dropped;
+ * a cache breakpoint on one moves to the message before it.
+ */
+export function dropEmptyMessages(messages: LLMMessage[]): LLMMessage[] {
+  const out: LLMMessage[] = [];
+  for (const m of messages) {
+    if (!isEmptyMessage(m)) out.push(m);
+    else if (m.cache && out.length) out[out.length - 1] = { ...out[out.length - 1], cache: true };
+  }
+  return out;
+}

@@ -1,5 +1,5 @@
 import { enterPromptContext } from './st/state';
-import { installTokenizers, activeTokenizerModel, preloadTokenizer } from './st/tokenizers';
+import { installTokenizers, activeTokenizerModel, preloadTokenizer, tokenizerReady } from './st/tokenizers';
 import { stopBackgroundAndWait } from './st/th/generate';
 import { branchMessages } from '@core/st/history';
 /**
@@ -149,6 +149,8 @@ export async function saveSettings(patch: Partial<AppSettings>, opts: { reload?:
   void import('./st/st-modules').then(m => m.syncModuleBindings());
   if ('cacheRules' in patch) setUserCacheRules(patch.cacheRules);
   if (patch.profiles || patch.activeProfile || patch.extensionSettings) { syncConnectionManager(); pending.extensionSettings = s.extensionSettings; }
+  // a new model or tokenizer setting: load its tokenizer in the page before anything counts with it
+  if (patch.profiles || patch.activeProfile || patch.powerUser) void preloadTokenizer();
   const done = new Promise<void>(resolve => pendingWaiters.push(resolve));
   void flushSettings();
   useApp.setState({ settings: s });
@@ -249,6 +251,7 @@ function sessionDeps(avatar: string): SessionDeps {
     },
     events: eventSource,
     saveReplyImages: (message, urls) => attachReplyImages(message, urls),
+    tokenizerReady: model => tokenizerReady(model),
     configureCharacter: async (session, index) => { const c = st.characters[index]; if (c) await configureSessionCharacter(session, await getCharacterFull(c.avatar)); },
     globals: () => extensionSettings().variables.global,
     characterVars: () => characterTH()?.variables ?? {},

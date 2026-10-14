@@ -5,8 +5,8 @@
  */
 let dict: Record<string, string> = {};
 let lang = 'en';
-/** myTavern's own strings (src/web/locales/<lang>.json) for UI that ST has no locale key for; ST's text wins. */
-const own = import.meta.glob<Record<string, string>>('./locales/*.json', { eager: true, import: 'default' });
+/** myTavern's own strings (src/web/strings/<lang>.json) for UI that ST has no locale key for; ST's text wins. */
+const own = import.meta.glob<Record<string, string>>('./strings/*.json', { eager: true, import: 'default' });
 
 export async function loadLocale(): Promise<void> {
   let wanted = 'en';
@@ -21,7 +21,7 @@ export async function loadLocale(): Promise<void> {
     if (!match) return;
     dict = await fetch(`/locales/${match.lang}.json`).then(r => r.json());
     lang = match.lang;
-    for (const [key, value] of Object.entries(own[`./locales/${match.lang}.json`] ?? {})) if (!(key in dict)) dict[key] = value;
+    for (const [key, value] of Object.entries(own[`./strings/${match.lang}.json`] ?? {})) if (!(key in dict)) dict[key] = value;
   } catch {
     dict = {};
   }

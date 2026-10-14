@@ -1,0 +1,101 @@
+# 开发
+
+## 目录结构
+
+```
+src/core/          与运行环境无关的引擎
+  session.ts       一个打开的聊天：按 ST 的事件顺序运行 assemble → layout → agent 循环
+  prompt/          prompt 组装、布局（深度、生命周期）、后处理
+  worldinfo/       世界书扫描
+  agent/           agent 循环、工具注册、权限、工具改动的记录与撤销
+  llm/             连接配置、服务商识别、消息格式
+  context/         上下文管理：压缩、缓存规则、使用统计、定价
+  st/              ST 格式：角色卡、聊天、历史、类型
+  macros/          宏
+  stscript-*.ts    STscript 解析与命令元数据
+src/server/        Hono 服务
+  index.ts         路由；在 ST 的路径上提供 ST 的静态资源和扩展导入的 ST 模块
+  stdata.ts        ST 格式的用户数据目录读写
+  library.ts       myTavern 的库：ST 的角色卡、世界书、预设只读叠加在下层
+  settings.ts      myTavern 设置与密钥
+  llm/             LLM 代理：OpenAI 兼容 / Anthropic / Gemini / 模拟
+  shell.ts         本机命令与工作区
+  extensions.ts    第三方扩展的发现与 Git 安装／更新／删除
+  vectors.ts、sprites.ts、usage.ts、pricing.ts、tokenizers.ts、backups.ts …
+src/web/st/        ST 兼容层：页面状态、事件、消息渲染、斜杠命令、SillyTavern.getContext、
+                   快速回复、主题、权限、试玩沙盒
+src/web/st/th/     酒馆助手移植
+src/web/st/ejs/    提示词模板移植
+src/web/ui/        React 面板（以 portal 渲染进 index.html 里 ST 结构的抽屉）和页面外壳
+src/web/strings/   ST 语言文件里没有的界面文字
+examples/lyra/     写卡助手 Lyra，见 lyra.md
+scripts/           开发与维护脚本
+tests/             单元测试、本机 ST 数据的只读集成测试、浏览器测试
+```
+
+移植自 ST 的代码在 `src/core/stscript-parser.NOTICE.md` 里注明出处。
+
+## 测试
+
+```bash
+npm test                       # 单元测试 + 本机 ST 数据集成测试（找不到 ST 目录时跳过）
+npm run typecheck
+npm run build
+npm run test:browser:all       # 先构建，再并行运行全部浏览器测试
+npm run test:browser:all -- regex vectors   # 只运行指定的几个
+```
+
+浏览器测试在 `tests/browser/`，每个测试使用独立的测试目录（`tests/browser/prepare.ts` 生成测试用的角色卡、世界书和预设）和随机端口，加载 `dist/`。需要本机装有 Chrome 或 Edge，或设置 `BROWSER_EXECUTABLE`。也可以单独运行，例如 `node --import tsx tests/browser/cache.mjs`；常用的几个有 npm 脚本：
+
+| 脚本 | 覆盖内容 |
+|---|---|
+| `test:browser` | 冒烟测试 |
+| `test:browser:api` | 连接配置、密钥、代理、取消、状态与手机布局 |
+| `test:browser:regex` | 正则界面、持久化、ST 样式和手机布局 |
+| `test:browser:qr` | 快速回复编辑、绑定、自动执行、脚本、导入导出、失败恢复和手机布局 |
+| `test:browser:vectors` | 全部向量化、聊天检索插入、世界书向量激活、统计标记 |
+| `test:browser:extensions`、`:pricing`、`:stscript` | 扩展管理、定价、STscript |
+
+其余测试：`approval`（权限审批）、`rollback`（撤销工具改动）、`card-writer`（Lyra 在真实页面中的工具与试玩）、`cache`（缓存识别、模式、规则表、来源检查）、`compress-step`、`expressions`、`prompt-manager`、`temporary-chat`。
+
+## 脚本
+
+| 命令 | 作用 |
+|---|---|
+| `npx tsx scripts/dump-prompt.ts "角色.png" "预设名"` | 打印某张卡的完整 prompt（直接读取 `ST_DATA_DIR` 指向的 ST 数据目录） |
+| `npx tsx scripts/check-cache-rules.ts` | 检查缓存规则的官方文档变化，见 [prompt-caching.md](prompt-caching.md#规则维护) |
+| `node --import tsx scripts/update-model-pricing.ts` | 刷新离线模型价格目录 |
+| `npx tsx scripts/check-tokenizers.ts` | 将 OpenAI 编码与 ST 安装的 tiktoken 对比 |
+| `node scripts/sync-stscript-metadata.mjs <ST 目录>` | 从 ST 源码同步 STscript 命令元数据 |
+| `scripts/bin/mt-eval` | 在只读页面里运行代码，见 [agent.md](agent.md#mt-eval) |
+| `npx tsx examples/lyra/build.ts [--install]` | 构建 Lyra，见 [lyra.md](lyra.md) |
+
+## 环境变量
+
+`config.json` 的大部分字段可用环境变量覆盖，浏览器测试就是这样启动自己的服务：
+
+| 变量 | 作用 |
+|---|---|
+| `ST_DATA_DIR` / `ST_ROOT_DIR` | ST 用户数据目录 / 安装目录 |
+| `MYTAVERN_DATA_DIR` | myTavern 数据目录 |
+| `MYTAVERN_PORT` | 端口（`0` 为随机） |
+| `MYTAVERN_AUTH=off` | 忽略 `config.json` 的访问密码 |
+| `MYTAVERN_ALLOW_SHELL=1` | 允许本机命令 |
+| `MYTAVERN_LOG` | 生成日志模式：`summary` / `full` / `off` |
+
+## 数据目录
+
+`data/`（`config.json` 的 `dataDir`）：
+
+| 路径 | 内容 |
+|---|---|
+| `library/` | myTavern 的库，结构与 ST 用户目录相同：角色卡、世界书、预设的副本，聊天、群组、头像、背景、表情图片集等；`hidden.json` 记录在 myTavern 里删除或改名的 ST 文件 |
+| `settings.json`、`secrets.json`、`script-secrets.json` | 设置和密钥 |
+| `extensions/` | 第三方扩展 |
+| `backups/` | 聊天等文件覆盖前的备份，保留 7 天 |
+| `usage/`、`model-pricing.json`、`models-dev.json` | 使用统计与定价 |
+| `cache-rule-checks.json` | 缓存规则来源的检查结果 |
+| `vectors/` | 向量索引 |
+| `workspace/` | AI 工具的工作区 |
+| `logs/generations/` | 每次生成的完整 prompt 与回复 |
+| `_cache/` | 下载的 tokenizer 等缓存 |

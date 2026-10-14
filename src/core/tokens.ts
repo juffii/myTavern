@@ -43,6 +43,9 @@ export function tokenizerModelForType(type: number, model?: string): string {
   return names[type];
 }
 
+/** ST's SentencePiece tokenizers (a .model file); the others are Hugging Face tokenizer.json or tiktoken. */
+export const SENTENCEPIECE_TOKENIZERS: ReadonlySet<string> = new Set(['llama', 'nerdstash', 'nerdstash_v2', 'mistral', 'yi', 'gemma', 'jamba']);
+
 type Encoder = (text: string, model: string) => number[];
 let currentModel = () => 'gpt-3.5-turbo';
 let externalEncoder: Encoder | undefined;
@@ -109,7 +112,7 @@ export function countMessageTokens(m: TokenMessage, model?: string, count = coun
       + (m.name ? count(m.name, selected) + (legacy ? -1 : 1) : 0)
       + count(m.tool_call_id, selected);
   }
-  if (['llama', 'mistral', 'yi', 'gemma', 'jamba', 'nerdstash', 'nerdstash_v2'].includes(selected)) {
+  if (SENTENCEPIECE_TOKENIZERS.has(selected)) {
     return thinking + Math.max(0, count([m.role, content, m.name, m.tool_call_id].filter(x => x !== undefined).join('\n\n'), selected) - 3);
   }
   // ST counts each message through its legacy Claude conversion: the first role becomes user.

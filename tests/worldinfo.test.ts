@@ -26,6 +26,20 @@ describe('world-book activation compatibility', () => {
     expect(r.examples).toEqual([]);
   });
 
+  it('counts tokens for the budget only when the entries could reach it', () => {
+    const entries = ['甲'.repeat(40), 'B'.repeat(40), 'C'.repeat(40)].map((content, i) => ({ constant: true, order: i, content }));
+    let calls = 0;
+    const countTokens = (text: string) => { calls++; return text.length; };
+    // 3 bytes per CJK character: at most about 220 tokens, far under the budget
+    expect(scan(entries, { countTokens }).activated).toHaveLength(3);
+    expect(calls).toBe(0);
+    // a tight budget still counts and overflows as before
+    const tight = scan(entries, { countTokens, settings: { ...DEFAULT_WI_SETTINGS, depth: 2, budgetPercent: 100, maxContext: 100 } });
+    expect(calls).toBeGreaterThan(0);
+    expect(tight.overflowed).toBe(true);
+    expect(tight.activated).toHaveLength(2);
+  });
+
   it('attaches green entries regardless of their saved position and message depth', () => {
     const r = scan([{ key: ['dragon'], position: 4, depth: 99, role: 2, content: 'Green' }]);
     expect(r.conditional.map(e => e.content)).toEqual(['Green']);
