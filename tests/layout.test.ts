@@ -1,6 +1,6 @@
 /** Conversation layout, atomic history groups and input-owned prompt attachments. */
 import { describe, expect, it } from 'vitest';
-import { assemble } from '../src/core/prompt/assemble';
+import { assemble, type AssembleInput, type PromptReasoningSettings } from '../src/core/prompt/assemble';
 import { layoutPrompt, type LayoutOptions } from '../src/core/prompt/layout';
 import { lifecycleOf, setLifecycle, migratePromptLifecycle, migrateWorldLifecycle } from '../src/core/prompt/lifecycle';
 import type { GenerationType } from '../src/core/prompt/plan';
@@ -63,6 +63,10 @@ interface BuildOptions {
   preset?: Preset;
   character?: Character;
   regex?: RegexScript[];
+  entries?: typeof entries;
+  promptReasoning?: PromptReasoningSettings;
+  replayReasoning?: AssembleInput['replayReasoning'];
+  model?: string;
 }
 
 function build(chat: ChatMessage[], metadata: ChatMetadata, o: BuildOptions = {}) {
@@ -84,11 +88,14 @@ function build(chat: ChatMessage[], metadata: ChatMetadata, o: BuildOptions = {}
     metadata,
     chatId: 't',
     preset: o.preset ?? preset,
-    books: [{ name: 'World', source: 'character', entries }],
+    books: [{ name: 'World', source: 'character', entries: o.entries ?? entries }],
     regex: o.regex ?? [],
     vars,
     wiSettings: { ...DEFAULT_WI_SETTINGS, depth: 2, budgetPercent: 100 },
     random: () => 0.5,
+    promptReasoning: o.promptReasoning,
+    replayReasoning: o.replayReasoning,
+    model: o.model,
   });
   return layoutPrompt(plan, { mode: 'conversation', ...o.layout });
 }
@@ -131,10 +138,22 @@ describe('conversation layout', () => {
     const filler = Array.from({ length: 30 }, (_, i) => ({ name: 'Bob', is_user: false, mes: `filler ${i} `.repeat(60) }));
     const next = build([...history, ...filler, { name: 'Alice', is_user: true, mes: 'dragon castle again' }], structuredClone(metadata), { preset: { ...preset, openai_max_context: 1800, openai_max_tokens: 300 } });
     expect(next.includedHistory).toBeLessThan(next.totalHistory);
+    // the oldest left out, counted as the layout dropped them
+    expect(next.omittedHistory[0]).toBe(0);
+    expect(next.omittedHistory).toEqual([...next.omittedHistory].sort((a, b) => a - b));
+    expect(next.includedHistory).toBe(next.totalHistory - next.omittedHistory.length);
     expect(next.newLore).toEqual([]);
     expect(next.messages.some(m => m.content === 'dragon castle')).toBe(true);
     expect(next.messages.filter(m => m.content.includes('GREEN:'))).toHaveLength(1);
     expect(next.tokens).toBeLessThanOrEqual(1500);
+  });
+
+  it('does not count a message a prompt regex empties as left out', () => {
+    const strip = normalizeRegexScript({ scriptName: 'ui', findRegex: '/<ui>[\\s\\S]*?<\\/ui>/g', replaceString: '', placement: [2], promptOnly: true });
+    const r = build([{ name: 'Bob', is_user: false, mes: '<ui>status panel</ui>' }, ...chat.slice(1)], structuredClone(metadata), { regex: [strip] });
+    expect(r.messages.some(m => m.content.includes('status panel'))).toBe(false);
+    expect(r.omittedHistory).toEqual([]);
+    expect(r.includedHistory).toBe(r.totalHistory);
   });
 
   it('keeps complete native tool call/result groups together under cropping', () => {
@@ -301,5 +320,78 @@ describe('conversation layout', () => {
     expect(result.tokens).toBeLessThanOrEqual(600);
     h[1].extra!.mytavern!.historyEntries!.find(e => e.key === 'preset:jailbreak')!.messages[0].content = 'LARGE_SUFFIX'.repeat(4000);
     expect(() => build(h, {}, { preset: p })).toThrow(/budget/);
+  });
+});
+
+describe('reasoning in prompts', () => {
+  const template = { addToPrompts: true, maxAdditions: 1, prefix: '<think>', suffix: '</think>', separator: '\n' };
+  const chat: ChatMessage[] = [
+    { name: 'Bob', is_user: false, mes: 'Greeting', extra: { reasoning: 'first thought' } },
+    { name: 'Alice', is_user: true, mes: 'hello' },
+    { name: 'Bob', is_user: false, mes: 'Reply', extra: { reasoning: 'second thought' } },
+    { name: 'Alice', is_user: true, mes: 'again' },
+  ];
+  const texts = (o: BuildOptions) => build(chat, {}, { entries: [], ...o }).messages.map(m => m.content);
+
+  it('goes before the text of the newest replies, up to the limit', () => {
+    expect(texts({ promptReasoning: template })).toEqual(expect.arrayContaining(['Greeting', '<think>second thought</think>\nReply']));
+    expect(texts({ promptReasoning: { ...template, maxAdditions: 2 } })).toEqual(expect.arrayContaining(['<think>first thought</think>\nGreeting', '<think>second thought</think>\nReply']));
+    expect(texts({ promptReasoning: { ...template, addToPrompts: false } })).toEqual(expect.arrayContaining(['Greeting', 'Reply']));
+  });
+
+  it('stays with a continued message even when not added to prompts, and out of {{lastChatMessage}}', () => {
+    const p = { ...structuredClone(preset), continue_nudge_prompt: '[Continue: {{lastChatMessage}}]' };
+    const r = build(chat.slice(0, 3), {}, { entries: [], type: 'continue', preset: p, promptReasoning: { ...template, addToPrompts: false } });
+    const all = r.messages.map(m => m.content);
+    expect(all).toContain('<think>second thought</think>\nReply');
+    expect(all).toContain('[Continue: Reply]');
+    expect(all).toContain('Greeting');
+  });
+
+  it('sends earlier replies\' own reasoning natively only for All Messages, signatures to the model that made them', () => {
+    const signed: ChatMessage[] = [
+      { name: 'Bob', is_user: false, mes: 'Greeting', extra: { reasoning: 'first thought', reasoning_signature: 'sig1', model: 'm' } },
+      { name: 'Alice', is_user: true, mes: 'hello' },
+      { name: 'Bob', is_user: false, mes: 'Reply', extra: { reasoning: 'second thought', reasoning_signature: 'sig2', model: 'other' } },
+      { name: 'Alice', is_user: true, mes: 'again' },
+    ];
+    const replies = (o: BuildOptions) => build(signed, {}, { entries: [], model: 'm', ...o }).messages
+      .filter(m => m.role === 'assistant' && /Greeting|Reply/.test(m.content))
+      .map(m => [m.content, m.reasoning, m.reasoningSignature]);
+    expect(replies({})).toEqual([['Greeting', undefined, undefined], ['Reply', undefined, undefined]]);
+    expect(replies({ replayReasoning: { signatures: true } })).toEqual([['Greeting', undefined, 'sig1'], ['Reply', undefined, undefined]]);
+    expect(replies({ replayReasoning: { all: true } })).toEqual([['Greeting', 'first thought', 'sig1'], ['Reply', 'second thought', undefined]]);
+    // Add to Prompts leaves out what goes natively: on Claude only signed thinking does
+    expect(replies({ replayReasoning: { all: true, signedOnly: true }, promptReasoning: { ...template, maxAdditions: 2 } }))
+      .toEqual([['Greeting', 'first thought', 'sig1'], ['<think>second thought</think>\nReply', 'second thought', undefined]]);
+  });
+});
+
+describe('image entries', () => {
+  const picture = 'data:image/png;base64,iVBORw0KGgo=';
+  const chat: ChatMessage[] = [{ name: 'Bob', is_user: false, mes: 'Greeting' }, { name: 'Alice', is_user: true, mes: 'show the map' }];
+  const images = [
+    normalizeWorldEntry({ uid: 1, comment: 'map.png', key: ['map'], content: 'A map of Aster', role: 0, mytavern: { image: picture } }, 1),
+    normalizeWorldEntry({ uid: 2, comment: 'crest.jpg', constant: true, position: 0, depth: 1, content: '', mytavern: { image: picture } }, 2),
+  ];
+
+  it('send their picture with a user message where they are placed, the caption as its text', () => {
+    const r = build(chat, {}, { entries: images });
+    const map = r.messages.find(m => m.content === 'A map of Aster')!;
+    expect(map).toMatchObject({ role: 'user', images: [{ url: picture }] });
+    expect(r.messages.indexOf(map)).toBeGreaterThan(r.messages.findIndex(m => m.content === 'show the map'));
+    // a constant one goes in the chat at its depth, its name standing in for a missing caption
+    const crest = r.messages.find(m => m.content === 'crest.jpg')!;
+    expect(crest).toMatchObject({ role: 'user', images: [{ url: picture }] });
+    // depth 1: in front of the latest message
+    expect(r.messages.indexOf(crest)).toBe(r.messages.findIndex(m => m.content === 'show the map') - 1);
+    expect(r.messages.some(m => m.content.includes('base64'))).toBe(false);
+  });
+
+  it('send only the caption, with the entry\'s role, when the preset does not inline media', () => {
+    const r = build(chat, {}, { entries: images, preset: { ...preset, media_inlining: false } });
+    const map = r.messages.find(m => m.content === 'A map of Aster')!;
+    expect(map.role).toBe('system');
+    expect(map.images).toBeUndefined();
   });
 });

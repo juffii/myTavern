@@ -165,7 +165,7 @@ export function Hud({ onOpen }: { onOpen: () => void }) {
   const ratio = p ? p.tokens / budget : 0;
   const cache = cacheState(p?.cache, now);
   const prepareAt = Math.min(1, status?.active && status.auto && status.prepare && status.prepare.unit !== 'rounds' && status.prepare.target > 0 ? status.prepare.target / budget : 0.8);
-  const truncated = p ? p.totalHistory - p.includedHistory : 0;
+  const truncated = p?.omittedHistory ?? 0;
   const left = p?.cache ? (p.cache.expiresAt - now) / 1000 : 0;
   const job = live.job?.chat === session.file;
   const showOccupancy = p && (ratio >= SHOW_OCCUPANCY_AT || truncated > 0);

@@ -338,8 +338,8 @@ export class STData {
     if (book) data.character_book = convertWorldInfoToCharacterBook(world, book.entries);
   }
 
-  /** Rewrite the card data inside an existing PNG (image untouched). */
-  async saveCharacter(avatar: string, character: Character): Promise<void> {
+  /** Rewrite the card data inside an existing PNG (image untouched). `backup: false` skips the backup. */
+  async saveCharacter(avatar: string, character: Character, { backup = true } = {}): Promise<void> {
     const full = this.avatarPath(avatar);
     const image = await fsp.readFile(full);
     let previous: any = {};
@@ -348,7 +348,7 @@ export class STData {
     } catch { /* image without card data */ }
     const card = { ...character, data: { ...character.data } };
     await this.embedWorldBook(card.data);
-    await backupFile(full, this.backupRoot, 'characters');
+    if (backup) await backupFile(full, this.backupRoot, 'characters');
     await writeAtomic(full, writeCardToPng(image, buildCardJson(card, previous)));
   }
 
@@ -366,10 +366,10 @@ export class STData {
     return name;
   }
 
-  async replaceCharacterImage(avatar: string, image: Buffer): Promise<void> {
+  async replaceCharacterImage(avatar: string, image: Buffer, { backup = true } = {}): Promise<void> {
     const full = this.avatarPath(avatar);
     const card = await this.readRawCard(avatar);
-    await backupFile(full, this.backupRoot, 'characters');
+    if (backup) await backupFile(full, this.backupRoot, 'characters');
     await writeAtomic(full, writeCardToPng(image, card));
   }
 
@@ -430,12 +430,9 @@ export class STData {
     return next;
   }
 
-  /** SillyTavern's default avatar, looked up from its data directory `root`. */
-  protected async defaultAvatar(root = this.root): Promise<Buffer> {
-    const candidates = [path.resolve(root, '..', '..', 'public', 'img', 'ai4.png'), path.resolve(root, '..', '..', 'default', 'content', 'default_Seraphina.png')];
-    for (const c of candidates) if (fs.existsSync(c)) return fsp.readFile(c);
-    // 1x1 transparent PNG
-    return Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  /** SillyTavern's default avatar (public/img/ai4.png). */
+  protected defaultAvatar(): Promise<Buffer> {
+    return fsp.readFile(path.resolve(import.meta.dirname, '../../public/img/ai4.png'));
   }
 
   userAvatarPath(file: string): string {
@@ -596,11 +593,12 @@ export class STData {
     return normalizeWorldBook(JSON.parse(await fsp.readFile(full, 'utf8')), name);
   }
 
-  async saveWorld(name: string, data: WorldBook): Promise<void> {
+  /** `backup: false` skips the backup of the book it replaces. */
+  async saveWorld(name: string, data: WorldBook, { backup = true } = {}): Promise<void> {
     const dir = this.dir('worlds');
     await fsp.mkdir(dir, { recursive: true });
     const full = safeJoin(dir, `${sanitizeFileName(name)}.json`);
-    await backupFile(full, this.backupRoot, 'worlds');
+    if (backup) await backupFile(full, this.backupRoot, 'worlds');
     const { name: _n, ...rest } = data as WorldBook & { name?: string };
     await writeAtomic(full, JSON.stringify({ ...rest, entries: data.entries ?? {} }, null, 4));
   }

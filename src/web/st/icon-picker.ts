@@ -3,9 +3,7 @@ import { t } from '../i18n';
 
 let iconNames: Promise<string[]> | undefined;
 function names(): Promise<string[]> {
-  return iconNames ??= fetch('/css/fontawesome.min.css').then(async response => {
-    if (!response.ok) throw new Error('Font Awesome stylesheet unavailable');
-    const css = await response.text();
+  return iconNames ??= import('@fortawesome/fontawesome-free/css/fontawesome.min.css?raw').then(({ default: css }) => {
     return [...new Set([...css.matchAll(/\.(fa-[a-z0-9-]+)(?=\s*(?:,|:before|::before|\{))/g)].map(m => m[1]))]
       .filter(name => !/^(fa-(solid|regular|brands|spin|pulse|fw|border|[0-9]+x))$/.test(name)).sort();
   }).catch(error => { iconNames = undefined; throw error; });

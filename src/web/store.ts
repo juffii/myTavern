@@ -199,6 +199,14 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
   const maxContext = maxContextOverride() ?? Number(preset.openai_max_context ?? 32000);
   return {
     replyPrefix: String(s.powerUser.user_prompt_bias ?? ''),
+    // ST power_user.reasoning defaults
+    promptReasoning: {
+      addToPrompts: !!s.powerUser.reasoning?.add_to_prompts,
+      maxAdditions: Number(s.powerUser.reasoning?.max_additions ?? 1) || 0,
+      prefix: String(s.powerUser.reasoning?.prefix ?? '<think>'),
+      suffix: String(s.powerUser.reasoning?.suffix ?? '</think>'),
+      separator: String(s.powerUser.reasoning?.separator ?? '\n'),
+    },
     stoppingStringsMacro: s.powerUser.custom_stopping_strings_macro !== false,
     tokenizerModel: activeTokenizerModel(),
     userName: persona?.name ?? st.boot?.stUserName ?? 'User',

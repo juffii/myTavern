@@ -35,7 +35,8 @@ import { normalizeUserCacheRules } from '../core/context/cache-user-rules';
 import { UsageCollector } from '../core/context/usage';
 import { GenerationLog } from './log';
 import { registerVectorRoutes } from './vectors';
-import { ExtensionError, deleteExtension, discoverExtensions, extensionVersion, findLibBundle, installExtension, stModuleShim, updateExtension } from './extensions';
+import { ExtensionError, deleteExtension, discoverExtensions, extensionVersion, installExtension, stModuleShim, updateExtension } from './extensions';
+import { stDefaultPreset, stLibBundle, stModelCatalog, stVersion } from './st';
 import { SpriteStore, spriteRoutes } from './sprites';
 import { startBackupPruning } from './backups';
 
@@ -43,6 +44,8 @@ const config = loadConfig();
 const backupRoot = path.join(config.dataDir, 'backups');
 // myTavern's own data; SillyTavern's characters, world books and presets show through read-only
 const library = new Library(path.join(config.dataDir, 'library'), backupRoot, config.stDataDir);
+// a library without presets (a fresh install without SillyTavern) gets ST's default one, as ST's first start does
+if (!(await library.listPresets()).length) await library.savePreset('Default', stDefaultPreset());
 const settings = new SettingsStore(config.dataDir);
 await settings.load(library.source);
 setUserCacheRules(settings.data.cacheRules);
@@ -162,28 +165,23 @@ function mount(prefix: string, dirs: () => string[], cache?: string) {
   });
 }
 
-const stPublic = () => (config.stRootDir ? path.join(config.stRootDir, 'public') : '');
-// SillyTavern's own front-end assets: stylesheets, fonts, icons, libraries
-for (const p of ['/css', '/webfonts', '/img', '/lib', '/locales', '/sounds']) mount(p, () => [stPublic() && path.join(stPublic(), p.slice(1))], 'max-age=3600');
 // third-party extensions: myTavern's own, independent of SillyTavern's extension folders
 mount('/scripts/extensions/third-party', () => [extensionsDir], 'no-cache');
 const shimResponse = (c: Context, code: string | null) => (code === null ? c.notFound() : c.body(code, 200, { 'Content-Type': TEXT_TYPES['.js'], 'Cache-Control': 'no-cache' }));
-// ST's scripts: the modules extensions import are answered by myTavern (./extensions.ts); other files
-// (templates, the stylesheets of ST's own extensions) are served as they are
-app.get('/scripts/*', async c => {
+// the ST modules extensions import are answered by myTavern (./extensions.ts)
+app.get('/scripts/*', c => {
   const rel = decodeURIComponent(new URL(c.req.url).pathname.slice('/scripts/'.length));
-  const file = stPublic() ? resolveUnder(path.join(stPublic(), 'scripts'), rel) : null;
-  if (!file) return c.notFound();
-  if (/\.m?js$/i.test(rel)) return shimResponse(c, await stModuleShim(file, `scripts/${rel}`));
-  return (await sendFile(c, file, 'max-age=3600')) ?? c.notFound();
+  return /\.m?js$/i.test(rel) ? shimResponse(c, stModuleShim(`scripts/${rel}`)) : c.notFound();
 });
-app.get('/script.js', async c => shimResponse(c, stPublic() ? await stModuleShim(path.join(stPublic(), 'script.js'), 'script.js') : null));
+app.get('/script.js', c => shimResponse(c, stModuleShim('script.js')));
 app.get('/lib.js', async c => {
-  const bundle = await findLibBundle([config.stDataDir && path.join(path.dirname(config.stDataDir), '_webpack'), ...(config.stRootDir ? ['data', 'dist'].map(dir => path.join(config.stRootDir, dir, '_webpack')) : [])]);
-  if (bundle) return (await sendFile(c, bundle, 'no-cache')) ?? c.notFound();
-  return shimResponse(c, stPublic() ? await stModuleShim(path.join(stPublic(), 'lib.js'), 'lib.js') : null);
+  try {
+    return shimResponse(c, await stLibBundle());
+  } catch (error) {
+    console.error('[lib.js] bundling failed; extensions get only the libraries the page itself has', error);
+    return shimResponse(c, stModuleShim('lib.js'));
+  }
 });
-app.get('/style.css', async c => (await sendFile(c, stPublic() && path.join(stPublic(), 'style.css'), 'max-age=3600')) ?? c.text('', 404));
 // user content at ST's URLs
 mount('/characters', () => [library.dir('characters'), library.source.dir('characters')]);
 mount('/User Avatars', () => [library.dir('User Avatars')]);
@@ -220,7 +218,7 @@ app.get('/thumbnail', async c => {
   // full=1: the original image, for copying it (duplicate persona, character to persona)
   const send = (p: string | null) => (c.req.query('full') ? sendFile(c, p) : sendThumbnail(c, p, THUMB_BOX[type as keyof typeof THUMB_BOX] ?? THUMB_BOX.avatar));
   // a persona without an image (e.g. one made before its image was uploaded) gets ST's default
-  const res = (await send(full)) ?? (type === 'persona' && stPublic() ? await send(path.join(stPublic(), 'img', 'user-default.png')) : null);
+  const res = (await send(full)) ?? (type === 'persona' ? await send(path.resolve('public/img/user-default.png')) : null);
   return res ?? c.text('not found', 404);
 });
 
@@ -258,16 +256,8 @@ app.post('/api/tokenizers/:tokenizer/decode', async c => {
   if (!Array.isArray(body.ids) || !body.ids.every((id: unknown) => typeof id === 'number' && Number.isInteger(id) && id >= 0)) return c.json({ error: 'ids must contain nonnegative integers' }, 400);
   return c.json({ text: await tokenizerService.decode(body.ids, model) });
 });
-/** Report the installed SillyTavern's version: scripts gate features on it. */
-let stVersion: string | null = null;
-app.get('/version', async c => {
-  if (stVersion === null) {
-    try {
-      stVersion = JSON.parse(await fsp.readFile(path.join(config.stRootDir, 'package.json'), 'utf8')).version ?? '1.18.0';
-    } catch {
-      stVersion = '1.18.0';
-    }
-  }
+/** Report the SillyTavern version myTavern follows: scripts gate features on it. */
+app.get('/version', c => {
   return c.json({ agent: `SillyTavern:${stVersion}:myTavern`, pkgVersion: stVersion, gitRevision: null, gitBranch: null });
 });
 
@@ -597,7 +587,7 @@ app.post('/api/workspace/move', async c => {
 
 app.get('/api/bootstrap', async c => {
   return c.json({
-    st: { available: library.source.available, dir: config.stDataDir, root: config.stRootDir },
+    st: { available: library.source.available, dir: config.stDataDir },
     settings: await settings.publicView(),
     characters: await library.listCharacters(),
     groups: await library.listGroups(),
@@ -674,24 +664,41 @@ app.post('/api/characters', async c => {
   return c.json({ avatar });
 });
 
-/** Import a card file (PNG with embedded data, or JSON). */
-app.post('/api/characters/import', async c => {
+/** A card file from an import form (PNG with embedded data, or JSON); a PNG is also the picture. */
+async function readImportedCard(c: Context): Promise<{ raw: any; name: string; image?: Buffer } | null> {
   const form = await c.req.parseBody();
   const file = form.file;
-  if (!file || typeof file === 'string') return c.json({ error: 'no file' }, 400);
+  if (!file || typeof file === 'string') return null;
   const buf = Buffer.from(await file.arrayBuffer());
   const name = file.name ?? 'card';
-  let raw: any;
-  let image: Buffer | undefined;
-  if (/\.png$/i.test(name) || buf.subarray(1, 4).toString('latin1') === 'PNG') {
-    raw = readCardFromPng(buf);
-    image = buf;
-  } else {
-    raw = JSON.parse(buf.toString('utf8'));
-  }
-  const character = normalizeCard(raw, name);
-  const avatar = await library.createCharacter(character, image);
+  if (/\.png$/i.test(name) || buf.subarray(1, 4).toString('latin1') === 'PNG') return { raw: readCardFromPng(buf), name, image: buf };
+  return { raw: JSON.parse(buf.toString('utf8')), name };
+}
+
+/** Import a card file (PNG with embedded data, or JSON). */
+app.post('/api/characters/import', async c => {
+  const card = await readImportedCard(c);
+  if (!card) return c.json({ error: 'no file' }, 400);
+  const character = normalizeCard(card.raw, card.name);
+  const avatar = await library.createCharacter(character, card.image);
   // embedded world book: ST offers to import it; the client decides
+  return c.json({ avatar, name: character.name, hasBook: !!character.data.character_book?.entries?.length });
+});
+
+/**
+ * Import a card file over an existing card: the file name and the chats stay; a JSON card keeps the
+ * old picture. Saving embeds the card's linked world book as it is in the library, so a caller that
+ * updates the book too saves the book first. `?backup=0`: no backup of the card it replaces.
+ */
+app.post('/api/characters/:avatar/import', async c => {
+  const avatar = c.req.param('avatar');
+  if (!fs.existsSync(library.avatarPath(avatar))) return c.json({ error: `no character "${avatar}"` }, 404);
+  const card = await readImportedCard(c);
+  if (!card) return c.json({ error: 'no file' }, 400);
+  const character = normalizeCard(card.raw, avatar);
+  const backup = c.req.query('backup') !== '0';
+  await library.saveCharacter(avatar, character, { backup });
+  if (card.image) await library.replaceCharacterImage(avatar, card.image, { backup });
   return c.json({ avatar, name: character.name, hasBook: !!character.data.character_book?.entries?.length });
 });
 
@@ -835,8 +842,9 @@ app.get('/api/worlds/:name', async c => {
   const w = await library.getWorld(c.req.param('name'));
   return w ? c.json(w) : c.json({ error: 'not found' }, 404);
 });
+/** `?backup=0`: no backup of the book it replaces (a build tool installing its card again and again). */
 app.put('/api/worlds/:name', async c => {
-  await library.saveWorld(c.req.param('name'), await c.req.json());
+  await library.saveWorld(c.req.param('name'), await c.req.json(), { backup: c.req.query('backup') !== '0' });
   return c.json({ ok: true });
 });
 app.post('/api/worlds/:name/rename', async c => {
@@ -954,19 +962,9 @@ app.delete('/api/proxy-presets/:id', async c => {
   return c.json(await settings.publicView());
 });
 
-// Use the installed ST's own model choices, including labels and order, rather than inventing IDs.
+// ST's own model choices, including labels and order, rather than invented IDs.
 app.get('/api/llm/catalog', c => {
-  const file = path.join(config.stRootDir, 'public/index.html');
-  const html = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const catalog: Record<string, Array<{ id: string; name: string }>> = {};
-  for (const source of COMPLETION_SOURCES) {
-    const modelId = source.id === 'makersuite' ? 'google' : source.id;
-    const select = html.match(new RegExp(`<select[^>]*id="model_${modelId}_select"[^>]*>([\\s\\S]*?)</select>`));
-    catalog[source.id] = [...(select?.[1] ?? '').matchAll(/<option[^>]*value="([^"]+)"[^>]*>([\s\S]*?)<\/option>/g)]
-      .map(m => ({ id: m[1], name: m[2].replace(/<[^>]+>/g, '').trim() }))
-      .filter(m => m.id !== 'custom' && !m.id.startsWith('---'));
-  }
-  return c.json(catalog);
+  return c.json(Object.fromEntries(COMPLETION_SOURCES.map(source => [source.id, stModelCatalog[source.id === 'makersuite' ? 'google' : source.id] ?? []])));
 });
 
 // ---- LLM proxy ----------------------------------------------------------------------------
@@ -1076,7 +1074,7 @@ const IMAGE_FOLDERS: Array<[string, () => string]> = [
   ['characters/', () => library.dir('characters')],
   ['User Avatars/', () => library.dir('User Avatars')],
   ['backgrounds/', () => library.dir('backgrounds')],
-  ['img/', () => stPublic() && path.join(stPublic(), 'img')],
+  ['img/', () => path.resolve('public/img')],
 ];
 async function localImage(url: string): Promise<string | null> {
   let rel = url;
@@ -1184,13 +1182,21 @@ async function biasTokens(text: string, tokenizer: string): Promise<number[]> {
   return tokenizerService.encode(text, tokenizer);
 }
 
+/** An inline connection's key: its own, or that of the connection profile it names. */
+async function inlineKey(c: InlineConnection): Promise<string | null> {
+  const own = String(c.key ?? '').trim();
+  if (own) return own;
+  const profile = typeof c.keyProfile === 'string' && c.keyProfile ? settings.savedProfile(c.keyProfile) : undefined;
+  return profile ? settings.resolveKey(profile) : null;
+}
+
 app.post('/api/llm/stream', async c => {
   const body = await c.req.json<{ profileId?: string; connection?: InlineConnection; request: LLMRequest; useSaved?: boolean; meta?: { source?: string; chat?: string; character?: string } }>();
   // an inline connection brings its own endpoint and key (Tavern Helper's custom_api, the context manager's own connection)
   const inline = body.connection && typeof body.connection === 'object' ? body.connection : null;
   const profile = inline ? inlineProfile(inline) : body.useSaved ? settings.savedProfile(body.profileId || settings.data.activeProfile) : findProfile(body.profileId);
   if (!profile) return c.json({ error: 'unknown connection profile' }, 400);
-  const key = inline ? String(inline.key ?? '').trim() || null : await settings.resolveKey(profile);
+  const key = inline ? await inlineKey(inline) : await settings.resolveKey(profile);
   const controller = new AbortController();
   c.req.raw.signal.addEventListener('abort', () => controller.abort());
   return streamSSE(c, async stream => {
@@ -1213,7 +1219,7 @@ app.post('/api/llm/models', async c => {
   const profile = inlineProfile(connection);
   if (profile.provider === 'mock') return c.json(['mock']);
   try {
-    const key = String(connection.key ?? '').trim() || null;
+    const key = await inlineKey(connection);
     return c.json(await listModels(profile, key, c.req.raw.signal));
   } catch (err) {
     return c.json({ error: (err as Error).message }, 502);
@@ -1314,9 +1320,8 @@ if (fs.existsSync(webDir)) {
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, info => {
   console.log(`myTavern server on http://${config.host}:${info.port}${config.auth ? ' (password required)' : ''}`);
   console.log(`myTavern data: ${library.root}`);
-  console.log(library.source.available ? `SillyTavern characters, world books and presets (read-only): ${config.stDataDir}` : 'SillyTavern data directory not found — set stDataDir in config.json');
+  if (library.source.available) console.log(`SillyTavern characters, world books and presets (read-only): ${config.stDataDir}`);
   console.log(`Generation log: ${config.logGenerations}${config.logGenerations === 'off' ? '' : `, full prompts in ${genLogDir}`} (logGenerations in config.json: summary / full / off)`);
-  console.log(config.stRootDir ? `SillyTavern install: ${config.stRootDir}` : 'SillyTavern install not found — set stRootDir in config.json (needed for the UI stylesheets)');
 });
 server.on('error', (err: NodeJS.ErrnoException) => {
   console.error(err.code === 'EADDRINUSE'

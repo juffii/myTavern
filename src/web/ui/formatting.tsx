@@ -26,8 +26,7 @@ const rootKeys: Record<string, string> = {
 const unsupported = new Set([
   'context_derived', 'instruct_derived', 'instruct_bind_to_context', 'bind_model_templates',
   'collapse-newlines-checkbox', 'trim_spaces', 'trim_sentences_checkbox', 'token_padding',
-  'reasoning_auto_parse', 'reasoning_auto_expand', 'reasoning_show_hidden',
-  'reasoning_add_to_prompts', 'reasoning_max_additions', 'chat-show-reply-prefix-checkbox',
+  'reasoning_auto_parse', 'reasoning_auto_expand', 'reasoning_show_hidden', 'chat-show-reply-prefix-checkbox',
 ]);
 const defaults: Record<string, unknown> = {
   'context.story_string_position': 0, 'context.story_string_depth': 1, 'context.story_string_role': 0,

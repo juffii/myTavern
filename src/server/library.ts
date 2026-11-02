@@ -99,18 +99,14 @@ export class Library extends STData {
     return fs.existsSync(own) ? own : this.theirs('characters', avatar) ?? own;
   }
 
-  protected override defaultAvatar(): Promise<Buffer> {
-    return super.defaultAvatar(this.source.root);
+  override async saveCharacter(avatar: string, character: Character, options?: { backup?: boolean }): Promise<void> {
+    await this.adopt('characters', avatar);
+    return super.saveCharacter(avatar, character, options);
   }
 
-  override async saveCharacter(avatar: string, character: Character): Promise<void> {
+  override async replaceCharacterImage(avatar: string, image: Buffer, options?: { backup?: boolean }): Promise<void> {
     await this.adopt('characters', avatar);
-    return super.saveCharacter(avatar, character);
-  }
-
-  override async replaceCharacterImage(avatar: string, image: Buffer): Promise<void> {
-    await this.adopt('characters', avatar);
-    return super.replaceCharacterImage(avatar, image);
+    return super.replaceCharacterImage(avatar, image, options);
   }
 
   override async renameCharacter(avatar: string, name: string, renameMessages = false): Promise<string> {

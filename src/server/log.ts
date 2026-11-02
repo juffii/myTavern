@@ -140,7 +140,8 @@ export class GenerationLog {
   private prune() {
     try {
       const files = fs.readdirSync(this.dir!).filter(f => f.endsWith('.txt')).sort();
-      for (const f of files.slice(0, Math.max(0, files.length - KEEP_FILES))) fs.rmSync(path.join(this.dir!, f), { force: true });
+      // unlinkSync, not rmSync: see backups.ts
+      for (const f of files.slice(0, Math.max(0, files.length - KEEP_FILES))) try { fs.unlinkSync(path.join(this.dir!, f)); } catch { /* best effort */ }
     } catch { /* best effort */ }
   }
 }

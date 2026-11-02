@@ -4,6 +4,7 @@
  */
 import { regexFromString, runRegexScript } from '@core/regex';
 import type { PresetPrompt, RegexScript, WorldEntry } from '@core/st/types';
+import { entryImage, entryType, isImageType } from '@core/worldinfo/file-types';
 import { g } from './env';
 import * as F from './format';
 import type { FileRec } from './store';
@@ -150,6 +151,18 @@ export async function checkFile({ path, file }: Target): Promise<Issue[]> {
       else if (err === undefined) add('warning', 'the Prompt Template extension is off: the EJS check was skipped');
       if (!e.disable && !e.constant && !e.vectorized && !e.key?.length) add('warning', 'selective with no keys: only recursion, scripts or the like can activate it');
       if (!e.disable && !(e.content ?? '').trim()) add('warning', 'the content is empty');
+      if (isImageType(entryType(e.comment ?? '')) && !entryImage(e)) add('warning', 'an image entry with no picture: only its caption is sent');
+      // the title's extension says what the content is; with macros or EJS it only parses once rendered
+      const type = entryType(e.comment ?? '');
+      const body = e.content ?? '';
+      if ((type === 'json' || type === 'yaml') && body.trim() && !/\{\{|<%/.test(body)) {
+        try {
+          if (type === 'json') JSON.parse(body);
+          else g.YAML.parse(body);
+        } catch (parseError) {
+          add('warning', `the name ends in .${type} but the content is not valid ${type.toUpperCase()}: ${(parseError as Error).message.split('\n')[0]}`);
+        }
+      }
       break;
     }
     case 'prompt': {

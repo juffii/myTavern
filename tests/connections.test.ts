@@ -6,9 +6,9 @@ import { SettingsStore } from '../src/server/settings';
 import { STData } from '../src/server/stdata';
 import { presetSourceParams, sourceEndpoint, sourcePatch, sourceUrl, usesProxy } from '../src/core/llm/connections';
 import { postProcess, postProcessingAllowsTools } from '../src/core/prompt/postprocess';
-import { buildOpenAIBody, buildOpenAIHeaders, listOpenAIModels, usageEvent } from '../src/server/llm/openai';
-import { buildAnthropicBody, listAnthropicModels } from '../src/server/llm/anthropic';
-import type { ConnectionProfile, LLMMessage, LLMRequest } from '../src/core/llm/types';
+import { buildOpenAIBody, buildOpenAIHeaders, listOpenAIModels, streamOpenAI, usageEvent } from '../src/server/llm/openai';
+import { buildAnthropicBody, listAnthropicModels, streamAnthropic } from '../src/server/llm/anthropic';
+import type { ConnectionProfile, LLMMessage, LLMRequest, LLMStreamEvent } from '../src/core/llm/types';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -160,7 +160,7 @@ describe('custom request processing', () => {
   it('sends the preset samplers only where ST does', () => {
     const preset = { top_k: 40, min_p: 0.05, top_a: 0.2, repetition_penalty: 1.1 };
     expect(presetSourceParams(preset, 'openai')).toEqual({});
-    expect(presetSourceParams(preset, 'claude')).toEqual({ top_k: 40, use_sysprompt: true, web_search: false });
+    expect(presetSourceParams(preset, 'claude')).toEqual({ top_k: 40, use_sysprompt: true, web_search: false, tool_reasoning: 'since_last_user' });
     expect(presetSourceParams({ use_sysprompt: false, enable_web_search: true }, 'makersuite')).toEqual({ top_k: 0, use_sysprompt: false, web_search: true });
     expect(presetSourceParams(preset, 'openrouter')).toEqual({ top_k: 40, min_p: 0.05, top_a: 0.2, repetition_penalty: 1.1, middleout: 'on', web_search: false, tool_reasoning: 'since_last_user' });
     expect(presetSourceParams({ openrouter_middleout: 'auto', tool_reasoning_mode: 'active_chain' }, 'openrouter')).toEqual({ top_k: 0, min_p: 0, top_a: 0, repetition_penalty: 1, middleout: 'auto', web_search: false, tool_reasoning: 'active_chain' });
@@ -211,6 +211,119 @@ describe('custom request processing', () => {
     expect(echoed('since_last_user')).toEqual([undefined, 'text thought']);
     expect(echoed('active_chain')).toEqual([undefined, 'text thought']);
     expect(echoed('disabled')).toEqual([undefined, undefined]);
+    // All Messages: every reply's own reasoning, tool-calling or not
+    expect(echoed('all')).toEqual(['old thought', 'text thought']);
+    const replies = (tool_reasoning?: LLMRequest['tool_reasoning']) => (buildOpenAIBody(custom, { messages, tool_reasoning }).messages as any[]).filter(m => m.role === 'assistant' && !m.tool_calls).map(m => m.reasoning_content);
+    expect(replies('since_last_user')).toEqual([undefined, undefined]);
+    expect(replies('all')).toEqual(['answer thought', 'text thought']);
+  });
+  it('sends Claude thinking of earlier turns only for All Messages', () => {
+    const claude: ConnectionProfile = { id: 'c', name: 'C', provider: 'anthropic', source: 'claude', baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5' };
+    const call = { id: 't', name: 'x', arguments: '{}' };
+    const messages: LLMMessage[] = [
+      { role: 'user', content: 'Old' }, { role: 'assistant', content: '', reasoning: 'old', reasoningSignature: 'sig-old', tool_calls: [call] },
+      { role: 'tool', content: 'r', tool_call_id: 't' }, { role: 'assistant', content: 'Answer', reasoning: 'answer', reasoningSignature: 'sig-answer' },
+      { role: 'user', content: 'New' }, { role: 'assistant', content: '', reasoning: 'new', reasoningSignature: 'sig-new', tool_calls: [{ ...call, id: 'u' }] },
+      { role: 'tool', content: 'r', tool_call_id: 'u' },
+    ];
+    const thoughts = (tool_reasoning?: LLMRequest['tool_reasoning']) => (buildAnthropicBody(claude, { messages, tool_reasoning }).messages as any[])
+      .flatMap(m => m.content.filter((b: any) => b.type === 'thinking').map((b: any) => b.signature));
+    expect(thoughts()).toEqual(['sig-new']);
+    expect(thoughts('disabled')).toEqual(['sig-new']);
+    expect(thoughts('all')).toEqual(['sig-old', 'sig-answer', 'sig-new']);
+  });
+  describe('thinking handed back, by service', () => {
+    const tools = [{ name: 'x', description: '', parameters: {} }];
+    const call = { id: 't', name: 'x', arguments: '{}' };
+    const at = (baseUrl: string, model = 'm'): ConnectionProfile => ({ ...custom, source: undefined, baseUrl, model });
+    const messages: LLMMessage[] = [
+      { role: 'user', content: 'Old' }, { role: 'assistant', content: '', reasoning: 'old', tool_calls: [call] }, { role: 'tool', content: 'r', tool_call_id: 't' },
+      { role: 'assistant', content: 'Answer', reasoning: 'answer' }, { role: 'user', content: 'New' },
+      { role: 'assistant', content: 'Looking', reasoning: 'new', tool_calls: [{ ...call, id: 'u' }] }, { role: 'tool', content: 'r', tool_call_id: 'u' },
+    ];
+    const body = (profile: ConnectionProfile, extra: Partial<LLMRequest> = {}, list = messages): any => buildOpenAIBody(profile, { messages: list, tools, ...extra });
+    const assistant = (b: any) => b.messages.filter((m: any) => m.role === 'assistant');
+
+    it('goes as reasoning_content, the current turn’s only, on most services (SiliconFlow’s GLM among them)', () => {
+      for (const url of ['https://api.siliconflow.cn/v1', 'https://open.bigmodel.cn/api/paas/v4', 'https://api.minimax.io/v1', 'https://fixture.test/v1']) {
+        expect(assistant(body(at(url))).map((m: any) => m.reasoning_content)).toEqual([undefined, undefined, 'new']);
+      }
+    });
+    it('goes as `reasoning` on Groq, as a thinking chunk on Mistral, not at all on xAI', () => {
+      expect(assistant(body(at('https://api.groq.com/openai/v1'))).at(-1)).toMatchObject({ reasoning: 'new' });
+      expect(assistant(body(at('https://api.groq.com/openai/v1'))).at(-1)).not.toHaveProperty('reasoning_content');
+      const mistral = assistant(body(at('https://api.mistral.ai/v1'))).at(-1);
+      expect(mistral.content).toEqual([{ type: 'thinking', thinking: [{ type: 'text', text: 'new' }] }, { type: 'text', text: 'Looking' }]);
+      expect(mistral).not.toHaveProperty('reasoning_content');
+      expect(assistant(body(at('https://api.x.ai/v1'))).at(-1)).not.toHaveProperty('reasoning_content');
+    });
+    it('goes back from every turn on DeepSeek and Kimi K3, and a tool call without thinking gets an empty field (ST)', () => {
+      const lost: LLMMessage[] = [{ role: 'user', content: 'Old' }, { role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', content: 'r', tool_call_id: 't' }, { role: 'user', content: 'New' }];
+      for (const profile of [at('https://api.deepseek.com/v1', 'deepseek-v4'), at('https://api.moonshot.ai/v1', 'kimi-k3.1-pro')]) {
+        expect(assistant(body(profile)).map((m: any) => m.reasoning_content)).toEqual(['old', 'answer', 'new']);
+        expect(assistant(body(profile, {}, lost))[0].reasoning_content).toBe('');
+        expect(assistant(body(profile, { tool_reasoning: 'disabled' })).map((m: any) => m.reasoning_content)).toEqual(['', undefined, '']);
+      }
+      expect(assistant(body(at('https://api.moonshot.ai/v1', 'kimi-k2.6'))).map((m: any) => m.reasoning_content)).toEqual([undefined, undefined, 'new']);
+    });
+    it('asks Qwen to read it, on the models that can', () => {
+      const dashscope = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+      expect(body(at(dashscope, 'qwen3.7-plus')).preserve_thinking).toBe(true);
+      expect(body(at(dashscope, 'qwen3-max'))).not.toHaveProperty('preserve_thinking');
+      expect(body(at(dashscope, 'qwen3.7-plus'), {}, messages.slice(0, 1))).not.toHaveProperty('preserve_thinking');
+    });
+    it('goes through Gemini’s OpenAI endpoint as thought signatures alone', () => {
+      const signed: LLMMessage[] = [{ role: 'user', content: 'New' }, { role: 'assistant', content: '', reasoning: 'r', reasoningSignature: JSON.stringify({ gemini: { calls: ['S0'] } }), tool_calls: [call] }, { role: 'tool', content: 'r', tool_call_id: 't' }];
+      const google = 'https://generativelanguage.googleapis.com/v1beta/openai';
+      const m = assistant(body(at(google, 'gemini-3.8-flash'), {}, signed))[0];
+      expect(m.tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'S0' } });
+      expect(m).not.toHaveProperty('reasoning_content');
+      const unsigned = assistant(body(at(google, 'gemini-3.8-flash'), {}, [signed[0], { ...signed[1], reasoningSignature: undefined }, signed[2]]))[0];
+      expect(unsigned.tool_calls[0].extra_content.google.thought_signature).toBe('skip_thought_signature_validator');
+    });
+    it('reads Gemini’s call signatures and Mistral’s chunks from the stream', async () => {
+      const read = async (chunks: unknown[]) => {
+        vi.stubGlobal('fetch', async () => new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }));
+        const events: LLMStreamEvent[] = [];
+        for await (const ev of streamOpenAI(custom, 'k', { messages: [{ role: 'user', content: 'hi' }] }, new AbortController().signal)) events.push(ev);
+        vi.unstubAllGlobals();
+        return events;
+      };
+      const gemini = await read([{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'x', arguments: '{}' }, extra_content: { google: { thought_signature: 'S0' } } }] }, finish_reason: 'tool_calls' }] }]);
+      expect(gemini.find(e => e.type === 'signature')).toEqual({ type: 'signature', delta: JSON.stringify({ gemini: { calls: ['S0'] } }) });
+      const chunked = await read([
+        { choices: [{ delta: { content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'Hmm' }] }] } }] },
+        { choices: [{ delta: { content: [{ type: 'thinking', thinking: [] }, { type: 'text', text: 'A' }] } }] },
+        { choices: [{ delta: { content: 'B' }, finish_reason: 'stop' }] },
+      ]);
+      expect(chunked.filter(e => e.type === 'reasoning' || e.type === 'text').map(e => (e as any).delta)).toEqual(['Hmm', 'A', 'B']);
+    });
+    it('keeps a Claude reply’s blocks whole: several, redacted, or with their text omitted', async () => {
+      const claude: ConnectionProfile = { id: 'c', name: 'C', provider: 'anthropic', source: 'claude', baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5' };
+      const events = [
+        { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'One' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig-1' } },
+        { type: 'content_block_start', index: 1, content_block: { type: 'redacted_thinking', data: 'opaque' } },
+        { type: 'content_block_start', index: 2, content_block: { type: 'thinking', thinking: '', signature: '' } },
+        { type: 'content_block_delta', index: 2, delta: { type: 'signature_delta', signature: 'sig-2' } },
+        { type: 'content_block_start', index: 3, content_block: { type: 'tool_use', id: 't', name: 'x' } },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+      ];
+      vi.stubGlobal('fetch', async () => new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } }));
+      const out: LLMStreamEvent[] = [];
+      for await (const ev of streamAnthropic(claude, 'k', { messages: [{ role: 'user', content: 'hi' }] }, new AbortController().signal)) out.push(ev);
+      vi.unstubAllGlobals();
+      const signature = out.filter(e => e.type === 'signature');
+      expect(signature).toHaveLength(1);
+      const blocks = [{ type: 'thinking', thinking: 'One', signature: 'sig-1' }, { type: 'redacted_thinking', data: 'opaque' }, { type: 'thinking', thinking: '', signature: 'sig-2' }];
+      const back: any = buildAnthropicBody(claude, { messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: '', reasoning: 'One', reasoningSignature: (signature[0] as any).delta, tool_calls: [call] }, { role: 'tool', content: 'r', tool_call_id: 't' }] });
+      expect(back.messages[1].content.slice(0, 3)).toEqual(blocks);
+      expect(back.messages[1].content[3].type).toBe('tool_use');
+      // omitted display under the older one-signature form
+      const omitted: any = buildAnthropicBody(claude, { messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: '', reasoningSignature: 'sig', tool_calls: [call] }] });
+      expect(omitted.messages[1].content[0]).toEqual({ type: 'thinking', thinking: '', signature: 'sig' });
+    });
   });
   it('knows a source endpoint from a reverse proxy', () => {
     const zai = { ...custom, source: 'zai', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4' };

@@ -75,7 +75,12 @@ AI 能做什么由每个聊天自己的权限决定。工具调用执行期间�
 
 - 从最新的改动开始逐个值撤销。之后又被手动或其他聊天改过的值视为冲突，默认跳过。
 - 删除的角色卡和角色卡改名不能撤销（图片和聊天无法随之恢复）。
-- 斜杠命令和脚本自己的动作不会撤销。
+- 斜杠命令的动作不会撤销；脚本自己的动作只有记录到消息上才会撤销（见下）。
+
+脚本可以把自己的改动记录到指定消息上，与工具改动一起撤销。这两个函数是 myTavern 在酒馆助手接口上的补充：
+
+- `recordChanges(message_id, run)`：执行 `run`，把它改动的聊天变量、角色卡、世界书和预设记录到该消息当前显示的候选上（`extra.mytavern.changes`），返回 `run` 的结果。聊天变量按执行前后的差异记录，期间其他来源的改动也会被算进去，所以 `run` 里只放这次写入。
+- `rollbackChanges(message_ids, { ask, swipes, action })`：撤销这些消息上工具和脚本做的改动，等同于 myTavern 在重新生成、删除前做的事。`ask` 默认为真，按智能体面板的设置询问、撤销或跳过，`action` 是询问框按钮上的动作名；为假时直接撤销。`swipes` 为真时包括所有候选的改动。用户取消时返回 `false`。
 
 实现见 `src/core/agent/changes.ts`（纯逻辑）和 `src/web/st/changes.ts`（记录与执行）。
 
@@ -98,14 +103,15 @@ AI 能做什么由每个聊天自己的权限决定。工具调用执行期间�
 mt-eval --card "<角色卡>" --preset "<预设>" --start -e 'const p = await sandbox.preview("看看四周"); return p.lore'
 ```
 
-代码是一个 async 函数体，可用 `ctx`（`getContext()`）、`TH`（酒馆助手函数）、`sandbox`（`start` / `preview` / `send`）和 `print`。选项还有 `--greeting`、`--vars`、`--width` / `--height`、`--shot` / `--selector`（截图）、`--timeout`。需要 Chrome 或 Edge（`MYTAVERN_BROWSER` 可指定其他 Chromium）。完整说明见 `scripts/mt-eval.mjs` 开头的注释。
+代码是一个 async 函数体，可用 `ctx`（`getContext()`）、`TH`（酒馆助手函数）、`sandbox`（`start` / `preview` / `send`）和 `print`。选项还有 `--connection`（连接配置名）、`--worldbook`（额外的全局世界书，可重复）、`--greeting`、`--vars`、`--width` / `--height`、`--shot` / `--selector`（截图）、`--timeout`。需要 Chrome 或 Edge（`MYTAVERN_BROWSER` 可指定其他 Chromium）。完整说明见 `scripts/mt-eval.mjs` 开头的注释。
 
 ## 试玩沙盒
 
 `getContext().playtest` 让工具在后台试玩一张角色卡：一个隐藏 iframe 里的 myTavern 副本用指定预设打开这张卡，开一个永不保存的新聊天，卡的脚本、正则、MVU 和提示词模板照常运行。
 
 - `start` 开始（或沿用）试玩，`send` 真实发送一轮并等待回复与变量更新，`preview` 返回下一轮将发送的 prompt 而不发送。
-- 同一张卡、预设和开场白再次调用时接着上次继续；换卡、换预设、换开场白、传入 `variables` 或切换当前聊天时重新开始。
+- 选项：`preset` 预设（必填）；`connection` 连接配置的 id，默认为当前连接；`worldbooks` 额外作为全局世界书加载的书名，默认不加载任何全局世界书，只用卡自己的世界书。这些只在沙盒里生效，页面自己的预设、连接和全局世界书不变。
+- 同一张卡、预设、连接、全局世界书和开场白再次调用时接着上次继续；换其中任何一项、传入 `variables` 或切换当前聊天时重新开始。
 - 沙盒读取真实数据但不修改：发往服务器的写入被拦下并列出；世界书、角色卡和预设的写入只保存在内存里，供卡的脚本读回。本地存储也是内存中的覆盖层。第三方扩展不加载（safemode）。
 - 试玩会运行卡的脚本并产生真实请求，需要「试玩」权限。
 

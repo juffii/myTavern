@@ -8,6 +8,6 @@ recursion:
   prevent_outgoing: true
 ---
 <knowledge-base-index>
-Your knowledge base is worldbooks/Lyra/. Below is every entry: its name and what it covers. Read one with read_file at worldbooks/Lyra/<entry>.txt, or search worldbooks/Lyra for a keyword.
+Your knowledge base is worldbooks/Lyra/. Below is every entry by folder: its name and what it covers. Read one with read_file at worldbooks/Lyra/<folder>/<entry>.md, or search worldbooks/Lyra for a keyword.
 <entry-list/>
 </knowledge-base-index>

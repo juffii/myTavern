@@ -12,8 +12,8 @@ import type { LLMRequest, LLMStreamEvent } from '@core/llm/types';
 
 const params = new URLSearchParams(location.search);
 
-export const SANDBOX: { avatar: string; preset: string } | null = params.has('mytavern-sandbox')
-  ? { avatar: params.get('avatar') ?? '', preset: params.get('preset') ?? '' }
+export const SANDBOX: { avatar: string; preset: string; connection: string; worldbooks: string[] } | null = params.has('mytavern-sandbox')
+  ? { avatar: params.get('avatar') ?? '', preset: params.get('preset') ?? '', connection: params.get('connection') ?? '', worldbooks: params.getAll('worldbook') }
   : null;
 
 export interface SandboxRecord { blocked: string[]; problems: string[] }
@@ -38,7 +38,8 @@ const note = (list: string[], line: string) => {
 };
 
 /**
- * The settings a play-test runs with: the chosen preset and only the card's own world books; the card's
+ * The settings a play-test runs with: the chosen preset and connection, and the card's own world books
+ * with only the chosen global ones; the card's
  * scripts and regexes run (the play-test was allowed); nothing that sends requests of its own
  * (cache keep-alive, compression, vectors, expression classifying), and no chat opened by itself.
  */
@@ -49,7 +50,8 @@ function sandboxSettings(s: Record<string, any>): Record<string, any> {
   return {
     ...s,
     presetName: SANDBOX!.preset || s.presetName,
-    globalLorebooks: [],
+    activeProfile: SANDBOX!.connection || s.activeProfile,
+    globalLorebooks: SANDBOX!.worldbooks,
     permissionMode: 'allow',
     trustedScripts: [...new Set([...(s.trustedScripts ?? []), avatar])],
     allowedRegex: [...new Set([...(s.allowedRegex ?? []), avatar])],

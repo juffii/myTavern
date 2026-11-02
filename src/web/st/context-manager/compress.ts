@@ -5,7 +5,8 @@
  * second threshold of new messages followed it, then replaces every message it covers (generation
  * interceptor). A reply that runs many tool steps can pass the first threshold on its own: then it
  * is summarized between two steps and the summary replaces at once (Claude Code's auto-compact).
- * Nothing is deleted from the chat file.
+ * A request that would not fit in the context window is compressed the same way before it is sent,
+ * rather than sent with its oldest messages left out. Nothing is deleted from the chat file.
  */
 import { api } from '../../api';
 import { eventSource, event_types } from '../bus';
@@ -13,14 +14,15 @@ import { st } from '../state';
 import type { ChatSession } from '@core/session';
 import type { ChatMessage } from '@core/st/types';
 import type { LLMRequest } from '@core/llm/types';
-import { isDepthMessage, messageContext } from '@core/st/history';
+import type { GenerationType } from '@core/prompt/plan';
+import { depthUnits, isDepthMessage, messageContext } from '@core/st/history';
 import { countMessagesTokens, countTokens, getTokenizerModel } from '@core/tokens';
 import { postProcess, type PostProcessing } from '@core/prompt/postprocess';
 import { sourceOf, type InlineConnection } from '@core/llm/connections';
 import type { Threshold } from '@core/context/settings';
 import {
-  applyPending, applySummary, chatState, cleanSummary, clearToolResults, compactionMessages, coverage, fillTemplate, fingerprint, lastSettled, measure, peekState, roundsAfter, settledBefore,
-  undoApplied, type CompactionUsage, type Coverage, type Progress, type Summary,
+  applyPending, applySummary, chatState, cleanSummary, clearToolResults, compactionMessages, coverage, fillTemplate, fingerprint, lastSettled, measure, peekState, requestBoundary,
+  roundsAfter, undoApplied, type CompactionUsage, type Coverage, type Progress, type Summary,
 } from '@core/context/compress';
 import { changed, cmSettings, live, toast } from './core';
 import { scheduleMark } from './marks';
@@ -69,8 +71,7 @@ function messageTokens(session: ChatSession): (m: ChatMessage) => number {
 /** A stretch of the chat: its messages that reach prompts, and their tokens. */
 export interface ChatRegion { from: number; to: number; messages: number; tokens: number }
 
-function region(session: ChatSession, from: number, to: number): ChatRegion | null {
-  const chat = session.messages;
+function region(session: ChatSession, from: number, to: number, chat = session.messages): ChatRegion | null {
   const tokens = messageTokens(session);
   let n = 0, messages = 0;
   for (let i = Math.max(0, from); i <= to && i < chat.length; i++) {
@@ -127,7 +128,7 @@ export interface CompressionStatus {
   prepare: Progress | null;
   /** toward applying the pending one */
   apply: Progress | null;
-  /** the next prompt no longer fits (a pending summary is applied regardless of its threshold) */
+  /** the next prompt no longer fits (a pending summary is applied before it is sent, regardless of its threshold) */
   overflow: boolean;
   regions: { compressed: ChatRegion | null; pending: ChatRegion | null; recent: ChatRegion | null };
   /** the last message a summary made now would cover; -1 = nothing new to summarize */
@@ -158,7 +159,7 @@ export function compressionStatus(session: ChatSession | null = st.session): Com
     promptTokens: p?.tokens ?? null,
     prepare: !pending && p ? measure(c.preset.prepareAt, { tokens: p.tokens, rounds: roundsAfter(chat, cov.boundary), window }) : null,
     apply: pending ? measure(c.preset.applyAfter, { tokens: regions.recent?.tokens ?? 0, rounds: roundsAfter(chat, pendingTo), window }) : null,
-    overflow: !!p && (p.includedHistory < p.totalHistory || p.tokens >= budget * 0.95),
+    overflow: !!p && (p.omittedHistory > 0 || p.tokens > budget),
     regions,
     next: end > cov.boundary ? end : -1,
   };
@@ -183,11 +184,14 @@ const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 :
  * The summarizing request: the prompt's messages around the chat's next request as it would be sent
  * now. On the chat's connection everything else is the chat request's too (prompt, tools and
  * parameters), so it reads the prefix the last reply cached; our own connection has its own model
- * and parameters.
+ * and parameters. `omitted`: tokens of the messages the request leaves out to fit the context budget.
  */
-async function compactionRequest(session: ChatSession, target: CompactionTarget, focus: string, chat: ChatMessage[] = session.messages): Promise<{ request: LLMRequest; promptTokens: number; prefill: string }> {
+async function buildCompaction(session: ChatSession, target: CompactionTarget, focus: string, chat: ChatMessage[]): Promise<{ request: LLMRequest; promptTokens: number; prefill: string; omitted: number }> {
   const c = cmSettings().compression;
-  const { snapshot, request } = await session.dryRunRequest(applyCompression(session, chat).chat);
+  const applied = applyCompression(session, chat).chat;
+  const { snapshot, request } = await session.dryRunRequest(applied);
+  const tokens = messageTokens(session);
+  const omitted = snapshot.result.omittedHistory.reduce((n, i) => n + tokens(applied[i]), 0);
   const context = [...request.messages];
   // a reply prefix (prefill) ends the chat's request; the summary prompt follows the conversation instead
   const prefix = session.substitute(session.config.replyPrefix ?? '');
@@ -212,11 +216,49 @@ async function compactionRequest(session: ChatSession, target: CompactionTarget,
       ...(a.reasoningEffort ? { reasoning_effort: a.reasoningEffort } : {}),
     };
   }
-  const promptTokens = countMessagesTokens(out.messages, tokenizerOf(session));
-  // keep the reply inside the chat's context window
-  const room = session.config.maxContext - promptTokens;
-  if (target.same && room < out.max_tokens! && room >= 1024) out.max_tokens = room;
-  return { request: out, promptTokens, prefill: built.prefill };
+  return { request: out, promptTokens: countMessagesTokens(out.messages, tokenizerOf(session)), prefill: built.prefill, omitted };
+}
+
+/** The least room a summarizing request leaves for the summary (its max tokens are lowered to the room, not below this). */
+const SUMMARY_ROOM = 1024;
+
+/**
+ * The summarizing request for the messages `from`..`end` of `chat` (`source`: the chat whose request
+ * it extends). It sees every message it covers: when the request would leave the oldest out (the
+ * context window is full), it covers fewer, from the oldest up to `to`, where it fits.
+ */
+async function compactionRequest(session: ChatSession, target: CompactionTarget, focus: string, chat: ChatMessage[], source: ChatMessage[], from: number, end: number): Promise<{ request: LLMRequest; promptTokens: number; prefill: string; to: number }> {
+  const tokens = messageTokens(session);
+  const fail = () => new Error(t('The messages to summarize do not fit in the context window'));
+  /** `source` up to chat message `i` */
+  const upTo = (i: number) => {
+    const id = i >= 0 ? chat[i].extra?.mytavern?.id : undefined;
+    const at = id ? source.findIndex(m => m.extra?.mytavern?.id === id) : -1;
+    if (at < 0) throw fail();
+    return source.slice(0, at + 1);
+  };
+  // first the chat's request as it is (it reads the cache of the last reply), then without the
+  // request's own turn, then without the newest of what it would cover
+  let to = end, input = source;
+  for (let tries = 0; ; tries++) {
+    const built = await buildCompaction(session, target, focus, input);
+    const room = session.config.maxContext - built.promptTokens;
+    const missing = built.omitted + Math.max(0, Math.min(built.request.max_tokens ?? SUMMARY_ROOM, SUMMARY_ROOM) - room);
+    if (!missing) {
+      // keep the reply inside the chat's context window
+      if (target.same && room < built.request.max_tokens!) built.request.max_tokens = room;
+      return { request: built.request, promptTokens: built.promptTokens, prefill: built.prefill, to };
+    }
+    if (tries >= 4) throw fail();
+    const turn = input === source ? upTo(end) : input;
+    if (turn.length < input.length) { input = turn; continue; }
+    // as many tokens of replies and inputs as are missing, and a tenth more
+    const units = depthUnits(chat.flatMap((m, i) => (i >= from && i <= to && isDepthMessage(m, chat) ? [i] : [])), i => chat[i]);
+    for (let cut = 0; units.length && cut < missing * 1.1;) cut += units.pop()!.reduce((n, i) => n + tokens(chat[i]), 0);
+    to = units.at(-1)?.at(-1) ?? -1;
+    if (to < from) throw fail();
+    input = upTo(to);
+  }
 }
 
 async function summarize(session: ChatSession, job: CompressionJob, request: LLMRequest): Promise<{ text: string; model: string; toolCalls: boolean; truncated: boolean }> {
@@ -263,15 +305,11 @@ export interface CompressOptions {
   /** apply as soon as it is made instead of waiting for the threshold */
   apply?: boolean;
   /**
-   * The chat of a reply's next tool step: summarize in the middle of the reply, everything but its
-   * latest tool record (the model goes on from that one).
+   * The chat of a request a generation is about to send (its first, or a reply's next tool step):
+   * summarize in the middle of the generation, everything before the request's turn (or before the
+   * step's latest tool record, which the model goes on from).
    */
-  step?: ChatMessage[];
-}
-
-/** The last message a summary made between two tool steps covers: the one before the step's latest tool record. */
-function stepBoundary(chat: ChatMessage[], step: ChatMessage[]): number {
-  return settledBefore(chat, step.findLast(m => m.extra?.tool_invocations?.length)?.extra?.mytavern?.id);
+  request?: ChatMessage[];
 }
 
 /**
@@ -282,29 +320,32 @@ export async function compress(opts: CompressOptions = {}): Promise<Summary | nu
   const session = st.session;
   if (!session) throw new Error(t('No chat is open'));
   if (live.job) throw new Error(t('A compression is already running'));
-  if (session.generating && !opts.step) throw new Error(t('A reply is being generated; compress once it ends'));
+  if (session.generating && !opts.request) throw new Error(t('A reply is being generated; compress once it ends'));
   const state = chatState(session.header.chat_metadata);
-  const chat = session.messages;
+  // the messages as they are now: the chat may change while the model writes
+  const chat = [...session.messages];
   const before = coverage(chat, state);
-  const to = opts.step ? stepBoundary(chat, opts.step) : lastSettled(chat);
-  if (to <= before.boundary) return null;
+  const end = opts.request ? requestBoundary(chat, opts.request) : lastSettled(chat);
+  if (end <= before.boundary) return null;
   const from = before.boundary + 1;
-  // ids and fingerprint now: the chat may change while the model writes
-  const toId = messageContext(chat[to]).id;
-  const fromId = messageContext(chat[from]).id;
-  const print = fingerprint(chat, from, to);
-  const added = region(session, from, to);
-  const covered = (before.summary?.messages ?? 0) + (added?.messages ?? 0);
+  for (let i = from; i <= end; i++) messageContext(chat[i]);
   const job: CompressionJob = {
-    chat: session.file, startedAt: Date.now(), auto: !!opts.auto, apply: !!opts.apply, to, messages: covered, target: compactionTarget(),
+    chat: session.file, startedAt: Date.now(), auto: !!opts.auto, apply: !!opts.apply, to: end,
+    messages: (before.summary?.messages ?? 0) + (region(session, from, end, chat)?.messages ?? 0), target: compactionTarget(),
     promptTokens: 0, chars: 0, usage: {}, controller: new AbortController(),
   };
   live.job = job;
   live.lastError = null;
   changed();
   try {
-    const { request, promptTokens, prefill } = await compactionRequest(session, job.target, opts.instructions ?? '', opts.step);
-    job.promptTokens = promptTokens;
+    const { request, promptTokens, prefill, to } = await compactionRequest(session, job.target, opts.instructions ?? '', chat, opts.request ?? chat, from, end);
+    // what it covers: up to `end`, or fewer when they do not all fit in one request
+    const toId = messageContext(chat[to]).id;
+    const fromId = messageContext(chat[from]).id;
+    const print = fingerprint(chat, from, to);
+    const added = region(session, from, to, chat);
+    const covered = (before.summary?.messages ?? 0) + (added?.messages ?? 0);
+    Object.assign(job, { to, messages: covered, promptTokens });
     changed();
     let result = await summarize(session, job, request);
     // the model reached for one of the chat's tools instead of writing: once more without tool use
@@ -351,11 +392,11 @@ function compacted(summary: Summary | null): Summary | null {
   return summary;
 }
 
-/** Apply the pending summary when enough followed it (automatic mode) or the prompt no longer fits. */
-function maybeApply(session: ChatSession): Summary | null {
+/** Apply the pending summary when enough followed it (automatic mode), or (`force`) before a request that does not fit. */
+function maybeApply(session: ChatSession, force = false): Summary | null {
   const status = compressionStatus(session);
   if (!status?.pending || !status.active || status.phase === 'running') return null;
-  if (!(status.overflow || (status.auto && status.apply?.due))) return null;
+  if (!(force || (status.auto && status.apply?.due))) return null;
   const summary = compacted(applyPending(chatState(session.header.chat_metadata)));
   if (!summary) return null;
   session.touch();
@@ -375,9 +416,8 @@ export async function afterReply(): Promise<void> {
   if (st.session !== session || session.generating || live.job) return;
   if (maybeApply(session)) await refreshPreview();
   const status = compressionStatus(session);
-  // also when the prompt no longer fits (the new summary then replaces at once), unless only a reply or two followed the last one
-  const overflowing = !!status?.overflow && roundsAfter(session.messages, status.cov.boundary) >= 2;
-  if (!status?.active || !status.auto || !(status.prepare?.due || overflowing) || status.next < 0) return;
+  // a request that no longer fits is compressed before it is sent (compactOverflow)
+  if (!status?.active || !status.auto || !status.prepare?.due || status.next < 0) return;
   const c = cmSettings().compression;
   try {
     const made = await compress({ auto: true });
@@ -462,22 +502,85 @@ async function compactStep(session: ChatSession, chat: ChatMessage[]): Promise<v
   const tokens = stepTokens(session);
   if (tokens === null || !measure(c.preset.prepareAt, { tokens, rounds: 0, window: session.config.maxContext }).due) return;
   const from = coverage(session.messages, state).boundary + 1;
-  const covered = region(session, from, stepBoundary(session.messages, chat));
+  const covered = region(session, from, requestBoundary(session.messages, chat));
   if (!covered || covered.tokens < tokens / 4) return;
   try {
-    const made = await compress({ auto: true, apply: true, step: [...chat] });
+    const made = await compress({ auto: true, apply: true, request: [...chat] });
     if (made && c.notify) toast('success', t`Compressed mid-reply: the summary replaced ${made.messages} messages (${fmtK(made.sourceTokens)} → ${fmtK(made.tokens)} tokens); the reply goes on`);
   } catch (err) {
     if (!isAbort(err)) toast('error', t`Mid-reply compression failed: ${(err as Error).message}`);
   }
 }
 
-/** Generation interceptor: apply a pending summary that is due, then leave out what the summary covers. */
+/** Tokens of the prompt besides its history (the last preview's) and of `chat`'s history: a quick guess of a request's size. */
+function roughTokens(session: ChatSession, chat: ChatMessage[]): number | null {
+  const p = live.preview?.chat === session.file ? live.preview : null;
+  if (!p) return null;
+  return p.tokens - (p.categories.find(c => c.id === 'history')?.tokens ?? 0) + historyTokens(session, applyCompression(session, chat).chat);
+}
+
+/**
+ * How far the request a generation is about to send (`chat`) is over the context budget, built as the
+ * generation will: tokens over, the messages it would leave out counted, and how many it leaves out.
+ */
+async function overBudget(session: ChatSession, chat: ChatMessage[], type: GenerationType): Promise<{ tokens: number; omitted: number }> {
+  const applied = applyCompression(session, chat).chat;
+  const snap = await session.buildPrompt(type, applied, { isDryRun: true, forRequest: true });
+  const tokens = messageTokens(session);
+  const omitted = snap.result.omittedHistory;
+  const over = Math.max(0, promptTokens(session, snap) - (session.config.maxContext - session.config.maxTokens));
+  return { tokens: over + omitted.reduce((n, i) => n + tokens(applied[i]), 0), omitted: omitted.length };
+}
+
+/** Summarizing rounds at most before one request. */
+const OVERFLOW_ROUNDS = 3;
+
+/**
+ * Before a request is sent: one that does not fit in the context window is compressed first rather
+ * than sent with its oldest messages left out. The pending summary is applied; in automatic mode what
+ * comes before the request's turn is then summarized and replaces at once (a few rounds at most).
+ * Without that, or with too little left to summarize, the oldest messages are left out and the user told.
+ */
+async function compactOverflow(session: ChatSession, chat: ChatMessage[], type: GenerationType): Promise<void> {
+  const c = cmSettings().compression;
+  if (!c.enabled || peekState(session.header.chat_metadata).disabled || live.job) return;
+  // a dry run only near the limit
+  const rough = roughTokens(session, chat);
+  if (rough !== null && rough < (session.config.maxContext - session.config.maxTokens) * 0.8) return;
+  for (let round = 0; ; round++) {
+    const over = await overBudget(session, chat, type);
+    if (!over.tokens) return;
+    if (maybeApply(session, true)) continue;
+    const from = coverage(session.messages, peekState(session.header.chat_metadata)).boundary + 1;
+    const covered = region(session, from, requestBoundary(session.messages, chat));
+    if (!c.auto || round >= OVERFLOW_ROUNDS || !covered || covered.tokens < over.tokens) {
+      if (over.omitted) toast('warning', c.auto ? t`The request does not fit in the context window: its oldest ${over.omitted} messages are left out`
+        : t`The request does not fit in the context window: its oldest ${over.omitted} messages are left out. /compact summarizes them`);
+      return;
+    }
+    try {
+      const made = await compress({ auto: true, apply: true, request: [...chat] });
+      if (!made) return;
+      if (c.notify) toast('success', t`Compressed before sending: the summary replaced ${made.messages} messages (${fmtK(made.sourceTokens)} → ${fmtK(made.tokens)} tokens)`);
+    } catch (err) {
+      if (!isAbort(err)) toast('error', t`Compression before sending failed: ${(err as Error).message}`);
+      return;
+    }
+  }
+}
+
+/**
+ * Generation interceptor: apply a pending summary that is due, compress a request that does not fit,
+ * then leave out what the summary covers.
+ */
 export async function contextInterceptor(chat: ChatMessage[], _contextSize: number, _abort: unknown, type: string): Promise<void> {
   const session = st.session;
   if (!session) return;
   if (session.generating && type === 'normal') await compactStep(session, chat);
-  if (['normal', 'regenerate', 'swipe', 'continue'].includes(type)) maybeApply(session);
+  if (['normal', 'regenerate', 'swipe', 'continue'].includes(type)) {
+    maybeApply(session);
+    await compactOverflow(session, chat, type as GenerationType);
+  }
   syncInjection(session);
   const applied = applyCompression(session, chat);
   if (applied.chat !== chat) chat.splice(0, chat.length, ...applied.chat);

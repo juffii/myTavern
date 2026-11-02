@@ -106,7 +106,7 @@ export interface ShellResult { shell: string; code: number | null; stdout: strin
 export interface WorkspaceFile { path: string; size: number; mtime: number }
 
 export interface Bootstrap {
-  st: { available: boolean; dir: string; root: string };
+  st: { available: boolean; dir: string };
   settings: AppSettings;
   characters: CharacterSummary[];
   groups: ChatGroup[];
@@ -212,6 +212,12 @@ export const api = {
     const form = new FormData();
     form.append('file', file, name);
     return fetch('/api/characters/import', { method: 'POST', body: form }).then(r => json<{ avatar: string; name: string; hasBook: boolean }>(r));
+  }),
+  /** Import a card file over the card `avatar`: its file name and chats stay. */
+  reimportCharacter: tracked(avatar => ({ type: 'save', kind: 'character', name: avatar }), (avatar: string, file: Blob, name: string) => {
+    const form = new FormData();
+    form.append('file', file, name);
+    return fetch(`/api/characters/${enc(avatar)}/import`, { method: 'POST', body: form }).then(r => json<{ avatar: string; name: string; hasBook: boolean }>(r));
   }),
   duplicateCharacter: tracked(() => ({ type: 'create', kind: 'character' }), (avatar: string) => fetch(`/api/characters/${enc(avatar)}/duplicate`, { method: 'POST' }).then(r => json<{ avatar: string }>(r))),
   renameCharacter: tracked(avatar => ({ type: 'rename', kind: 'character', name: avatar }), (avatar: string, name: string, chats: boolean = false) => post(`/api/characters/${enc(avatar)}/rename`, { name, chats }).then(r => json<{ avatar: string; settings: AppSettings }>(r))),

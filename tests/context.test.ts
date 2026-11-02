@@ -6,7 +6,7 @@ import type { LLMMessage, LLMRequest, LLMStreamEvent } from '../src/core/llm/typ
 import type { Character, ChatMessage, Preset } from '../src/core/st/types';
 import { DEFAULT_SETTINGS, normalizeSettings, normalizeEntries, allPrompts, presetKey, presetBody, BUILTIN_PROMPTS, type PromptEntry } from '../src/core/context/settings';
 import {
-  applyPending, applySummary, chatState, cleanSummary, clearToolResults, compactionMessages, coverage, fingerprint, lastSettled, measure, peekState, renderPrompt, roundsAfter, settledBefore, undoApplied,
+  applyPending, applySummary, chatState, cleanSummary, clearToolResults, compactionMessages, coverage, fingerprint, lastSettled, measure, peekState, renderPrompt, requestBoundary, roundsAfter, settledBefore, undoApplied,
   NO_TOOLS_NOTE, SUMMARY_MESSAGE_ID, STATE_KEY, type ChatContextState, type Summary,
 } from '../src/core/context/compress';
 import { inlineProfile } from '../src/core/llm/connections';
@@ -212,6 +212,19 @@ describe('compression thresholds', () => {
     expect(settledBefore(chat, 'b1')).toBe(3);
     expect(settledBefore([...chat.slice(0, 6), stepOf('b2', 'B'), tool('b3', 'B'), replyOf('B')], 'b3')).toBe(6);
     expect(settledBefore(chat, 'missing')).toBe(-1);
+  });
+
+  it('ends a summary made before a request at the request’s own turn', () => {
+    const chat = chatOf(6);
+    // a new input; the copy a generation sends
+    expect(requestBoundary(chatOf(5), chatOf(5).map(m => ({ ...m })))).toBe(3);
+    // a swipe or regeneration sends the history before the reply; a continue, the reply it continues
+    expect(requestBoundary(chat, chat.slice(0, 5))).toBe(3);
+    expect(requestBoundary(chat, chat)).toBe(4);
+    // between tool steps: before the step's latest tool record
+    const tool: ChatMessage = { name: 'System', is_user: false, is_system: true, mes: '', extra: { tool_invocations: [{ id: 't', name: 'look', parameters: '{}', result: 'x' }], mytavern: { schemaVersion: 1, id: 'tool', responseId: 'r1' } } };
+    expect(requestBoundary([...chat, tool], [...chat, tool])).toBe(5);
+    expect(requestBoundary([], [])).toBe(-1);
   });
 });
 

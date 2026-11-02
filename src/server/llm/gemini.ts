@@ -17,7 +17,7 @@ const IMAGE_MODELS = ['gemini-2.0-flash-exp', 'gemini-2.0-flash-exp-image-genera
 const NO_SEARCH_MODELS = ['gemini-2.0-flash-lite', 'gemini-2.0-flash-lite-001', 'gemini-2.0-flash-lite-preview-02-05', 'gemini-robotics-er-1.5-preview'];
 const MEDIA_RESOLUTION: Record<string, string> = { low: 'media_resolution_low', high: 'media_resolution_high' };
 /** Gemini 3 needs a signature on replayed function calls; ST's bypass value stands in for a missing one. */
-const SKIP_SIGNATURE = 'skip_thought_signature_validator';
+export const SKIP_SIGNATURE = 'skip_thought_signature_validator';
 
 const isThinkingConfigModel = (m: string) => (/^gemini-2.5-(flash|pro)/.test(m) && !/-image(-preview)?$/.test(m)) || /^gemini-3[.\d]*-(flash|pro)/.test(m);
 const noSamplingModel = (m: string) => /gemini-3\.[678]-flash|gemini-3\.5-flash-lite/.test(m);
@@ -42,7 +42,7 @@ export function geminiThinking(model: string, effort: string | undefined, maxTok
 
 /** The thought signatures of a Gemini reply, kept as the message's reasoningSignature. */
 interface GeminiSignatures { gemini: { text?: string; calls?: Array<string | null> } }
-function signaturesOf(signature: string | undefined): GeminiSignatures['gemini'] | undefined {
+export function signaturesOf(signature: string | undefined): GeminiSignatures['gemini'] | undefined {
   if (!signature?.startsWith('{')) return undefined;
   try {
     const parsed = JSON.parse(signature) as Partial<GeminiSignatures>;

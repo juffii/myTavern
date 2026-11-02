@@ -201,16 +201,9 @@ export async function updateCharacterWith(name: string, updater: (c: any) => any
 export async function importRawCharacter(name: string, content: Blob): Promise<Response> {
   name = name.replace(/\.(?:png|json)$/, '');
   const existing = findCharacter(name);
-  if (existing) {
-    // replace in place: keep the file name, overwrite card + image
-    const res = await api.importCharacter(content, `${name}.png`);
-    const imported = await api.character(res.avatar);
-    await saveCharacter({ ...imported, avatar: existing.avatar });
-    await api.replaceCharacterImage(existing.avatar, content);
-    await api.deleteCharacter(res.avatar, false);
-  } else {
-    await api.importCharacter(content, `${name}.png`);
-  }
+  // an existing card is replaced in place: its file name and chats stay
+  if (existing) await api.reimportCharacter(existing.avatar, content, `${name}.png`);
+  else await api.importCharacter(content, `${name}.png`);
   await st.refreshCharacters();
   if (st.character && findCharacter(name)?.avatar === st.character.avatar) await st.refreshSession();
   return new Response(JSON.stringify({ ok: true }), { status: 200 });

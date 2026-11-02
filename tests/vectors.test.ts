@@ -45,7 +45,7 @@ function app() {
     setVectorKey: (source: string, key: string) => { if (key) keys[source] = key; else delete keys[source]; },
   };
   const a = new Hono();
-  registerVectorRoutes(a, settings as any, { dataDir: tmp, stRootDir: '', stDataDir: '' } as any);
+  registerVectorRoutes(a, settings as any, { dataDir: tmp, stDataDir: '' } as any);
   const call = async (route: string, body: unknown) => {
     const res = await a.request(`/api/vector/${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     return { status: res.status, json: await res.json() as any };

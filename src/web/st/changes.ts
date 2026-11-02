@@ -12,6 +12,8 @@ import { st } from './state';
 import { escapeHtml } from './util';
 import { t } from '../i18n';
 import { asWriteOwner, writeOwner } from './write-owner';
+import { messageContext } from '@core/st/history';
+import { syncSwipe } from '@core/st/chat';
 
 export const ROLLBACK_MODES: Array<[NonNullable<AppSettings['rollback']>, string]> = [
   ['ask', 'Always ask'],
@@ -189,8 +191,8 @@ async function askRollback(action: string, plan: RevertPlan): Promise<'revert' |
   const changed = plan.conflicts.filter(c => c.reason !== 'unsupported');
   const unsupported = plan.conflicts.filter(c => c.reason === 'unsupported');
   const lines = undoneLines(plan);
-  const html = `<h3>${t('Undo changes made by tools?')}</h3><div class="mt-rollback">
-    ${lines.length ? `<p>${t('Tools in the messages about to be dropped changed the following, which can be restored to how it was before those messages:')}</p>${list(lines)}` : `<p>${t('Nothing tools in the messages about to be dropped changed is still the way they left it.')}</p>`}
+  const html = `<h3>${t('Undo changes made by tools and scripts?')}</h3><div class="mt-rollback">
+    ${lines.length ? `<p>${t('Tools or scripts changed the following in the messages about to be dropped; it can be restored to how it was before those messages:')}</p>${list(lines)}` : `<p>${t('Nothing tools or scripts changed in the messages about to be dropped is still the way they left it.')}</p>`}
     ${changed.length ? `<p>${t`These ${changed.length} were changed again since (by hand or in another chat) and are kept as they are by default:`}</p>${list(changed.map(issueLine))}` : ''}
     ${unsupported.length ? `<p>${t('Cannot be undone automatically:')}</p>${list(unsupported.map(issueLine))}` : ''}
   </div>`;
@@ -264,4 +266,54 @@ export async function offerRollback(messages: ChatMessage[], opts: RollbackOptio
     toastr()?.error(t`Could not undo the changes: ${(err as Error).message}`);
     return false;
   }
+}
+
+// ---- scripts -----------------------------------------------------------------------------------
+
+const messageAt = (index: number) => {
+  const s = st.session!;
+  return s.messages[index < 0 ? s.messages.length + index : index];
+};
+
+/**
+ * Tavern Helper (myTavern): run `run` and record on a message (its shown swipe) what it changed in the
+ * chat's variables, character cards, world books and presets, so that regenerating, swiping or
+ * deleting the message undoes it like the changes of its tool calls. The variables are compared
+ * before and after, so changes others make to them meanwhile count too: keep `run` to the writes.
+ */
+export async function recordChanges<T>(messageId: number, run: () => T | Promise<T>): Promise<T> {
+  const s = st.session;
+  if (!s) throw new Error(t('No chat is open'));
+  if (!messageAt(messageId)) throw new RangeError(`There is no message ${messageId}`);
+  const call: AgentToolCall = { id: crypto.randomUUID(), name: 'script', args: {} };
+  const vars = () => s.header.chat_metadata.variables ?? {};
+  const before = structuredClone(vars());
+  try {
+    return await asWriteOwner(call, async () => run());
+  } finally {
+    const values = diffValues(before, vars());
+    if (values.length) recordChange(call, { resource: CHAT_VARS, type: 'edit', values });
+    const message = st.session === s ? messageAt(messageId) : undefined;
+    if (message && call.changes?.length) {
+      (messageContext(message).changes ??= []).push(...call.changes);
+      syncSwipe(message);
+      s.touch();
+    }
+  }
+}
+
+/**
+ * Tavern Helper (myTavern): undo what the tool calls of these messages changed and what scripts
+ * recorded on them, as myTavern does before it regenerates, swipes or deletes messages. With `ask`
+ * (the default) as the agent settings say (ask, always or never undo); without, undone at once.
+ * `swipes`: every swipe's changes, not only the shown one's. False when the user cancels.
+ */
+export async function rollbackChanges(messageIds: number[], { ask = true, swipes = false, action }: { ask?: boolean; swipes?: boolean; action?: string } = {}): Promise<boolean> {
+  if (!st.session) throw new Error(t('No chat is open'));
+  const messages = messageIds.map(messageAt).filter((m): m is ChatMessage => !!m);
+  if (ask) return offerRollback(messages, { action: action ?? t('continue'), swipes });
+  const changes = changesOf(messages, { swipes });
+  if (!changes.length) return true;
+  await applyRollback(changes, openChatVars(), false);
+  return true;
 }

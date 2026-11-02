@@ -1,0 +1,12 @@
+Card types and architecture.md
+Scale and layering.md
+Gameplay loops.md
+Numeric systems.md
+Narrative engines.md
+Worldbuilding.md
+NPC ecosystems.md
+Characterization.md
+Openings.md
+Prose style and clichés.md
+Constraining AI behavior.md
+Iteration and versions.md

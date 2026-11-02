@@ -12,9 +12,9 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import YAML from 'yaml';
 import type { Hono } from 'hono';
 import type { SettingsStore } from './settings';
 import type { ServerConfig } from './config';
@@ -88,27 +88,22 @@ const byIndex = (data: any[]) => [...data].sort((a, b) => a.index - b.index).map
 
 let pipelinePromise: Promise<{ model: string; run: (text: string) => Promise<number[]> }> | null = null;
 
-function transformersModel(config: ServerConfig): { model: string; autoDownload: boolean } {
-  let model = '', autoDownload = true;
-  try {
-    const file = path.join(config.stRootDir, 'config.yaml');
-    const yaml = fs.existsSync(file) ? YAML.parse(fs.readFileSync(file, 'utf8')) : null;
-    model = String(yaml?.extensions?.models?.embedding ?? '');
-    autoDownload = yaml?.extensions?.models?.autoDownload !== false;
-  } catch { /* ST's defaults */ }
-  return { model: model || 'Xenova/all-mpnet-base-v2', autoDownload };
-}
+/** ST's defaults for config.yaml extensions.models.embedding / autoDownload */
+const TRANSFORMERS = { model: 'Xenova/all-mpnet-base-v2', autoDownload: true };
 
 function transformersPipeline(config: ServerConfig) {
   return (pipelinePromise ??= (async () => {
-    if (!config.stRootDir) throw new VectorError('Local Transformers needs a SillyTavern install on this machine (stRootDir in config.json)', 'transformers_missing');
-    const dist = path.join(config.stRootDir, 'node_modules', 'sillytavern-transformers');
-    const entry = path.join(dist, 'src', 'transformers.js');
-    if (!fs.existsSync(entry)) throw new VectorError('The SillyTavern install has no sillytavern-transformers; run npm install in the ST folder first', 'transformers_missing');
+    let entry: string;
+    try {
+      entry = createRequire(import.meta.url).resolve('sillytavern-transformers');
+    } catch {
+      throw new VectorError('Local Transformers is not installed: run npm install in the myTavern folder', 'transformers_missing');
+    }
+    const dist = path.resolve(path.dirname(entry), '..', 'dist');
     const lib = await import(pathToFileURL(entry).href);
     lib.env.backends.onnx.wasm.numThreads = 1;
-    lib.env.backends.onnx.wasm.wasmPaths = path.join(dist, 'dist') + path.sep;
-    const { model, autoDownload } = transformersModel(config);
+    lib.env.backends.onnx.wasm.wasmPaths = dist + path.sep;
+    const { model, autoDownload } = TRANSFORMERS;
     // reuse a model ST already downloaded
     const stCache = config.stDataDir ? path.resolve(config.stDataDir, '..', '_cache') : '';
     const cacheDir = stCache && fs.existsSync(path.join(stCache, ...model.split('/'))) ? stCache : path.join(config.dataDir, '_cache');
@@ -198,7 +193,7 @@ export class Embedder {
 
   /** Model the index of a source is kept under (ST getModelScope). */
   async modelScope(source: string, s: SourceSettings): Promise<string> {
-    if (source === 'transformers') return transformersModel(this.config).model;
+    if (source === 'transformers') return TRANSFORMERS.model;
     if (source === 'custom') return s.model ? `${s.model}@${s.apiUrl}` : '';
     return s.model;
   }

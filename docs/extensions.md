@@ -34,7 +34,7 @@
 
 ## ST 模块导入
 
-扩展里 `import ... from '../../../../script.js'`、`'../../../extensions.js'`、`'../../../popup.js'` 这类对 ST 模块的导入，由服务端按本机 ST 源码的导出名生成同名模块，接到 myTavern 的实现上；`chat`、`this_chid`、`name2` 等 ST 中会变化的绑定在每个事件前刷新。myTavern 没有实现的导出仍能导入，调用时在控制台警告。`/lib.js` 直接使用 ST 编译好的库包（ST 未生成时退回 myTavern 自带的几个库）。
+扩展里 `import ... from '../../../../script.js'`、`'../../../extensions.js'`、`'../../../popup.js'` 这类对 ST 模块的导入，由服务端按 ST 源码的导出名（`src/server/st/modules.json`）生成同名模块，接到 myTavern 的实现上；`chat`、`this_chid`、`name2` 等 ST 中会变化的绑定在每个事件前刷新。myTavern 没有实现的导出仍能导入，调用时在控制台警告。`/lib.js` 与 ST 一样，由服务端把 ST 的 `lib.js` 和其中的库打包成一个模块。
 
 第三方扩展只能用到 myTavern 实现了的 ST 接口，深度依赖 ST 内部状态或界面的扩展可能部分失效，见 [compatibility.md](compatibility.md)。
 

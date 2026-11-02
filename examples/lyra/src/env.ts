@@ -8,6 +8,8 @@ interface ST {
   characters: Array<{ avatar: string; name: string; shallow?: boolean; data?: Character['data'] }>;
   characterId?: string;
   chatMetadata: Record<string, any>;
+  /** connectionManager: ST's connection profiles (the selected one is what a chat sends with) */
+  extensionSettings: { connectionManager?: { profiles: Array<{ id: string; name: string }>; selectedProfile: string | null } };
   getCharacters(): Promise<void>;
   writeExtensionField(characterId: number | string, key: string, value: unknown): Promise<void>;
   loadWorldInfo(name: string): Promise<WorldBook | null>;
@@ -45,7 +47,8 @@ interface ST {
 }
 
 export interface ShellResult { shell: string; code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted: boolean; ms: number }
-export interface PlaytestOptions { avatar: string; preset: string; greeting?: number; variables?: Record<string, unknown>; restart?: boolean }
+/** connection is a connection profile's id (default the one in use); worldbooks are global books to add (older versions ignore both) */
+export interface PlaytestOptions { avatar: string; preset: string; connection?: string; worldbooks?: string[]; greeting?: number; variables?: Record<string, unknown>; restart?: boolean }
 export interface PlaytestStart { greeting: string; greetings: number; variables: unknown; problems: string[]; fresh: boolean; turns: number }
 export interface PlaytestTurn {
   reply: string; reasoning: string; error: string | null; variablesBefore: unknown; variablesAfter: unknown;
@@ -68,7 +71,7 @@ interface Playtest {
   send(o: PlaytestOptions, text: string): Promise<PlaytestTurn>;
   preview(o: PlaytestOptions, text: string): Promise<PlaytestPreview>;
   close(): void;
-  status(): { key: [string, string, number]; turns: number } | null;
+  status(): { key: [string, string, number, string?, string[]?]; turns: number } | null;
 }
 
 interface Globals {

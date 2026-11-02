@@ -57,7 +57,7 @@ export function recordChange(call: AgentToolCall, change: Omit<ResourceChange, '
 }
 
 /**
- * The changes made by the tool calls of `messages`, oldest first. With `swipes`, the calls of every
+ * The changes made by the tool calls of `messages`, and those scripts recorded on them, oldest first. With `swipes`, the calls of every
  * swipe of a reply (it is going away whole), otherwise of the swipe shown.
  */
 export function changesOf(messages: ChatMessage[], { swipes = false } = {}): ResourceChange[] {
@@ -65,8 +65,8 @@ export function changesOf(messages: ChatMessage[], { swipes = false } = {}): Res
   const out: ResourceChange[] = [];
   for (const m of messages) {
     for (const extra of [m.extra, ...(swipes ? (m.swipe_info ?? []).map(i => i.extra) : [])]) {
-      for (const call of extra?.mytavern?.audit ?? []) {
-        for (const c of call.changes ?? []) if (!seen.has(c.id)) { seen.add(c.id); out.push(c); }
+      for (const c of [...(extra?.mytavern?.audit ?? []).flatMap(call => call.changes ?? []), ...(extra?.mytavern?.changes ?? [])]) {
+        if (!seen.has(c.id)) { seen.add(c.id); out.push(c); }
       }
     }
   }

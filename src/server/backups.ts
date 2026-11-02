@@ -30,7 +30,8 @@ export function pruneBackups(root: string, now = Date.now()): string[] {
       const m = e.isFile() && dir !== root ? STAMPED.exec(e.name) : null;
       if (!m || !(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4]) < now - KEEP_DAYS * DAY)) continue;
       try {
-        fs.rmSync(full, { force: true });
+        // not rmSync: on Windows, Node 24's rmSync aborts the whole process on a non-ASCII file name
+        fs.unlinkSync(full);
         removed.push(full);
       } catch { /* best effort */ }
     }

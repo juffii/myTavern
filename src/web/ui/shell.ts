@@ -103,7 +103,7 @@ function initDrawers(): void {
     if (toggle && drawer) toggleDrawer(drawer);
   });
   // ST closes unpinned drawers on any press outside them
-  const forbidden = ['#character_cross', '#avatar-and-name-block', '.popup', 'dialog', '#world_popup', '.ui-widget', '.text_pole', '#toast-container', '.select2-results', '#options', '#extensionsMenu', '.mt-modal', '#completion_prompt_manager_popup', '.select2-container', '#character_popup', '.th-dialog', '.jse-modal', '.jse-absolute-popup'];
+  const forbidden = ['#character_cross', '#avatar-and-name-block', '.popup', 'dialog', '#world_popup', '.ui-widget', '.text_pole', '#toast-container', '.select2-results', '#options', '#extensionsMenu', '.mt-modal', '#completion_prompt_manager_popup', '.select2-container', '#character_popup', '.th-dialog', '.jse-modal', '.jse-absolute-popup', '.mt-wi-menu'];
   document.documentElement.addEventListener('mousedown', ev => {
     const t = ev.target as HTMLElement;
     if (forbidden.some(sel => t.closest(sel))) return;

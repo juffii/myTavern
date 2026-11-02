@@ -31,6 +31,23 @@ function presetOf(preset: string): string {
   return name;
 }
 
+/** The connection profile to play with, by name; without one, the one in use. */
+function connectionOf(connection?: string): { id?: string; name: string } {
+  const cm = ctx().extensionSettings.connectionManager;
+  const name = String(connection ?? '').trim();
+  if (!name) return { name: cm?.profiles.find(p => p.id === cm.selectedProfile)?.name ?? 'the one in use' };
+  const all = cm?.profiles ?? [];
+  const hit = all.find(p => p.name === name) ?? all.find(p => p.name.toLowerCase() === name.toLowerCase());
+  if (!hit) throw new ToolError(`connection ${name} does not exist. Connections: ${all.map(p => p.name).join(', ') || '(none)'}`);
+  return { id: hit.id, name: hit.name };
+}
+
+function worldbooksOf(worldbooks?: string[]): string[] {
+  const names = (Array.isArray(worldbooks) ? worldbooks : []).map(w => String(w ?? '').replace(/^worldbooks\//, '').replace(/\/$/, '').trim()).filter(Boolean);
+  for (const name of names) if (!ctx().worldNames.includes(name)) throw new ToolError(`worldbook ${name} does not exist`);
+  return [...new Set(names)];
+}
+
 function variablesOf(yaml?: string): Record<string, unknown> | undefined {
   if (!yaml?.trim()) return undefined;
   let v: unknown;
@@ -49,9 +66,12 @@ function playtestApi() {
   return api;
 }
 
-interface PlayArgs { card: string; preset: string; greeting?: number; variables?: string; restart?: boolean }
-function optionsOf(a: PlayArgs): PlaytestOptions {
-  return { avatar: cardOf(a.card).avatar, preset: presetOf(a.preset), greeting: Math.max(0, Math.floor(Number(a.greeting ?? 0)) || 0), variables: variablesOf(a.variables), restart: !!a.restart };
+interface PlayArgs { card: string; preset: string; connection?: string; worldbooks?: string[]; greeting?: number; variables?: string; restart?: boolean }
+function optionsOf(a: PlayArgs): { o: PlaytestOptions; where: string } {
+  const connection = connectionOf(a.connection);
+  const o = { avatar: cardOf(a.card).avatar, preset: presetOf(a.preset), connection: connection.id, worldbooks: worldbooksOf(a.worldbooks), greeting: Math.max(0, Math.floor(Number(a.greeting ?? 0)) || 0), variables: variablesOf(a.variables), restart: !!a.restart };
+  const books = o.worldbooks.length ? `global worldbooks ${o.worldbooks.join(', ')}` : 'no global worldbooks';
+  return { o, where: `card ${a.card}, preset ${o.preset}, connection ${connection.name}, ${books}, greeting ${o.greeting}` };
 }
 
 // ---- variables ---------------------------------------------------------------------------------
@@ -130,8 +150,7 @@ async function saveRun(avatar: string, file: string, text: string, fresh: boolea
 
 async function playtestTool(a: PlayArgs & { input?: string }): Promise<string> {
   const api = playtestApi();
-  const o = optionsOf(a);
-  const where = `card ${a.card}, preset ${o.preset}, greeting ${o.greeting}`;
+  const { o, where } = optionsOf(a);
   if (!String(a.input ?? '').trim()) {
     const s = await api.start(o);
     const stat = statOf(s.variables);
@@ -204,12 +223,12 @@ function excerpts(p: PlaytestPreview, match: string): string[] {
 
 async function previewPrompt(a: PlayArgs & { input?: string; messages?: number[]; match?: string }): Promise<string> {
   const api = playtestApi();
-  const o = optionsOf(a);
+  const { o, where } = optionsOf(a);
   const input = String(a.input ?? '').trim() || '(continue)';
   const p = await api.preview(o, input);
-  const saved = await saveRun(o.avatar, 'preview.txt', `The next turn's prompt (${a.card}, preset ${o.preset}, greeting ${o.greeting}, ${p.turns} turns played, player input "${input}")\n\n${requestText(p.messages)}`, p.fresh);
+  const saved = await saveRun(o.avatar, 'preview.txt', `The next turn's prompt (${where}, ${p.turns} turns played, player input "${input}")\n\n${requestText(p.messages)}`, p.fresh);
   const lines = [
-    `The next turn's prompt (card ${a.card}, preset ${o.preset}, greeting ${o.greeting}, ${p.turns} turns played, player input "${clip(input, 60)}"; not sent)`,
+    `The next turn's prompt (${where}, ${p.turns} turns played, player input "${clip(input, 60)}"; not sent)`,
     ...outline(p),
     `[Activated entries] (${p.lore.length}) ${p.lore.join(', ') || 'none'}`,
     ...problemLines('Problems', p.problems),
@@ -284,6 +303,8 @@ const lines = (...parts: string[]) => parts.join('\n');
 const playParams = {
   card: { type: 'string', description: 'The character card, such as characters/<card>' },
   preset: { type: 'string', description: 'The preset to play with: the one the author plays this card with, not Lyra\'s own' },
+  connection: { type: 'string', description: 'The API connection profile to play with, by name: the one the author plays this card with; default the one in use (this chat\'s). Changes nothing outside the playtest' },
+  worldbooks: { type: 'array', items: { type: 'string' }, description: 'Global worldbooks the author plays this card with, besides the card\'s own; default none. Not your knowledge base' },
   greeting: { type: 'integer', description: 'Greeting number: 0 is the first message, 1 on are alternate greetings; default 0' },
   variables: { type: 'string', description: 'YAML merged into the greeting\'s variables at the start, such as the stat_data state to test; starts the playtest over' },
 };
@@ -293,14 +314,15 @@ export const PLAY_TOOLS = [
     name: 'playtest', run: playtestTool,
     format: (a: any) => `playtest ${a.card ?? ''}${a.input ? '' : ' (start)'}`,
     description: lines(
-      'Plays one turn of a card in a sandbox: a new, unsaved chat with the given preset, where the card\'s scripts, regexes, MVU and templates run as in play. Sends input as the player, waits for the reply and the variable update, and returns the reply, the variable changes, the activated entries, how many UIs rendered, errors, and the prompt cache compared with the previous turn (how much of the request stayed the same, and which entry the first difference came from).',
+      'Plays one turn of a card in a sandbox: a new, unsaved chat with the given preset, connection and global worldbooks, where the card\'s scripts, regexes, MVU and templates run as in play. Sends input as the player, waits for the reply and the variable update, and returns the reply, the variable changes, the activated entries, how many UIs rendered, errors, and the prompt cache compared with the previous turn (how much of the request stayed the same, and which entry the first difference came from).',
       '',
       'When to use: the card is playable and you need to see what the AI actually does — after writing or changing rules, output formats, variables or a UI. Play 2-3 turns; one turn shows little.',
       'Instead: preview_prompt (free) to see what would be sent; try_run for one regex, template or schema.',
       '',
       'Usage:',
       '- Each turn is a real AI request and costs money.',
-      '- The same card, preset and greeting continue from the last turn; another card, preset or greeting, variables, or restart start over. Without input it only starts, returning the greeting and the initial variables.',
+      '- The same card, preset, connection, worldbooks and greeting continue from the last turn; changing any of them, variables, or restart start over. Without input it only starts, returning the greeting and the initial variables.',
+      '- The preset, connection and worldbooks apply only inside the sandbox: the author\'s own setup and this chat stay as they are. Do not switch them with run_command for a playtest.',
       '- variables tests a state directly (a fight, affection 80) without playing up to it; write full paths, with every level under stat_data — a wrong level adds a new variable instead.',
       '- UIs that need clicks (an opening page, a character form) cannot be clicked: set the variables they would set and send the message they would send.',
       '- The result shows at most 12000 characters of the reply. The whole turn — the full reply, reasoning, variables before and after, and the request sent — is saved to workspace/playtest/<card>/turn-N.txt: read or search it before concluding anything about what the result does not show (such as whether an update block is complete).',
@@ -312,7 +334,7 @@ export const PLAY_TOOLS = [
     name: 'preview_prompt', run: previewPrompt,
     format: (a: any) => `preview_prompt ${a.card ?? ''}`,
     description: lines(
-      'Shows the prompt the next turn would send, without sending it (free). It shares playtest\'s sandbox: the same card, preset and greeting continue its progress. Entry activation, EJS, macros, regexes and script injections run as in play.',
+      'Shows the prompt the next turn would send, without sending it (free). It shares playtest\'s sandbox: the same card, preset, connection, worldbooks and greeting continue its progress. Entry activation, EJS, macros, regexes and script injections run as in play.',
       '',
       'When to use: after changing where or how entries are activated, to check what is in the prompt and where; to see what an EJS branch or the variable list renders to in place.',
       '',
@@ -339,7 +361,7 @@ export const PLAY_TOOLS = [
     description: lines(
       'Runs slash commands (STscript) in the app and returns the result.',
       '',
-      'When to use: settings-like things: switching the preset (/preset), switching global worldbooks (/world), reading or setting variables, running Quick Replies. Command syntax: the knowledge base [STscript] entries.',
+      'When to use: settings-like things: switching the preset (/preset), switching global worldbooks (/world), reading or setting variables, running Quick Replies. Command syntax: the knowledge base STscript/ entries.',
       '',
       '- Commands start with /; join several with |.',
       '- Switching the author\'s preset or global worldbooks changes their setup: say so, and switch back when you are done unless they want it kept.',

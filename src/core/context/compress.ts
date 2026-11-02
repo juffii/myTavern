@@ -284,6 +284,19 @@ export function settledBefore(chat: ChatMessage[], recordId: string | undefined)
   return chat.findLastIndex((m, i) => i < at && isDepthMessage(m, chat));
 }
 
+/**
+ * The last message a summary made before sending `request` (the chat a generation is about to send,
+ * a copy of `chat`) covers: everything before the request's own turn (its input, or the reply it
+ * continues); between two tool steps, everything before the step's latest tool record.
+ */
+export function requestBoundary(chat: ChatMessage[], request: ChatMessage[]): number {
+  const last = request.findLast(m => isDepthMessage(m, request));
+  if (last?.extra?.tool_invocations?.length) return settledBefore(chat, idOf(last));
+  const depth = request.flatMap((m, i) => (isDepthMessage(m, request) ? [i] : []));
+  const turn = depthUnits(depth, i => request[i]).at(-1)?.[0];
+  return turn === undefined ? -1 : settledBefore(chat, idOf(request[turn]));
+}
+
 /** Model replies after chat index `after` (a response with tool steps counts once). */
 export function roundsAfter(chat: ChatMessage[], after: number): number {
   const depth = chat.flatMap((m, i) => (i > after && isDepthMessage(m, chat) ? [i] : []));

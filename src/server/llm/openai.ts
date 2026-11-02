@@ -4,6 +4,7 @@ import { hashString, messageKey } from '../../core/context/cache';
 import { nativeCacheBreakpoints, recognizeCacheRule, routerAutoCache, routerCacheBreakpoints } from '../../core/context/cache-rules';
 import { identifyConnection } from '../../core/llm/connection-id';
 import { OPENROUTER_WEBSITE_MODEL, openRouterRouting } from '../../core/llm/connections';
+import { SKIP_SIGNATURE, signaturesOf } from './gemini';
 import { errorText, readSSE } from './sse';
 
 /** Content with an Anthropic-style cache breakpoint on its last text part (OpenRouter: Claude, Gemini, Qwen). */
@@ -100,9 +101,48 @@ function audioPart(part: Record<string, any>): Record<string, any> {
   return { type: 'input_audio', input_audio: { format: ({ 'audio/mpeg': 'mp3', 'audio/wav': 'wav' } as Record<string, string>)[mime] ?? 'mp3', data } };
 }
 
-/** Interleaved Thinking: whether the reasoning of the tool-calling turn at `i` goes back (those after the last user message). */
+/**
+ * A reply's thinking text as its service takes it back: most read `reasoning_content`; Groq's field is
+ * `reasoning`, Mistral's a thinking chunk in the content. Gemini goes by its signatures alone, and xAI's
+ * Chat Completions have no field for it (its reasoning is in the Responses API only).
+ */
+function putReasoning(out: Record<string, unknown>, service: string, reasoning: string): void {
+  if (service === 'google' || service === 'xai') return;
+  if (service === 'groq') out.reasoning = reasoning;
+  else if (service === 'mistral') {
+    const content = out.content as string | Array<Record<string, any>>;
+    out.content = [{ type: 'thinking', thinking: [{ type: 'text', text: reasoning }] }, ...(typeof content === 'string' ? (content ? [{ type: 'text', text: content }] : []) : content)];
+  } else out.reasoning_content = reasoning;
+}
+
+/**
+ * Services that read the thinking of every earlier turn in a request with tools, and want the field on
+ * each tool call: DeepSeek (400 without it), Kimi K2.7 and K3. K2.6 and the rest forget earlier turns' by themselves.
+ */
+const keepsAllThinking = (service: string, model: string) => service === 'deepseek' || (service === 'moonshot' && /kimi-k(?:3|2\.7)/i.test(model));
+
+/** Qwen reads the thinking handed back only with `preserve_thinking`, on the models Alibaba documents it for. */
+const preservesThinking = (service: string, model: string) => service === 'alibaba' && /qwen(?:3\.[6-9]|[4-9])|kimi/i.test(model);
+
+/** The tool call's thought signature through Gemini's OpenAI endpoint (a proxy of it too); Gemini 3 wants one on each call of the turn. */
+function geminiCallFields(m: LLMMessage, index: number, service: string, model: string): Record<string, unknown> {
+  const signature = signaturesOf(m.reasoningSignature)?.calls?.[index] ?? (service === 'google' && /gemini-3/.test(model) ? SKIP_SIGNATURE : undefined);
+  return signature ? { extra_content: { google: { thought_signature: signature } } } : {};
+}
+
+/** Mistral's content while it thinks: a list of thinking and text chunks. */
+function contentChunks(content: unknown): LLMStreamEvent[] {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((c: any): LLMStreamEvent[] => {
+    if (c?.type === 'text' && c.text) return [{ type: 'text', delta: c.text }];
+    if (c?.type !== 'thinking') return [];
+    return (Array.isArray(c.thinking) ? c.thinking : []).filter((t: any) => t?.text).map((t: any): LLMStreamEvent => ({ type: 'reasoning', delta: t.text }));
+  });
+}
+
+/** Interleaved Thinking: whether the reasoning of the tool-calling turn at `i` goes back (those after the last user message, or all). */
 function toolReasoningEligible(req: LLMRequest, i: number): boolean {
-  return req.tool_reasoning !== 'disabled' && i > req.messages.findLastIndex(m => m.role === 'user');
+  return req.tool_reasoning === 'all' || (req.tool_reasoning !== 'disabled' && i > req.messages.findLastIndex(m => m.role === 'user'));
 }
 
 /**
@@ -135,6 +175,8 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
   // OpenAI's own boundaries (first 2 + last 50) use prompt_cache_breakpoint; other explicit caches cache_control
   const modern = rule.breakpoints === 'first-last' && rule.adapterSupported !== false;
   const breakpoints = new Set(modern ? nativeCacheBreakpoints({ ...rule, mode: 'explicit' }, req.messages) : routerCacheBreakpoints(rule, req.messages));
+  const keepsAll = keepsAllThinking(service, model);
+  const replayAll = keepsAll && !!req.tools?.length && req.tool_reasoning !== 'disabled';
   const mapped = req.messages.map((m, i) => {
     // a tool message is text only: its pictures follow the step's results as a user message (below)
     const content = m.role === 'tool' ? m.content ?? '' : m.blocks?.map(b => {
@@ -144,15 +186,22 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
     const out: Record<string, unknown> = { role: m.role, content: breakpoints.has(i) ? withCacheControl(content, modern ? { mode: 'explicit' } : cacheControl, modern ? 'prompt_cache_breakpoint' : 'cache_control') : content };
     if (m.name && m.role !== 'tool') out.name = m.name;
     if (m.tool_calls?.length) {
-      out.tool_calls = m.tool_calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } }));
+      out.tool_calls = m.tool_calls.map((c, index) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments }, ...geminiCallFields(m, index, service, model) }));
       // thinking models need the reasoning of tool-calling turns echoed back: OpenRouter as its signed
-      // reasoning_details (Claude rejects a tool turn without its thinking), DeepSeek as reasoning_content
-      if (toolReasoningEligible(req, i)) {
+      // reasoning_details (Claude rejects a tool turn without its thinking), the others as putReasoning says
+      if (toolReasoningEligible(req, i) || replayAll) {
         const details = reasoningDetails(m.reasoningSignature);
         const reasoning = m.reasoning || borrowedReasoning(req, i);
         if (details) out.reasoning_details = details;
-        else if (reasoning) out.reasoning_content = reasoning;
+        else if (reasoning) putReasoning(out, service, reasoning);
       }
+      // ST addReasoningContentToToolCalls: a turn whose thinking is gone goes with an empty one
+      if (keepsAll && !out.reasoning_content) out.reasoning_content = '';
+    } else if (m.role === 'assistant') {
+      // a reply's signed reasoning (ST: Gemini through OpenRouter); with All Messages its reasoning text too
+      const details = reasoningDetails(m.reasoningSignature);
+      if (details) out.reasoning_details = details;
+      else if ((req.tool_reasoning === 'all' || replayAll) && m.reasoning) putReasoning(out, service, m.reasoning);
     }
     if (m.role === 'tool') out.tool_call_id = m.tool_call_id;
     return out;
@@ -191,6 +240,7 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
   if (modern && profile.cacheMode && profile.cacheMode !== 'auto') body.prompt_cache_options = { mode: rule.mode, ttl: '30m' };
   if (long === 'openai') body.prompt_cache_retention = '24h';
   if (long === 'moonshot') body.prompt_cache_options = { mode: 'implicit', ttl: '1h' };
+  if (preservesThinking(service, model) && messages.some(m => m.reasoning_content)) body.preserve_thinking = true;
   if (body.stream && rule.streamUsage && rule.adapterSupported !== false) body.stream_options = { include_usage: true };
   if (openrouter) {
     // ST chat-completions.js: OpenRouter's own samplers and transforms
@@ -242,8 +292,11 @@ export async function* streamOpenAI(profile: ConnectionProfile, key: string | nu
     const j: any = await res.json();
     const msg = j.choices?.[0]?.message ?? {};
     if (msg.reasoning_content || msg.reasoning) yield { type: 'reasoning', delta: msg.reasoning_content ?? msg.reasoning };
+    const calls = (msg.tool_calls ?? []).map((c: any) => c.extra_content?.google?.thought_signature ?? null);
     if (Array.isArray(msg.reasoning_details) && msg.reasoning_details.length) yield { type: 'signature', delta: JSON.stringify(msg.reasoning_details) };
-    if (msg.content) yield { type: 'text', delta: msg.content };
+    else if (calls.some(Boolean)) yield { type: 'signature', delta: JSON.stringify({ gemini: { calls } }) };
+    if (typeof msg.content === 'string' && msg.content) yield { type: 'text', delta: msg.content };
+    yield* contentChunks(msg.content);
     for (const [i, c] of (msg.tool_calls ?? []).entries()) yield { type: 'tool_call', index: i, id: c.id, name: c.function?.name, argsDelta: c.function?.arguments };
     if (j.usage) yield usageEvent(j.usage, j.model);
     yield { type: 'done', finishReason: j.choices?.[0]?.finish_reason };
@@ -253,6 +306,7 @@ export async function* streamOpenAI(profile: ConnectionProfile, key: string | nu
   let finish: string | undefined;
   let inThink = false;
   const details = new Map<number, Record<string, any>>();
+  const callSignatures: Array<string | null> = [];
   for await (const ev of readSSE(res.body, signal)) {
     if (ev.data === '[DONE]') break;
     let j: any;
@@ -270,6 +324,7 @@ export async function* streamOpenAI(profile: ConnectionProfile, key: string | nu
     const reasoning = delta.reasoning_content ?? delta.reasoning ?? delta.thinking;
     if (typeof reasoning === 'string' && reasoning) yield { type: 'reasoning', delta: reasoning };
     mergeReasoningDetails(details, delta.reasoning_details);
+    yield* contentChunks(delta.content);
     if (typeof delta.content === 'string' && delta.content) {
       // providers that inline <think> blocks in content
       let text: string = delta.content;
@@ -290,6 +345,7 @@ export async function* streamOpenAI(profile: ConnectionProfile, key: string | nu
       if (text) yield { type: 'text', delta: text };
     }
     for (const tc of delta.tool_calls ?? []) {
+      if (tc.extra_content?.google?.thought_signature) callSignatures[tc.index ?? 0] = tc.extra_content.google.thought_signature;
       yield { type: 'tool_call', index: tc.index ?? 0, id: tc.id, name: tc.function?.name, argsDelta: tc.function?.arguments };
     }
     if (choice?.finish_reason) finish = choice.finish_reason;
@@ -297,6 +353,7 @@ export async function* streamOpenAI(profile: ConnectionProfile, key: string | nu
   }
   // the whole reasoning_details travel as the signature, so the next tool step can hand them back
   if (details.size) yield { type: 'signature', delta: JSON.stringify([...details.entries()].sort((a, b) => a[0] - b[0]).map(([, d]) => d)) };
+  else if (callSignatures.length) yield { type: 'signature', delta: JSON.stringify({ gemini: { calls: Array.from(callSignatures, s => s ?? null) } }) };
   yield { type: 'done', finishReason: finish };
 }
 

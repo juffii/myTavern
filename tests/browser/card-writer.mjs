@@ -75,7 +75,7 @@ try {
   has(await call('list_files', { path: 'worldbooks/测试书', match: '人' }), '2 entries, 1 match\n人物.txt selective', 'match');
   has(await call('list_files', { path: 'worldbooks/测试书', match: '人|世界' }), '2 entries, 2 match', 'match either name');
   has(await call('list_files', { path: 'worldbooks/Lyra' }), `${built.world.length} entries`, 'own worldbook');
-  has(await call('read_file', { path: 'worldbooks/Lyra/[MVU] Schema.txt' }), 'registerMvuSchema', 'read a doc');
+  has(await call('read_file', { path: 'worldbooks/Lyra/MVU/Schema.md' }), 'registerMvuSchema', 'read a doc');
   // EJS source the tools read stays source when the chat is sent; ordinary messages are still templates
   assert.deepEqual(await page.evaluate(async () => {
     const c = window.SillyTavern.getContext();
@@ -83,7 +83,7 @@ try {
     await c.eventSource.emit(c.eventTypes.CHAT_COMPLETION_SETTINGS_READY, data);
     return data.messages.map(m => m.content);
   }), ["<%= 1 + 1 %><% await getwi('没有这个条目') %>", '2']);
-  has(await call('read_file', { path: 'worldbooks/Lyra/[MVU] Schema.txt', limit: 3 }), 'not read: continue with offset: 4', 'partial read says what is left');
+  has(await call('read_file', { path: 'worldbooks/Lyra/MVU/Schema.md', limit: 3 }), 'not read: continue with offset: 4', 'partial read says what is left');
   has(await call('list_files', { path: 'presets/Lyra' }), 'Lyra.txt', 'own preset');
 
   // read-before-write, edit, settings
@@ -174,6 +174,45 @@ try {
   book = await get('/api/worlds/测试书');
   assert.deepEqual(book.entries[1].mytavern, { lifecycle: 'persistent' });
 
+  // worldbook folders: nested paths, moving entries and whole folders
+  has(await call('write_file', { path: 'worldbooks/测试书/地点/城镇/酒馆.txt', content: '---\nstrategy: { type: selective, keys: [酒馆] }\n---\n热闹的酒馆' }), 'Created worldbooks/测试书/地点/城镇/酒馆.txt', 'entry in nested folders');
+  has(await call('list_files', { path: 'worldbooks/测试书' }), '地点/ 1\n  城镇/ 1\n    酒馆.txt selective', 'nested listing');
+  book = await get('/api/worlds/测试书');
+  assert.deepEqual(Object.values(book.entries).find(e => e.comment === '酒馆').mytavern, { folder: '地点/城镇' });
+  has(await call('move_file', { from: 'worldbooks/测试书/人物.txt', to: 'worldbooks/测试书/地点/人物.txt' }), 'Moved to 地点/人物.txt', 'entry into a folder');
+  has(await call('move_file', { from: 'worldbooks/测试书/地点', to: 'worldbooks/测试书/世界/地点' }), 'Moved the folder with its 2 entries to 世界/地点/', 'move a folder');
+  assert.equal(await call('read_file', { path: 'worldbooks/测试书/世界/地点/人物.txt' }), '---\nstrategy:\n  type: selective\n  keys: [阿明, 猎人]\nlifecycle: persistent\n---\n阿明是猎人', 'a moved entry keeps its settings');
+  has(await call('move_file', { from: 'worldbooks/测试书/世界', before: 'worldbooks/测试书/世界观.txt' }), 'Reordered', 'folder in front of an entry');
+  has(await call('list_files', { path: 'worldbooks/测试书' }), 'entries\n世界/ 2\n  地点/ 2\n    城镇/ 1\n      酒馆.txt', 'folder first');
+  has(await call('move_file', { from: 'worldbooks/测试书/世界/地点/人物.txt', before: 'worldbooks/测试书/世界观.txt' }), 'before must be in the folder', 'before in another folder');
+  await page.evaluate(() => window.TavernHelper.updateWorldbookWith('测试书', wb => wb));
+  book = await get('/api/worlds/测试书');
+  assert.deepEqual(book.entries[1].mytavern, { lifecycle: 'persistent', folder: '世界/地点' }, 'Tavern Helper keeps the folder');
+  has(await call('move_file', { from: 'worldbooks/测试书/世界/地点/人物.txt', to: 'worldbooks/测试书/人物.txt' }), 'Moved to 人物.txt', 'back to the top level');
+  has(await call('delete_file', { path: 'worldbooks/测试书/世界/地点/城镇/酒馆.txt' }), 'Deleted', 'delete the last entry of a folder');
+  assert(!(await call('list_files', { path: 'worldbooks/测试书' })).includes('世界/'), 'a folder without entries is gone');
+  // the extension is the entry's type, kept in its title; .txt is left off
+  has(await call('write_file', { path: 'worldbooks/测试书/结构.json', content: '---\nstrategy: { type: constant }\n---\n{"hp": 1,}' }), 'is not valid JSON', 'a .json entry is checked');
+  book = await get('/api/worlds/测试书');
+  assert(Object.values(book.entries).some(e => e.comment === '结构.json'), 'the title keeps .json');
+  has(await call('move_file', { from: 'worldbooks/测试书/结构.json', to: 'worldbooks/测试书/结构.yaml' }), 'Moved to 结构.yaml', 'renaming changes the type');
+  has(await call('list_files', { path: 'worldbooks/测试书' }), '结构.yaml constant', 'listed with its type');
+  has(await call('delete_file', { path: 'worldbooks/测试书/结构.yaml' }), 'Deleted', 'delete the typed entry');
+  // a picture of the workspace becomes an image entry: read_file shows it, its content is the caption
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+  fs.mkdirSync(path.join(fixture, 'app', 'workspace'), { recursive: true });
+  fs.writeFileSync(path.join(fixture, 'app', 'workspace', '地图.png'), pngBytes);
+  has(await call('move_file', { from: 'workspace/地图.png', to: 'worldbooks/测试书/地图.png' }), 'an image entry', 'a workspace picture into a book');
+  assert(!fs.existsSync(path.join(fixture, 'app', 'workspace', '地图.png')), 'the picture left the workspace');
+  has(await call('list_files', { path: 'worldbooks/测试书' }), '地图.png image 0 KB', 'listed as an image');
+  has(JSON.stringify(await call('read_file', { path: 'worldbooks/测试书/地图.png' })), 'data:image/png;base64,', 'read_file shows the picture');
+  has(await call('write_file', { path: 'worldbooks/测试书/地图.png', content: '---\nstrategy: { type: selective, keys: [地图] }\n---\n王国地图' }), 'Replaced', 'write the caption');
+  book = await get('/api/worlds/测试书');
+  const mapEntry = Object.values(book.entries).find(e => e.comment === '地图.png');
+  assert.equal(mapEntry.content, '王国地图');
+  assert(mapEntry.mytavern.image.startsWith('data:image/png;base64,'), 'the picture is kept when the caption is written');
+  has(await call('delete_file', { path: 'worldbooks/测试书/地图.png' }), 'Deleted', 'delete the image entry');
+
   // presets
   has(await call('write_file', { path: 'presets/Default/尾部提醒.txt', content: '---\nposition: { type: in_chat, depth: 0 }\nlifecycle: persistent\n---\n记得用工具。' }), 'Created', 'new prompt');
   await page.evaluate(() => window.TavernHelper.updatePresetWith('Default', p => p));
@@ -187,7 +226,7 @@ try {
   // search: text or /regex/, a card brings its bound book along
   has(await call('search', { pattern: '阿明', path: 'worldbooks/测试书' }), 'worldbooks/测试书/人物.txt', 'search a book');
   has(await call('search', { pattern: '/猎人$/', path: 'characters/测试卡' }), 'worldbooks/测试书/人物.txt\n  7: 阿明是猎人', 'search a card with its book');
-  has(await call('search', { pattern: 'registerMvuSchema', path: 'worldbooks/Lyra' }), 'worldbooks/Lyra/[MVU] Schema.txt', 'search the knowledge base');
+  has(await call('search', { pattern: 'registerMvuSchema', path: 'worldbooks/Lyra' }), 'worldbooks/Lyra/MVU/Schema.md', 'search the knowledge base');
   has(await call('search', { pattern: '没有这段文字' }), 'was not found', 'search everything');
 
   // append: a long file written in parts

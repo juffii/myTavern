@@ -14,18 +14,21 @@ src/core/          与运行环境无关的引擎
   macros/          宏
   stscript-*.ts    STscript 解析与命令元数据
 src/server/        Hono 服务
-  index.ts         路由；在 ST 的路径上提供 ST 的静态资源和扩展导入的 ST 模块
+  index.ts         路由；在 ST 的路径上提供扩展导入的 ST 模块
   stdata.ts        ST 格式的用户数据目录读写
   library.ts       myTavern 的库：ST 的角色卡、世界书、预设只读叠加在下层
   settings.ts      myTavern 设置与密钥
   llm/             LLM 代理：OpenAI 兼容 / Anthropic / Gemini / 模拟
   shell.ts         本机命令与工作区
   extensions.ts    第三方扩展的发现与 Git 安装／更新／删除
+  st/              取自所跟随 ST 版本的文件：模块导出名、lib.js、constants.js、模型列表
   vectors.ts、sprites.ts、usage.ts、pricing.ts、tokenizers.ts、backups.ts …
 src/web/st/        ST 兼容层：页面状态、事件、消息渲染、斜杠命令、SillyTavern.getContext、
                    快速回复、主题、权限、试玩沙盒
 src/web/st/th/     酒馆助手移植
 src/web/st/ejs/    提示词模板移植
+src/web/styles/    ST 的页面样式（index.ts 按 ST 的顺序引入）
+src/web/locales/   ST 的语言文件
 src/web/ui/        React 面板（以 portal 渲染进 index.html 里 ST 结构的抽屉）和页面外壳
 src/web/strings/   ST 语言文件里没有的界面文字
 examples/lyra/     写卡助手 Lyra，见 lyra.md
@@ -65,10 +68,22 @@ npm run test:browser:all -- regex vectors   # 只运行指定的几个
 | `npx tsx scripts/dump-prompt.ts "角色.png" "预设名"` | 打印某张卡的完整 prompt（直接读取 `ST_DATA_DIR` 指向的 ST 数据目录） |
 | `npx tsx scripts/check-cache-rules.ts` | 检查缓存规则的官方文档变化，见 [prompt-caching.md](prompt-caching.md#规则维护) |
 | `node --import tsx scripts/update-model-pricing.ts` | 刷新离线模型价格目录 |
-| `npx tsx scripts/check-tokenizers.ts` | 将 OpenAI 编码与 ST 安装的 tiktoken 对比 |
+| `npx tsx scripts/check-tokenizers.ts <ST 目录>` | 将各 tokenizer 与 ST 安装中的 tiktoken 和模型文件对比 |
+| `npx tsx scripts/sync-st.ts <ST 目录>` | 从 ST 同步样式、图片与提示音、语言文件、模块导出名、`lib.js`、`constants.js` 和模型列表，见下文 |
 | `node scripts/sync-stscript-metadata.mjs <ST 目录>` | 从 ST 源码同步 STscript 命令元数据 |
 | `scripts/bin/mt-eval` | 在只读页面里运行代码，见 [agent.md](agent.md#mt-eval) |
 | `npx tsx examples/lyra/build.ts [--install]` | 构建 Lyra，见 [lyra.md](lyra.md) |
+
+## 跟进 SillyTavern 版本
+
+myTavern 运行时不读取 SillyTavern 的安装，页面用到的 ST 文件取自一个固定的 ST 版本（记录在 `src/server/st/modules.json` 的 `version`）：
+
+- `scripts/sync-st.ts` 写入：`src/web/styles/` 里 ST 的样式（`index.ts` 除外）、`public/img/`、`public/sounds/`、`src/web/locales/`、`src/web/st/select2-search-placeholder.js`，以及 `src/server/st/` 里的 `modules.json`、`lib.js`、`constants.js`、`models.json`。
+- ST 以文件形式附带的库使用同一版本的 npm 包：jQuery、jQuery UI、jquery.transit、Touch Punch（RWAP）、toastr、select2、toolcool-color-picker、Font Awesome，字体用 `@fontsource/noto-sans` 和 `@fontsource/noto-sans-mono`。
+- `/lib.js` 由服务端在首次请求时用 esbuild 打包 `src/server/st/lib.js`（ST 启动时用 webpack 打包同一文件），其中的库是 `package.json` 的依赖。
+- ST 随源码附带的 tokenizer 文件在首次用到时从 GitHub 上该版本的 ST 下载到 `data/_cache/tokenizers/`。
+
+跟进新版本时，用新版 ST 运行 `sync-st.ts` 和 `sync-stscript-metadata.mjs`，按 ST 的 `package.json` 更新上述 npm 包，并核对 `src/web/styles/index.ts` 的引入顺序与 ST 的 `index.html` 一致。
 
 ## 环境变量
 
@@ -76,7 +91,7 @@ npm run test:browser:all -- regex vectors   # 只运行指定的几个
 
 | 变量 | 作用 |
 |---|---|
-| `ST_DATA_DIR` / `ST_ROOT_DIR` | ST 用户数据目录 / 安装目录 |
+| `ST_DATA_DIR` | ST 用户数据目录 |
 | `MYTAVERN_DATA_DIR` | myTavern 数据目录 |
 | `MYTAVERN_PORT` | 端口（`0` 为随机） |
 | `MYTAVERN_AUTH=off` | 忽略 `config.json` 的访问密码 |
@@ -98,4 +113,4 @@ npm run test:browser:all -- regex vectors   # 只运行指定的几个
 | `vectors/` | 向量索引 |
 | `workspace/` | AI 工具的工作区 |
 | `logs/generations/` | 每次生成的完整 prompt 与回复 |
-| `_cache/` | 下载的 tokenizer 等缓存 |
+| `_cache/` | 下载的 tokenizer、缩略图等缓存 |

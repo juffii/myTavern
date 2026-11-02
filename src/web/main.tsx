@@ -1,5 +1,8 @@
 // first: a play-test's sandboxed app guards its requests before any other module runs
 import './st/sandbox-guard';
+// then SillyTavern's page libraries and stylesheets, as its index.html loads them before its scripts
+import './st/page-libs';
+import './styles';
 import { createRoot } from 'react-dom/client';
 import './ui/mytavern.css';
 import { App } from './ui/App';

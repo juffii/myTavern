@@ -10,6 +10,7 @@ import { RegexPlacement } from '../st/types';
 import { substituteMacros, escapeRegexMacro, type MacroEnv, type MacroChatInfo } from '../macros/engine';
 import { applyRegexScripts, type RegexMacroHooks } from '../regex';
 import { checkWorldInfo, type LoreBookRef, type WIScanSettings, type WIScanResult } from '../worldinfo/scan';
+import { entryImage } from '../worldinfo/file-types';
 import { countTokens, getTokenizerModel } from '../tokens';
 import type { VariableStore } from '../vars';
 import { swipeIndex } from '../st/chat';
@@ -27,8 +28,24 @@ export interface ScriptInjection {
   should_scan?: boolean;
 }
 
+/** ST power_user.reasoning: the reasoning template and Add to Prompts */
+export interface PromptReasoningSettings {
+  addToPrompts: boolean;
+  maxAdditions: number;
+  prefix: string;
+  suffix: string;
+  separator: string;
+}
+
 export interface AssembleInput {
   groupNames?: string[];
+  promptReasoning?: PromptReasoningSettings;
+  /**
+   * Stored reasoning sent back natively with the history's replies. all: every reply's (Interleaved Thinking
+   * All Messages), signedOnly where the API takes only signed thinking (Claude); signatures: the replies'
+   * signatures (ST isReasoningSignatureSupported: Google, Gemini through OpenRouter).
+   */
+  replayReasoning?: { all?: boolean; signedOnly?: boolean; signatures?: boolean };
   reuseConditional?: string[];
   type: GenerationType;
   character: Character;
@@ -242,6 +259,37 @@ export function assemble(input: AssembleInput): AssembleResult {
   };
   const unitOf = new Map(depths.units.flatMap((unit, u) => unit.map(i => [i, u] as const)));
   const core = depths.units.flat().map(i => ({ m: chat[i], i }));
+  // Stored reasoning goes back natively for the current turn (tool steps after the latest user message);
+  // earlier replies' with All Messages. Signatures only to the model and API that made them.
+  const replay = input.replayReasoning ?? {};
+  const lastUser = chat.findLastIndex(m => m.is_user && !m.is_system);
+  const otherModel = (m: ChatMessage) => !!((input.model && m.extra?.model && m.extra.model !== input.model) || (input.api && m.extra?.api && m.extra.api !== input.api));
+  const storedReasoning = (m: ChatMessage) => (typeof m.extra?.reasoning === 'string' && m.extra.reasoning ? m.extra.reasoning : undefined);
+  const signatureOf = (m: ChatMessage) => (!otherModel(m) && typeof m.extra?.reasoning_signature === 'string' && m.extra.reasoning_signature ? m.extra.reasoning_signature : undefined);
+  const sentNatively = (m: ChatMessage) => !!replay.all && !!storedReasoning(m) && (!replay.signedOnly || !!signatureOf(m));
+  // ST PromptReasoning: from the newest message back, the stored reasoning goes before the text in the
+  // reasoning template, for at most max_additions messages; a continued message always takes its own.
+  // A continued reply with no text yet would continue the reasoning itself, which is not supported.
+  const reasoningPrefix = new Map<number, string>();
+  const pr = input.promptReasoning;
+  if (pr) {
+    let added = 0;
+    for (let k = core.length - 1; k >= 0; k--) {
+      const { m, i } = core[k];
+      const isPrefix = isContinue && k === core.length - 1;
+      if (!isPrefix && (!pr.addToPrompts || added >= pr.maxAdditions)) break;
+      // in group chats, only the reasoning of the character generating now
+      if (input.groupNames?.length && m.name !== charName) continue;
+      // already sent as the reply's own thinking (All Messages)
+      if ((isPrefix && !m.mes) || sentNatively(m)) continue;
+      const stored = String(m.extra?.reasoning ?? '');
+      const reasoning = stored && applyRegexScripts(stored, regex, RegexPlacement.REASONING, { isPrompt: true, depth: depths.depthOf(i) }, hooks);
+      // ST's legacy placeholder for an empty reasoning block
+      if (!reasoning || reasoning === '\u200B') continue;
+      added++;
+      reasoningPrefix.set(i, `${sub(pr.prefix)}${reasoning}${sub(pr.suffix)}${sub(pr.separator)}`);
+    }
+  }
   const history: PlanMessage[] = core.map(({ m, i }) => {
     const placement = m.is_user ? RegexPlacement.USER_INPUT : RegexPlacement.AI_OUTPUT;
     const unit = unitOf.get(i)!;
@@ -249,12 +297,11 @@ export function assemble(input: AssembleInput): AssembleResult {
     const regexed = applyRegexScripts(m.mes ?? '', regex, placement, { isPrompt: true, depth: regexDepth }, hooks);
     // ST appendFileContent: the texts of attached files go before the message
     const fileTexts = (Array.isArray(m.extra?.files) ? m.extra.files : []).map(f => (typeof f?.text === 'string' ? f.text : f?.url ? input.fileText?.(f.url) : undefined)).filter(Boolean);
-    const content = (fileTexts.length ? `${fileTexts.join('\n\n')}\n\n${regexed}` : regexed).replace(/\r/g, '');
+    const content = ((reasoningPrefix.get(i) ?? '') + (fileTexts.length ? `${fileTexts.join('\n\n')}\n\n${regexed}` : regexed)).replace(/\r/g, '');
     const role: Role = m.is_user ? 'user' : m.extra?.type === 'narrator' ? 'system' : 'assistant';
     const toolMessages = toolHistory(m);
-    if ((input.model && m.extra?.model && m.extra.model !== input.model) || (input.api && m.extra?.api && m.extra.api !== input.api)) {
-      for (const block of toolMessages) delete block.reasoningSignature;
-    }
+    if (otherModel(m)) for (const block of toolMessages) delete block.reasoningSignature;
+    const signature = replay.all || replay.signatures ? signatureOf(m) : undefined;
     return {
       toolMessages,
       attachedLore: m.extra?.mytavern?.lore,
@@ -266,7 +313,8 @@ export function assemble(input: AssembleInput): AssembleResult {
       depth: regexDepth,
       unit,
       isUser: !!m.is_user,
-      reasoning: typeof m.extra?.reasoning === 'string' ? m.extra.reasoning : undefined,
+      reasoning: replay.all || i > lastUser ? storedReasoning(m) : undefined,
+      ...(signature ? { reasoningSignature: signature } : {}),
       toolSteps: m.extra?.agent?.steps,
       injectedLore: m.extra?.agent?.injected,
       images: imagesOf(m),
@@ -354,8 +402,16 @@ export function assemble(input: AssembleInput): AssembleResult {
   // ---- extension prompts: author's note, depth prompt, WI@depth, persona, scripts
   const injections: PlanInjection[] = [];
   const aroundMain: PromptPlan['aroundMain'] = [];
+  // image entries' pictures (core/worldinfo/file-types.ts); most APIs take pictures only in user messages
+  const loreImages: PromptPlan['loreImages'] = {};
+  if (inlineImages) {
+    for (const b of books) for (const e of b.entries) {
+      const url = entryImage(e);
+      if (url) loreImages[`${b.name}#${e.uid}`] = { url, detail: imageDetail };
+    }
+  }
   for (const e of lore.inChat) addHistoryEntry(`lore:${e.world}#${e.uid}`, e.comment || e.key[0] || `#${e.uid}`,
-    roleFromNumber(e.role), e.promptContent ?? e.content, messageDepth(e.depth, 4), e.order, 'lore', e);
+    loreImages[`${e.world}#${e.uid}`] ? 'user' : roleFromNumber(e.role), e.promptContent ?? e.content, messageDepth(e.depth, 4), e.order, 'lore', e);
 
   const notePrompt = String(metadata.note_prompt ?? '');
   const noteInterval = Number(metadata.note_interval ?? 1);
@@ -526,6 +582,7 @@ export function assemble(input: AssembleInput): AssembleResult {
     charName,
     sections,
     historyEntries,
+    loreImages,
     history,
     examples,
     injections,
@@ -542,10 +599,12 @@ export function assemble(input: AssembleInput): AssembleResult {
   if (input.quietPrompt) plan.quietPrompt = sub(input.quietPrompt);
   if (isContinue && history.length) {
     const last = history[history.length - 1];
-    plan.continueFrom = last.content;
+    // without the reasoning before it (ST removePrefix)
+    const lastText = last.content.slice(reasoningPrefix.get(last.index)?.length ?? 0);
+    plan.continueFrom = lastText;
     plan.continueNudge = substituteMacros(preset.continue_nudge_prompt ?? PRESET_DEFAULTS.continue_nudge_prompt, {
       ...env,
-      custom: new Map([...(env.custom ?? new Map()), ['lastchatmessage', () => String(last.content).trim()]]),
+      custom: new Map([...(env.custom ?? new Map()), ['lastchatmessage', () => String(lastText).trim()]]),
     });
   }
   // ST: impersonation has its own prefill, and quiet generations get none

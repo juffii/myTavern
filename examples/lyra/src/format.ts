@@ -7,6 +7,8 @@
  */
 import * as YAML from 'yaml';
 import { normalizeWorldEntry } from '@core/st/card';
+import { setFolder } from '@core/worldinfo/folders';
+import { setEntryImage } from '@core/worldinfo/file-types';
 import type { PresetPrompt, RegexScript, WorldEntry } from '@core/st/types';
 
 export class FormatError extends Error {}
@@ -130,7 +132,8 @@ function others(raw: Raw, handled: Set<string>, base: Raw): Meta | undefined {
   for (const [k, v] of Object.entries(raw).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (handled.has(k) || v === undefined) continue;
     if (k === 'mytavern') {
-      const { lifecycle: _l, ...rest } = v ?? {};
+      // the lifecycle has a setting of its own, the folder is the file's path and an image entry's picture is not text
+      const { lifecycle: _l, folder: _f, image: _i, ...rest } = v ?? {};
       if (Object.keys(rest).length) out.mytavern = rest;
       continue;
     }
@@ -141,7 +144,10 @@ function others(raw: Raw, handled: Set<string>, base: Raw): Meta | undefined {
 function applyOthers(raw: Raw, value: unknown, handled: Set<string>): void {
   for (const [k, v] of Object.entries(object('other', value))) {
     if (handled.has(k)) throw new FormatError(`other.${k} has a setting of its own; use that setting instead`);
-    if (k === 'mytavern') raw.mytavern = { ...object('other.mytavern', v), ...(raw.mytavern?.lifecycle ? { lifecycle: raw.mytavern.lifecycle } : {}) };
+    if (k === 'mytavern') {
+      const { lifecycle, folder, image } = raw.mytavern ?? {};
+      raw.mytavern = { ...object('other.mytavern', v), ...(lifecycle ? { lifecycle } : {}), ...(folder ? { folder } : {}), ...(image ? { image } : {}) };
+    }
     else raw[k] = v;
   }
 }
@@ -212,11 +218,13 @@ export function entryMeta(e: WorldEntry): Meta {
 
 export const entryText = (e: WorldEntry): string => joinFile(entryMeta(e), e.content ?? '');
 
-/** `keep` carries the identity of the entry being replaced. */
-export function entryFromText(name: string, source: string, keep: { uid: number; displayIndex?: number }): WorldEntry {
+/** `keep` carries the identity of the entry being replaced: `folder` is where its file is, `image` an image entry's picture. */
+export function entryFromText(name: string, source: string, keep: { uid: number; displayIndex?: number; folder?: string; image?: string }): WorldEntry {
   const { meta, body } = splitFile(source);
   const e: Raw = { ...entryDefaults(keep.uid), comment: name, content: body };
   if (keep.displayIndex !== undefined) e.displayIndex = keep.displayIndex;
+  if (keep.folder) setFolder(e, keep.folder);
+  if (keep.image) setEntryImage(e, keep.image);
   for (const [k, v] of Object.entries(meta)) {
     switch (k) {
       case 'enabled': e.disable = !bool(k, v); break;

@@ -1,81 +1,15 @@
-[Start] Card-writing workflow.txt
-[Start] Requirements interview.txt
-[Start] Changing an existing card.txt
-[Start] Taking a card apart.txt
-[Start] Troubleshooting.txt
-[Tools] File format.txt
-[Tools] Checking and playtesting.txt
-[Tools] Large files and long tasks.txt
-[Tools] Shell and workspace.txt
-[Design] Card types and architecture.txt
-[Design] Scale and layering.txt
-[Design] Gameplay loops.txt
-[Design] Numeric systems.txt
-[Design] Narrative engines.txt
-[Design] Worldbuilding.txt
-[Design] NPC ecosystems.txt
-[Design] Characterization.txt
-[Design] Openings.txt
-[Design] Prose style and clichés.txt
-[Design] Constraining AI behavior.txt
-[Design] Iteration and versions.txt
-[Basics] Prompt order and insertion positions.txt
-[Basics] Worldbook activation.txt
-[Basics] Writing prompts.txt
-[Basics] Character definition and greetings.txt
-[Basics] Macros.txt
-[Basics] Regex.txt
-[Prompts] Chain of thought.txt
-[Prompts] Output format protocols.txt
-[Worldbooks] Organizing large worldbooks.txt
-[Worldbooks] Writing entries.txt
-[Regex] Regexes on worldbooks and random injection.txt
-[Regex] Common regexes.txt
-[MVU] Overview and setup.txt
-[MVU] Variable design.txt
-[MVU] Schema.txt
-[MVU] Schema, advanced.txt
-[MVU] Variable prompts.txt
-[MVU] Script API and events.txt
-[MVU] Event queue pattern.txt
-[MVU] Game engine scripts.txt
-[EJS] Syntax and functions.txt
-[EJS] Dynamic prompt examples.txt
-[EJS] Advanced.txt
-[Tavern Helper] Script basics.txt
-[Tavern Helper] API - variables and messages.txt
-[Tavern Helper] API - generation and injection.txt
-[Tavern Helper] API - events.txt
-[Tavern Helper] API - worldbooks and characters.txt
-[Tavern Helper] API - presets, regexes and more.txt
-[Tavern Helper] Buttons and floating panels.txt
-[Tavern Helper] Communication between scripts.txt
-[Tavern Helper] Controlling worldbooks dynamically.txt
-[Tavern Helper] Secondary AI and automation.txt
-[Tavern Helper] Registering AI tools.txt
-[UI] Frontend basics.txt
-[UI] Visual design.txt
-[UI] Status bar.txt
-[UI] Opening page.txt
-[UI] Character creation form.txt
-[UI] Action choice buttons.txt
-[UI] Combat and check panels.txt
-[UI] In-game phone.txt
-[UI] Galleries and CGs.txt
-[UI] UIs with Vue.txt
-[UI] Organizing large UIs.txt
-[Presets] Writing a preset.txt
-[Presets] Parameters and models.txt
-[Presets] Preset structure.txt
-[STscript] Basics.txt
-[STscript] Common commands.txt
-[STscript] Quick Replies.txt
-[myTavern] Overview and interface.txt
-[myTavern] Runtime environment.txt
-[myTavern] Connections and APIs.txt
-[myTavern] Tools and permissions.txt
-[myTavern] Extensions and expressions.txt
-[myTavern] Context management.txt
-[myTavern] Chats and data.txt
-[myTavern] FAQ.txt
-[Checklist] Before release.txt
+Start/
+Tools/
+Design/
+Basics/
+Prompts/
+Worldbooks/
+Regex/
+MVU/
+EJS/
+Tavern Helper/
+UI/
+Presets/
+STscript/
+myTavern/
+Checklist/

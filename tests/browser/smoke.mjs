@@ -28,7 +28,6 @@ const executablePath = process.env.BROWSER_EXECUTABLE || [
 if (!executablePath) throw new Error('Set BROWSER_EXECUTABLE to an installed Chromium browser');
 browser = await chromium.launch({ executablePath, headless: true });
 const page = await browser.newPage({ viewport: { width: 1400, height: 960 }, locale: 'en-US' });
-await page.addInitScript(() => localStorage.setItem('mytavern:wiSortRule', JSON.stringify('depth-asc')));
 const errors = [];
 page.on('pageerror', e => errors.push(String(e)));
 page.on('console', m => { if (m.type() === 'error') console.log('Browser console:', m.text()); });
@@ -116,8 +115,8 @@ try {
   });
   assert(released);
   await page.locator('#WIDrawerIcon').click();
-  await page.locator('#world_editor_select').selectOption('TestWorld');
-  assert.equal(await page.locator('#world_info_sort_order').inputValue(), 'priority', 'Retired depth sorting falls back to priority');
+  await page.locator('.mt-wi-tree-row[title="TestWorld"]').click();
+  await page.locator('.mt-wi-item[data-key="e0"]').dblclick();
   const worldEntry = page.locator('.world_entry[data-uid="0"]');
   const worldPosition = worldEntry.getByLabel('Position', { exact: true });
   const worldRole = worldEntry.getByLabel('Insertion role', { exact: true });

@@ -1,7 +1,9 @@
 /**
  * Build Lyra, myTavern's assistant, from this folder, which is laid out like the tools' file tree:
- *   characters/Lyra/…   worldbooks/Lyra/<entry>.txt (the knowledge base)   presets/Lyra/<prompt>.txt (+ parameters.yaml)
- * A folder may hold `_order.txt` (one file name per line) to fix the order of its files.
+ *   characters/Lyra/…   worldbooks/Lyra/<folder>/<entry>.md (the knowledge base)   presets/Lyra/<prompt>.txt (+ parameters.yaml)
+ * A folder may hold `_order.txt` (one file name per line; in a worldbook, subfolder names too) to fix
+ * the order of its files. A worldbook's subfolders become its entries' folders, and a file's name its
+ * entry's title, the extension being the entry's type (core/worldinfo/file-types.ts).
  * Every knowledge entry starts its text with a line "Purpose: …"; the book's first entry, its index, is
  * built from those lines and `worldbooks/Lyra/_index.txt` (the `<entry-list/>` line is replaced by the list).
  * Output: dist/Lyra.json (card with its worldbook and the tool script) and dist/Lyra-preset.json.
@@ -19,6 +21,7 @@ import * as YAML from 'yaml';
 import { convertWorldInfoToCharacterBook } from '../../src/core/st/card';
 import type { PresetPrompt, RegexScript, WorldEntry } from '../../src/core/st/types';
 import * as F from './src/format';
+import { entryTitle, entryType, extensionOf, imageMime, isImageType } from '../../src/core/worldinfo/file-types';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(root, '../..');
@@ -32,11 +35,12 @@ const stableId = (seed: string) => {
 const read = (file: string) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 const exists = (file: string) => fs.existsSync(file);
 
-/** Files of a folder in order: those `_order.txt` lists first, the rest by name. */
-function ordered(dir: string, ext: string): string[] {
+/** Files of a folder in order (with `dirs`, its subfolders too): those `_order.txt` lists first, the rest by name. */
+function ordered(dir: string, ext: string | ((file: string) => boolean), dirs = false): string[] {
   if (!exists(dir)) return [];
-  const files = fs.readdirSync(dir).filter(f => f.endsWith(ext) && !f.startsWith('_'));
-  const listed = exists(path.join(dir, '_order.txt')) ? read(path.join(dir, '_order.txt')).split('\n').map(s => s.trim()).filter(Boolean) : [];
+  const wanted = typeof ext === 'string' ? (f: string) => f.endsWith(ext) : ext;
+  const files = fs.readdirSync(dir).filter(f => !f.startsWith('_') && (wanted(f) || (dirs && fs.statSync(path.join(dir, f)).isDirectory())));
+  const listed = exists(path.join(dir, '_order.txt')) ? read(path.join(dir, '_order.txt')).split('\n').map(s => s.trim().replace(/\/$/, '')).filter(Boolean) : [];
   for (const f of listed) if (!files.includes(f)) throw new Error(`${dir}/_order.txt lists ${f}, which does not exist`);
   return [...listed, ...files.filter(f => !listed.includes(f)).sort((a, b) => a.localeCompare(b, 'en'))];
 }
@@ -67,32 +71,57 @@ export async function bundleTools(): Promise<string> {
   return out.outputFiles[0].text;
 }
 
-const INDEX_NAME = '[Index] Knowledge base';
+const INDEX_NAME = 'Index';
 const LIST_LINE = '<entry-list/>';
 const PURPOSE = 'Purpose:';
 
-/** The knowledge base's index: each entry's purpose line, grouped by the [Category] its name starts with. */
-function indexText(template: string, entries: Array<{ name: string; text: string }>): string {
-  const groups = new Map<string, string[]>();
-  for (const { name, text } of entries) {
+/** an entry file; `image` is a picture's data URL (an image entry, captioned by `text`) */
+interface SourceEntry { folder: string; name: string; text: string; image?: string }
+
+/** The knowledge base's index: each entry's purpose line, under its folder, indented like list_files. */
+function indexText(template: string, entries: SourceEntry[]): string {
+  const lines: string[] = [];
+  let open: string[] = [];
+  for (const { folder, name, text, image } of entries) {
+    if (image) continue;
     const purpose = F.splitFile(text).body.split('\n').map(l => l.trim()).find(Boolean) ?? '';
-    if (!purpose.startsWith(PURPOSE)) throw new Error(`the knowledge base entry ${name} must start with a line "${PURPOSE} …"`);
-    const group = name.match(/^\[([^\]]+)\]/)?.[1] ?? 'Other';
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group)!.push(`- ${name}: ${purpose.slice(PURPOSE.length).trim()}`);
+    const where = folder ? `${folder}/${name}` : name;
+    if (!purpose.startsWith(PURPOSE)) throw new Error(`the knowledge base entry ${where} must start with a line "${PURPOSE} …"`);
+    const parts = folder ? folder.split('/') : [];
+    let same = 0;
+    while (same < parts.length && open[same] === parts[same]) same++;
+    for (let i = same; i < parts.length; i++) lines.push(`${'  '.repeat(i)}${parts[i]}/`);
+    open = parts;
+    lines.push(`${'  '.repeat(parts.length)}${name}: ${purpose.slice(PURPOSE.length).trim()}`);
   }
-  const list = [...groups].map(([group, lines]) => `[${group}]\n${lines.join('\n')}`).join('\n');
+  const list = lines.join('\n');
   if (!template.includes(LIST_LINE)) throw new Error(`_index.txt needs a line ${LIST_LINE}`);
   // the index is sent every request: a macro or template tag in it would run
   if (/\{\{|<%/.test(list)) throw new Error('a knowledge base purpose line must not have macros (double braces) or EJS tags');
   return template.replace(LIST_LINE, list);
 }
 
+/**
+ * A worldbook's folder: entry files and subfolders (the entries' folders), each folder in its own order.
+ * A file's name is its entry's title and the extension its type (.txt is left off the title).
+ */
+function readEntries(dir: string, folder = ''): SourceEntry[] {
+  return ordered(dir, f => !!extensionOf(f), true).flatMap(name => (fs.statSync(path.join(dir, name)).isDirectory()
+    ? readEntries(path.join(dir, name), folder ? `${folder}/${name}` : name)
+    : [entryFile(path.join(dir, name), folder, entryTitle(name))]));
+}
+
+function entryFile(file: string, folder: string, name: string): SourceEntry {
+  const type = entryType(name);
+  if (!isImageType(type)) return { folder, name, text: read(file) };
+  return { folder, name, text: '', image: `data:${imageMime(type)};base64,${fs.readFileSync(file).toString('base64')}` };
+}
+
 export function readWorld(dir: string): WorldEntry[] {
-  const files = ordered(dir, '.txt').map(file => ({ name: stem(file), text: read(path.join(dir, file)) }));
+  const files = readEntries(dir);
   const template = path.join(dir, '_index.txt');
-  if (exists(template)) files.unshift({ name: INDEX_NAME, text: indexText(read(template), files) });
-  return files.map(({ name, text }, i) => F.entryFromText(name, text, { uid: i, displayIndex: i }));
+  if (exists(template)) files.unshift({ folder: '', name: INDEX_NAME, text: indexText(read(template), files) });
+  return files.map(({ folder, name, text, image }, i) => F.entryFromText(name, text, { uid: i, displayIndex: i, folder, image }));
 }
 
 export function readPreset(dir: string): Record<string, unknown> | null {

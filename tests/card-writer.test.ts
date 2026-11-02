@@ -10,6 +10,8 @@ import * as F from '../examples/lyra/src/format';
 import { readCardFromPng } from '../src/server/png';
 import { normalizeWorldEntry, convertWorldInfoToCharacterBook, convertCharacterBook } from '../src/core/st/card';
 import type { WorldEntry } from '../src/core/st/types';
+import { folderOf } from '../src/core/worldinfo/folders';
+import { escapeRegExp } from 'lodash-es';
 
 describe('settings block', () => {
   it('splits only the first block and keeps a body that starts with ---', () => {
@@ -131,11 +133,14 @@ describe('the built card', () => {
     expect(world.length).toBeGreaterThan(50);
     // the index is the one entry always sent; it lists every other entry and runs no macro or template
     const [index, ...docs] = world;
-    expect(index).toMatchObject({ comment: '[Index] Knowledge base', constant: true, position: 0 });
+    expect(index).toMatchObject({ comment: 'Index', constant: true, position: 0 });
     for (const e of docs) {
       expect([e.comment, e.constant, e.key]).toEqual([e.comment, false, []]);
       expect(e.content.startsWith('Purpose: '), e.comment).toBe(true);
-      expect(index.content).toContain(`- ${e.comment}: `);
+      // every entry sits in a folder and is listed under it
+      const folder = folderOf(e);
+      expect(folder, e.comment).not.toBe('');
+      expect(index.content).toMatch(new RegExp(`^${escapeRegExp(folder)}/\\n(?:  .*\\n)*?  ${escapeRegExp(e.comment)}: `, 'm'));
     }
     expect(index.content).not.toMatch(/\{\{|<%/);
     expect(card.data.name).toBe('Lyra');
@@ -173,7 +178,8 @@ describe.skipIf(!dirs.length)('round trip over local data', () => {
       for (const raw of Object.values(json(file).entries ?? {}) as WorldEntry[]) {
         const e = normalizeWorldEntry(raw, raw.uid);
         const text = F.entryText(e);
-        const back = F.entryFromText(e.comment, text, { uid: e.uid, displayIndex: e.displayIndex });
+        // the folder is the file's path and an image entry keeps its picture, as the tools pass them
+        const back = F.entryFromText(e.comment, text, { uid: e.uid, displayIndex: e.displayIndex, folder: folderOf(e), image: (e.mytavern as { image?: string } | undefined)?.image });
         expect(behaviour(back), `${file} #${e.uid}`).toEqual(behaviour(e));
         expect(F.entryText(back), `${file} #${e.uid}`).toBe(text);
         n++;

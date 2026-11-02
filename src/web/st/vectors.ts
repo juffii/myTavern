@@ -56,7 +56,7 @@ export interface VectorSettings {
   summarize_sent: boolean;
   /** main: the chat's connection; custom: `summary_connection` */
   summary_source: string;
-  summary_connection: Required<InlineConnection>;
+  summary_connection: Required<Omit<InlineConnection, 'keyProfile'>>;
   /** reply limit of a custom summary request */
   summary_max_tokens: number;
   summary_prompt: string;

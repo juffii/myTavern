@@ -16,6 +16,8 @@ export interface LoreDecision {
 }
 export interface LayoutResult {
   messages: LLMMessage[]; blocks: RenderedBlock[]; includedHistory: number; totalHistory: number;
+  /** chat indices of the history messages left out to fit the context budget, oldest first */
+  omittedHistory: number[];
   tokens: number; newLore: InjectedLore[]; historyLoreIds: string[]; lore: LoreDecision[];
   /** In-chat snapshots to save on the latest input before sending. */
   newHistoryEntries: HistoryEntry[];
@@ -61,21 +63,23 @@ export function injectIntoHistory<T>(
 }
 
 
-function loreMessages(items: InjectedLore[]): Msg[] {
-  return items.map(l => ({ role: l.role ?? 'system', content: l.content, frozen: true,
+function loreMessages(items: InjectedLore[], images: PromptPlan['loreImages']): Msg[] {
+  return items.map(l => ({ role: images[l.id] ? 'user' : l.role ?? 'system', content: l.content, frozen: true,
+    ...(images[l.id] ? { images: [images[l.id]] } : {}),
     identifier: `lore-${l.id}`, sourceId: l.sourceId ?? `lore-${l.id}`, label: l.title, kind: 'lore', injected: true, lore: [l] }));
 }
-function historyMessages(h: PlanMessage, names: number): Msg[] {
-  const out: Msg[] = [...loreMessages(h.injectedLore ?? [])];
+function historyMessages(h: PlanMessage, names: number, images: PromptPlan['loreImages']): Msg[] {
+  const out: Msg[] = [...loreMessages(h.injectedLore ?? [], images)];
   // Legacy traces precede their merged final prose. ST tool records have no separate prose.
   out.push(...(h.toolMessages ?? []).map(m => ({ ...m, identifier: `chatHistory-${h.index}`, sourceId: h.sourceId,
     label: m.role === 'tool' ? 'Tool result' : 'Tool call', kind: 'tools' as const, frozen: true })));
   if (h.content || h.isUser) out.push({ role: h.role, content: names === 2 && h.role !== 'system' ? `${h.name}: ${h.content}` : h.content,
     ...(names === 1 && h.name ? { name: h.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) } : {}),
-    reasoning: h.reasoning, identifier: `chatHistory-${h.index}`, sourceId: h.sourceId,
+    ...(h.reasoning ? { reasoning: h.reasoning } : {}), ...(h.reasoningSignature ? { reasoningSignature: h.reasoningSignature } : {}),
+    identifier: `chatHistory-${h.index}`, sourceId: h.sourceId,
     ...(h.images?.length ? { images: h.images } : {}), ...(h.frozen ? { frozen: true } : {}),
     label: h.isUser ? 'User message' : 'Character message', kind: 'history' });
-  out.push(...loreMessages(h.attachedLore ?? []));
+  out.push(...loreMessages(h.attachedLore ?? [], images));
   return out;
 }
 
@@ -96,20 +100,20 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
   for (const e of plan.lore.conditional) {
     const id = loreId(e);
     if (previous.has(id)) continue;
-    const l: InjectedLore = { id, title: loreTitle(e), content: e.promptContent ?? e.content, role: roleFromNumber(e.role), via: 'scan',
+    const l: InjectedLore = { id, title: loreTitle(e), content: e.promptContent ?? e.content, role: plan.loreImages[id] ? 'user' : roleFromNumber(e.role), via: 'scan',
       lifecycle: lifecycleOf(e), sourceId: `lore-${id}:${latest?.sourceId ?? latest?.index ?? 'pending'}` };
     previous.set(id, l);
     if (latest) { latest.attachedLore!.push(l); newLore.push(l); }
     else pending.push(l);
   }
   const msg = (role: LLMRole, content: string, identifier: string, kind: SectionKind, label = identifier): Msg => ({ role, content, identifier, kind, label, injected: true });
-  let after = loreMessages(pending).map(m => ({ ...m, frozen: false }));
+  let after = loreMessages(pending, plan.loreImages).map(m => ({ ...m, frozen: false }));
   const controls: Msg[] = [];
   if (plan.impersonatePrompt) controls.push(msg('system', plan.impersonatePrompt, 'impersonate', 'control'));
   if (plan.quietPrompt) controls.push(msg('system', plan.quietPrompt, 'quiet', 'control'));
   if (plan.groupNudge) controls.push(msg('system', plan.groupNudge, 'groupNudge', 'control'));
   if (plan.type !== 'continue' && plan.assistantPrefill) controls.push(msg('assistant', plan.assistantPrefill, 'prefill', 'control'));
-  const perMessage = history.map(h => historyMessages(h, plan.namesBehavior));
+  const perMessage = history.map(h => historyMessages(h, plan.namesBehavior, plan.loreImages));
   if (plan.type === 'continue' && perMessage.length) {
     const last = perMessage[perMessage.length - 1];
     const at = last.findLastIndex(m => m.role === 'assistant' && !m.tool_calls);
@@ -131,17 +135,21 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     if (at < 0) at = history.length - 1;
     if (at < 0) continue;
     const boundary = at * 2 + (entry.target.side === 'after' ? 1 : 0);
-    const rendered = entry.messages.map((m, i): Msg => ({ ...structuredClone(m), frozen: !fresh,
+    const image = entry.key.startsWith('lore:') ? plan.loreImages[entry.key.slice(5)] : undefined;
+    const rendered = entry.messages.map((m, i): Msg => ({ ...structuredClone(m), frozen: !fresh, ...(image && !i ? { role: 'user' as const, images: [image] } : {}),
       identifier: m.sourceId ?? `history-entry:${owner}:${entry.key}:${i}`, label: entry.label, kind: entry.kind, injected: true }));
     if (owner === latest?.index) for (const m of rendered) required.add(m);
     boundaries.set(boundary, [...(boundaries.get(boundary) ?? []), ...rendered]);
   }
   // One bundle per depth unit: a whole model response (its steps and tool records) is one unit.
   let base: Msg[][] = [];
+  // the bundle of each history message: one that renders nothing (emptied by a regex) still has one
+  const bundleOf: Msg[][] = [];
   perMessage.forEach((unit, i) => {
     const out = [...(boundaries.get(i * 2) ?? []), ...unit, ...(boundaries.get(i * 2 + 1) ?? [])];
     if (i && history[i].unit === history[i - 1].unit) base[base.length - 1].push(...out);
     else base.push(out);
+    bundleOf.push(base[base.length - 1]);
   });
   // Depth is counted from the end of the completed history; the response being generated follows.
   const inFlight = history.length && history[history.length - 1].depth < 0 ? 1 : 0;
@@ -186,6 +194,8 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     for (let i = base.length - 2; i >= 0; i--) if (!take(i)) break;
   }
   const included = [...selected].sort((a, b) => a - b).flatMap(i => base[i]);
+  const chosen = new Set([...selected].map(i => base[i]));
+  const omittedHistory = hasHistory ? history.filter((_, i) => !chosen.has(bundleOf[i])).map(h => h.index) : [];
   const examples: Msg[] = [];
   if (plan.sections.some(s => s.marker && s.kind === 'examples')) for (const ex of plan.examples) {
     const block = [msg('system', plan.newExampleChatPrompt, 'exampleStart', 'examples'), ...ex.messages.map(m => ({ ...msg(m.role, m.content, 'example', 'examples'), name: m.name }))];
@@ -241,8 +251,7 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
   return { messages, tokens: countMessagesTokens(messages, plan.tokenizerModel),
     newHistoryEntries: hasHistory ? plan.historyEntries.filter(e => e.fresh).map(e => e.entry) : [],
     blocks: flat.map((m, i) => ({ label: m.label, kind: m.kind, role: m.role, tokens: cost([m]), message: i, source: m.identifier })),
-    includedHistory: new Set(included.filter(m => m.identifier.startsWith('chatHistory')).map(m => m.identifier)).size,
-    totalHistory: history.length, newLore: newLore.filter(l => present.has(l.id)), historyLoreIds: [...present],
+    includedHistory: hasHistory ? history.length - omittedHistory.length : 0, totalHistory: history.length, omittedHistory, newLore: newLore.filter(l => present.has(l.id)), historyLoreIds: [...present],
     lore: plan.lore.activated.map(e => ({ id: loreId(e), title: loreTitle(e), blue: isBlue(e), position: e.position,
       status: !e.constant && e.position !== WIPosition.outlet ? (newLore.some(l => l.id === loreId(e)) ? 'new' : 'history') : 'prompt' })),
   };

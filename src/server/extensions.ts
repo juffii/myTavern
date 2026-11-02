@@ -5,9 +5,10 @@
  *
  * Third-party extensions import SillyTavern's modules by relative path (`../../../../script.js`,
  * `../../../extensions.js`, `../../../popup.js` …). myTavern does not run ST's own scripts: for each
- * such module the server reads the installed ST's source for its export names and answers with a
- * module exporting the same names, bound to myTavern's implementation of them
- * (`globalThis.__myTavernModules`, src/web/st/st-modules.ts). Names myTavern does not provide still
+ * such module the server answers with a module exporting the names it has in the SillyTavern
+ * version myTavern follows (src/server/st/modules.json, written by scripts/sync-st.ts), bound to
+ * myTavern's implementation of them (`globalThis.__myTavernModules`, src/web/st/st-modules.ts).
+ * Names myTavern does not provide still
  * link, so an extension loads and fails only where it actually uses them.
  */
 import fs from 'node:fs';
@@ -17,6 +18,7 @@ import { execFile } from 'node:child_process';
 import { build } from 'esbuild';
 import { safeJoin, sanitizeFileName } from './stdata';
 import type { ExtensionVersion } from '../core/st/extensions';
+import { stConstantsSource, stModuleExports } from './st';
 
 export interface DiscoveredExtension {
   /** ST's internal name, `third-party/<folder>` */
@@ -212,7 +214,7 @@ export async function moduleExports(source: string): Promise<ModuleExports> {
 export function shimSource(key: string, exports: ModuleExports): string {
   const names = exports.names.filter(n => n !== 'default' && IDENTIFIER.test(n) && !RESERVED.has(n));
   const lines = [
-    `// SillyTavern module "${key}", provided by myTavern (export names read from the installed SillyTavern)`,
+    `// SillyTavern module "${key}", provided by myTavern`,
     `const registry = globalThis.__myTavernModules;`,
     `if (!registry) throw new Error('myTavern has not installed its SillyTavern modules');`,
     `const $ = registry.bind(${JSON.stringify(key)}, {${names.map(n => ` ${n}: v => { ${n} = v; }`).join(',')} }, ${JSON.stringify(Object.fromEntries(exports.names.map(n => [n, exports.kinds[n] ?? 'v'])))});`,
@@ -223,47 +225,9 @@ export function shimSource(key: string, exports: ModuleExports): string {
   return lines.join('\n') + '\n';
 }
 
-const shimCache = new Map<string, { mtimeMs: number; code: string }>();
-
-/**
- * ST modules that import nothing and only declare values (constants, enums): the installed file is
- * served as it is, so extensions get every export with the values of their SillyTavern version.
- */
-const SELF_CONTAINED = new Set(['scripts/constants.js']);
-
-/** Shim for ST source file `file`, or null when there is no such file. */
-export async function stModuleShim(file: string, key: string): Promise<string | null> {
-  let stat;
-  try {
-    stat = await fsp.stat(file);
-  } catch {
-    return null;
-  }
-  if (!stat.isFile()) return null;
-  const cached = shimCache.get(file);
-  if (cached?.mtimeMs === stat.mtimeMs) return cached.code;
-  const source = await fsp.readFile(file, 'utf8');
-  const code = SELF_CONTAINED.has(key) && !/^\s*import\b/m.test(source) ? source : shimSource(key, await moduleExports(source));
-  shimCache.set(file, { mtimeMs: stat.mtimeMs, code });
-  return code;
-}
-
-/**
- * ST's `/lib.js`: the installed SillyTavern builds its library bundle with webpack into
- * `<data root>/_webpack/<version>/output/lib.js` (`dist/_webpack` in Docker). It is self-contained,
- * so it is served as it is; the newest build wins.
- */
-export async function findLibBundle(dirs: string[]): Promise<string | null> {
-  let best: { file: string; mtime: number } | null = null;
-  for (const dir of dirs) {
-    if (!dir) continue;
-    for (const version of await folders(dir)) {
-      const file = path.join(dir, version, 'output', 'lib.js');
-      try {
-        const stat = await fsp.stat(file);
-        if (stat.isFile() && (!best || stat.mtimeMs > best.mtime)) best = { file, mtime: stat.mtimeMs };
-      } catch { /* not built */ }
-    }
-  }
-  return best?.file ?? null;
+/** Shim for ST module `key` (path under ST's public folder), or null when ST has no such module. */
+export function stModuleShim(key: string): string | null {
+  if (key === 'scripts/constants.js') return stConstantsSource();
+  const exports = stModuleExports(key);
+  return exports ? shimSource(key, exports) : null;
 }

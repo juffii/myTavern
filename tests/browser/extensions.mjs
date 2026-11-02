@@ -275,9 +275,9 @@ try {
 
   // The editor owns a cancellable draft and saves through the existing world-book persistence path.
   await page.locator('#WIDrawerIcon').click();
-  await page.locator('#world_editor_select').selectOption('Templates');
+  await page.locator('.mt-wi-tree-row[title="Templates"]').click();
+  await page.locator('.mt-wi-item[data-key="e0"]').dblclick();
   const worldEntry = page.locator('.world_entry[data-uid="0"]');
-  await worldEntry.locator('.inline-drawer-icon').click();
   const originalContent = await worldEntry.locator('#world_entry_content_0').inputValue();
   await worldEntry.getByRole('button', { name: 'Code editor', exact: true }).click();
   const editorInput = page.locator('.mt-world-code-editor .monaco-editor textarea');
@@ -303,7 +303,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('.mt-world-code-editor'));
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('st_monaco_editor_settings')).wordWrap), true);
   await worldEntry.locator('#world_entry_content_0').fill(originalContent); await worldEntry.locator('#world_entry_content_0').blur();
-  // Both in-chat fields and lifecycle stay in the entry header, and persist independently.
+  // The in-chat fields and lifecycle sit with the entry's other header fields, and persist independently.
   const storedEntry = () => fetch(`${url}/api/worlds/Templates`).then(r => r.json()).then(book => book.entries[0]);
   const waitStored = async test => { for (let i = 0; i < 50 && !test(await storedEntry()); i++) await page.waitForTimeout(100); assert(test(await storedEntry()), JSON.stringify(await storedEntry())); };
   const originalPosition = (await storedEntry()).position;
@@ -312,27 +312,24 @@ try {
   const depth = worldEntry.getByLabel('Insertion depth');
   const role = worldEntry.getByLabel('Insertion role');
   assert.equal(await position.locator('option[value="4"]').textContent(), 'Chat history @D');
-  assert.deepEqual(await role.locator('option').allTextContents(), ['System ⚙️', 'User 👤', 'AI 🤖']);
   assert.equal(await lifetime.isVisible(), false);
   assert.equal(await depth.isVisible(), false);
   await position.selectOption('4');
+  assert.deepEqual(await role.locator('option').allTextContents(), ['System ⚙️', 'User 👤', 'AI 🤖']);
   assert.equal(await lifetime.isVisible(), true);
   assert.equal(await depth.isVisible(), true);
   assert.equal(await lifetime.inputValue(), 'turn');
   await lifetime.selectOption('persistent');
   await depth.fill('2');
   await waitStored(e => e.mytavern?.lifecycle === 'persistent' && e.position === 4 && e.depth === 2);
-  const positionBox = await position.boundingBox(), lifetimeBox = await lifetime.boundingBox();
-  assert(Math.abs(positionBox.y - lifetimeBox.y) < 2, 'Lifecycle and position should share a row');
+  const positionBox = await position.boundingBox();
   const titleBox = await worldEntry.locator('[name="comment"]').boundingBox();
-  assert(Math.abs(titleBox.y - positionBox.y) < 2, 'Title and position should share a desktop row');
-  assert(titleBox.width >= 80, 'Desktop title should retain space for entry names');
-  assert(await worldEntry.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Single-row entry overflows desktop');
+  assert(titleBox.y < positionBox.y, 'The title heads the entry, above its fields');
+  assert(titleBox.width >= 200, 'Desktop title should retain space for entry names');
+  assert(await worldEntry.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'The entry overflows on desktop');
   await page.screenshot({ path: path.join(fixture, 'world-lifecycle-desktop.png'), fullPage: true });
   await page.setViewportSize({ width: 832, height: 900 }); await settled();
-  const narrowTitleBox = await worldEntry.locator('[name="comment"]').boundingBox(), narrowPositionBox = await position.boundingBox();
-  assert(Math.abs(narrowTitleBox.y - narrowPositionBox.y) < 2, 'Title and position should share a row at 832px');
-  assert(await worldEntry.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Single-row entry overflows at 832px');
+  assert(await worldEntry.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'The entry overflows at 832px');
   await position.scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(fixture, 'world-lifecycle-narrow.png'), fullPage: true });
   await page.setViewportSize({ width: 1458, height: 1100 }); await settled();
@@ -341,7 +338,7 @@ try {
   await position.selectOption('4');
   assert.equal(await lifetime.inputValue(), 'persistent');
   assert.equal(await depth.inputValue(), '2');
-  const strategy = worldEntry.locator('select.mt-wi-col-status');
+  const strategy = worldEntry.getByLabel('Strategy', { exact: true });
   await strategy.selectOption('normal');
   assert.equal(await position.isVisible(), false);
   assert.equal(await depth.isVisible(), false);

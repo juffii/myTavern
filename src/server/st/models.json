@@ -1,0 +1,891 @@
+{
+ "novel": [
+  {
+   "id": "clio-v1",
+   "name": "Clio"
+  },
+  {
+   "id": "kayra-v1",
+   "name": "Kayra"
+  },
+  {
+   "id": "llama-3-erato-v1",
+   "name": "Erato"
+  }
+ ],
+ "togetherai": [],
+ "infermaticai": [],
+ "dreamgen": [],
+ "openai": [
+  {
+   "id": "gpt-6-astra",
+   "name": "gpt-6-astra"
+  },
+  {
+   "id": "gpt-6-sol",
+   "name": "gpt-6-sol"
+  },
+  {
+   "id": "gpt-6-luna",
+   "name": "gpt-6-luna"
+  },
+  {
+   "id": "gpt-5.6",
+   "name": "gpt-5.6"
+  },
+  {
+   "id": "gpt-5.6-sol",
+   "name": "gpt-5.6-sol"
+  },
+  {
+   "id": "gpt-5.6-terra",
+   "name": "gpt-5.6-terra"
+  },
+  {
+   "id": "gpt-5.6-luna",
+   "name": "gpt-5.6-luna"
+  },
+  {
+   "id": "gpt-5.5",
+   "name": "gpt-5.5"
+  },
+  {
+   "id": "gpt-5.5-2026-04-23",
+   "name": "gpt-5.5-2026-04-23"
+  },
+  {
+   "id": "gpt-5.4",
+   "name": "gpt-5.4"
+  },
+  {
+   "id": "gpt-5.4-2026-03-05",
+   "name": "gpt-5.4-2026-03-05"
+  },
+  {
+   "id": "gpt-5.4-mini",
+   "name": "gpt-5.4-mini"
+  },
+  {
+   "id": "gpt-5.4-mini-2026-03-17",
+   "name": "gpt-5.4-mini-2026-03-17"
+  },
+  {
+   "id": "gpt-5.4-nano",
+   "name": "gpt-5.4-nano"
+  },
+  {
+   "id": "gpt-5.4-nano-2026-03-17",
+   "name": "gpt-5.4-nano-2026-03-17"
+  },
+  {
+   "id": "gpt-5.3-chat-latest",
+   "name": "gpt-5.3-chat-latest (deprecated)"
+  },
+  {
+   "id": "gpt-5.2",
+   "name": "gpt-5.2"
+  },
+  {
+   "id": "gpt-5.2-2025-12-11",
+   "name": "gpt-5.2-2025-12-11"
+  },
+  {
+   "id": "gpt-5.2-chat-latest",
+   "name": "gpt-5.2-chat-latest (deprecated)"
+  },
+  {
+   "id": "gpt-5.1",
+   "name": "gpt-5.1"
+  },
+  {
+   "id": "gpt-5.1-2025-11-13",
+   "name": "gpt-5.1-2025-11-13"
+  },
+  {
+   "id": "gpt-5.1-chat-latest",
+   "name": "gpt-5.1-chat-latest (deprecated)"
+  },
+  {
+   "id": "gpt-5",
+   "name": "gpt-5"
+  },
+  {
+   "id": "gpt-5-2025-08-07",
+   "name": "gpt-5-2025-08-07 (deprecated)"
+  },
+  {
+   "id": "gpt-5-chat-latest",
+   "name": "gpt-5-chat-latest (deprecated)"
+  },
+  {
+   "id": "gpt-5-mini",
+   "name": "gpt-5-mini"
+  },
+  {
+   "id": "gpt-5-mini-2025-08-07",
+   "name": "gpt-5-mini-2025-08-07 (deprecated)"
+  },
+  {
+   "id": "gpt-5-nano",
+   "name": "gpt-5-nano"
+  },
+  {
+   "id": "gpt-5-nano-2025-08-07",
+   "name": "gpt-5-nano-2025-08-07 (deprecated)"
+  },
+  {
+   "id": "gpt-4.1",
+   "name": "gpt-4.1"
+  },
+  {
+   "id": "gpt-4.1-2025-04-14",
+   "name": "gpt-4.1-2025-04-14"
+  },
+  {
+   "id": "gpt-4.1-mini",
+   "name": "gpt-4.1-mini"
+  },
+  {
+   "id": "gpt-4.1-mini-2025-04-14",
+   "name": "gpt-4.1-mini-2025-04-14"
+  },
+  {
+   "id": "gpt-4.1-nano",
+   "name": "gpt-4.1-nano (deprecated)"
+  },
+  {
+   "id": "gpt-4.1-nano-2025-04-14",
+   "name": "gpt-4.1-nano-2025-04-14 (deprecated)"
+  },
+  {
+   "id": "o4-mini",
+   "name": "o4-mini (deprecated)"
+  },
+  {
+   "id": "o4-mini-2025-04-16",
+   "name": "o4-mini-2025-04-16 (deprecated)"
+  },
+  {
+   "id": "o3",
+   "name": "o3"
+  },
+  {
+   "id": "o3-2025-04-16",
+   "name": "o3-2025-04-16 (deprecated)"
+  },
+  {
+   "id": "o3-mini",
+   "name": "o3-mini (deprecated)"
+  },
+  {
+   "id": "o3-mini-2025-01-31",
+   "name": "o3-mini-2025-01-31 (deprecated)"
+  },
+  {
+   "id": "o1",
+   "name": "o1 (deprecated)"
+  },
+  {
+   "id": "o1-2024-12-17",
+   "name": "o1-2024-12-17 (deprecated)"
+  },
+  {
+   "id": "gpt-4o",
+   "name": "gpt-4o"
+  },
+  {
+   "id": "gpt-4o-2024-11-20",
+   "name": "gpt-4o-2024-11-20"
+  },
+  {
+   "id": "gpt-4o-2024-08-06",
+   "name": "gpt-4o-2024-08-06"
+  },
+  {
+   "id": "gpt-4o-2024-05-13",
+   "name": "gpt-4o-2024-05-13"
+  },
+  {
+   "id": "gpt-4o-mini",
+   "name": "gpt-4o-mini"
+  },
+  {
+   "id": "gpt-4o-mini-2024-07-18",
+   "name": "gpt-4o-mini-2024-07-18"
+  },
+  {
+   "id": "gpt-4-turbo",
+   "name": "gpt-4-turbo (deprecated)"
+  },
+  {
+   "id": "gpt-4-turbo-2024-04-09",
+   "name": "gpt-4-turbo-2024-04-09 (deprecated)"
+  },
+  {
+   "id": "gpt-4",
+   "name": "gpt-4 (deprecated)"
+  },
+  {
+   "id": "gpt-4-0613",
+   "name": "gpt-4-0613 (2023, deprecated)"
+  },
+  {
+   "id": "gpt-3.5-turbo",
+   "name": "gpt-3.5-turbo (deprecated)"
+  },
+  {
+   "id": "gpt-3.5-turbo-0125",
+   "name": "gpt-3.5-turbo-0125 (2024, deprecated)"
+  },
+  {
+   "id": "gpt-3.5-turbo-1106",
+   "name": "gpt-3.5-turbo-1106 (2023, deprecated)"
+  },
+  {
+   "id": "gpt-3.5-turbo-instruct",
+   "name": "gpt-3.5-turbo-instruct (deprecated)"
+  },
+  {
+   "id": "babbage-002",
+   "name": "babbage-002 (deprecated)"
+  },
+  {
+   "id": "davinci-002",
+   "name": "davinci-002 (deprecated)"
+  }
+ ],
+ "claude": [
+  {
+   "id": "claude-fable-5-1",
+   "name": "claude-fable-5-1"
+  },
+  {
+   "id": "claude-fable-5",
+   "name": "claude-fable-5"
+  },
+  {
+   "id": "claude-opus-5-5",
+   "name": "claude-opus-5-5"
+  },
+  {
+   "id": "claude-opus-5",
+   "name": "claude-opus-5"
+  },
+  {
+   "id": "claude-sonnet-5",
+   "name": "claude-sonnet-5"
+  },
+  {
+   "id": "claude-opus-4-8",
+   "name": "claude-opus-4-8"
+  },
+  {
+   "id": "claude-opus-4-7",
+   "name": "claude-opus-4-7"
+  },
+  {
+   "id": "claude-opus-4-6",
+   "name": "claude-opus-4-6"
+  },
+  {
+   "id": "claude-opus-4-5",
+   "name": "claude-opus-4-5"
+  },
+  {
+   "id": "claude-opus-4-5-20251101",
+   "name": "claude-opus-4-5-20251101"
+  },
+  {
+   "id": "claude-sonnet-4-6",
+   "name": "claude-sonnet-4-6"
+  },
+  {
+   "id": "claude-sonnet-4-5",
+   "name": "claude-sonnet-4-5"
+  },
+  {
+   "id": "claude-sonnet-4-5-20250929",
+   "name": "claude-sonnet-4-5-20250929"
+  },
+  {
+   "id": "claude-haiku-4-5",
+   "name": "claude-haiku-4-5"
+  },
+  {
+   "id": "claude-haiku-4-5-20251001",
+   "name": "claude-haiku-4-5-20251001"
+  },
+  {
+   "id": "claude-opus-4-0",
+   "name": "claude-opus-4-0 (deprecated)"
+  },
+  {
+   "id": "claude-opus-4-20250514",
+   "name": "claude-opus-4-20250514 (deprecated)"
+  },
+  {
+   "id": "claude-sonnet-4-0",
+   "name": "claude-sonnet-4-0 (deprecated)"
+  },
+  {
+   "id": "claude-sonnet-4-20250514",
+   "name": "claude-sonnet-4-20250514 (deprecated)"
+  }
+ ],
+ "openrouter": [],
+ "ai21": [
+  {
+   "id": "jamba-mini",
+   "name": "jamba-mini"
+  },
+  {
+   "id": "jamba-large",
+   "name": "jamba-large"
+  },
+  {
+   "id": "jamba-1.7-mini",
+   "name": "jamba-1.7-mini"
+  },
+  {
+   "id": "jamba-1.7-large",
+   "name": "jamba-1.7-large"
+  },
+  {
+   "id": "jamba-1.6-mini",
+   "name": "jamba-1.6-mini"
+  },
+  {
+   "id": "jamba-1.6-large",
+   "name": "jamba-1.6-large"
+  },
+  {
+   "id": "jamba-1.5-mini",
+   "name": "jamba-1.5-mini"
+  },
+  {
+   "id": "jamba-1.5-large",
+   "name": "jamba-1.5-large"
+  },
+  {
+   "id": "jamba-instruct-preview",
+   "name": "jamba-instruct-preview"
+  }
+ ],
+ "google": [
+  {
+   "id": "gemini-3.8-flash",
+   "name": "gemini-3.8-flash"
+  },
+  {
+   "id": "gemini-3.7-flash",
+   "name": "gemini-3.7-flash"
+  },
+  {
+   "id": "gemini-3.6-flash",
+   "name": "gemini-3.6-flash"
+  },
+  {
+   "id": "gemini-3.5-flash",
+   "name": "gemini-3.5-flash"
+  },
+  {
+   "id": "gemini-3.5-flash-lite",
+   "name": "gemini-3.5-flash-lite"
+  },
+  {
+   "id": "gemini-3.1-pro-preview",
+   "name": "gemini-3.1-pro-preview"
+  },
+  {
+   "id": "gemini-3.1-flash-lite",
+   "name": "gemini-3.1-flash-lite"
+  },
+  {
+   "id": "gemini-3.1-flash-image",
+   "name": "gemini-3.1-flash-image"
+  },
+  {
+   "id": "gemini-3-pro-image",
+   "name": "gemini-3-pro-image"
+  },
+  {
+   "id": "gemini-3-flash-preview",
+   "name": "gemini-3-flash-preview"
+  },
+  {
+   "id": "gemini-2.5-pro",
+   "name": "gemini-2.5-pro"
+  },
+  {
+   "id": "gemini-2.5-flash",
+   "name": "gemini-2.5-flash"
+  },
+  {
+   "id": "gemini-2.5-flash-lite",
+   "name": "gemini-2.5-flash-lite"
+  },
+  {
+   "id": "gemini-2.5-flash-image",
+   "name": "gemini-2.5-flash-image"
+  },
+  {
+   "id": "gemini-2.0-flash-001",
+   "name": "gemini-2.0-flash-001 (deprecated)"
+  },
+  {
+   "id": "gemini-2.0-flash",
+   "name": "gemini-2.0-flash (deprecated)"
+  },
+  {
+   "id": "gemini-2.0-flash-lite-001",
+   "name": "gemini-2.0-flash-lite-001 (deprecated)"
+  },
+  {
+   "id": "gemini-2.0-flash-lite",
+   "name": "gemini-2.0-flash-lite (deprecated)"
+  },
+  {
+   "id": "gemma-4-31b-it",
+   "name": "gemma-4-31b-it"
+  },
+  {
+   "id": "gemma-4-26b-a4b-it",
+   "name": "gemma-4-26b-a4b-it"
+  },
+  {
+   "id": "gemma-3n-e4b-it",
+   "name": "gemma-3n-e4b-it"
+  },
+  {
+   "id": "gemma-3n-e2b-it",
+   "name": "gemma-3n-e2b-it"
+  },
+  {
+   "id": "gemma-3-27b-it",
+   "name": "gemma-3-27b-it"
+  },
+  {
+   "id": "gemma-3-12b-it",
+   "name": "gemma-3-12b-it"
+  },
+  {
+   "id": "gemma-3-4b-it",
+   "name": "gemma-3-4b-it"
+  },
+  {
+   "id": "gemma-3-1b-it",
+   "name": "gemma-3-1b-it"
+  },
+  {
+   "id": "learnlm-2.0-flash-experimental",
+   "name": "learnlm-2.0-flash-experimental"
+  },
+  {
+   "id": "gemini-robotics-er-1.5-preview",
+   "name": "gemini-robotics-er-1.5-preview"
+  }
+ ],
+ "vertexai": [
+  {
+   "id": "gemini-3.8-flash",
+   "name": "gemini-3.8-flash"
+  },
+  {
+   "id": "gemini-3.7-flash",
+   "name": "gemini-3.7-flash"
+  },
+  {
+   "id": "gemini-3.6-flash",
+   "name": "gemini-3.6-flash"
+  },
+  {
+   "id": "gemini-3.5-flash",
+   "name": "gemini-3.5-flash"
+  },
+  {
+   "id": "gemini-3.5-flash-lite",
+   "name": "gemini-3.5-flash-lite"
+  },
+  {
+   "id": "gemini-3.1-pro-preview",
+   "name": "gemini-3.1-pro-preview"
+  },
+  {
+   "id": "gemini-3.1-flash-lite",
+   "name": "gemini-3.1-flash-lite"
+  },
+  {
+   "id": "gemini-3.1-flash-image",
+   "name": "gemini-3.1-flash-image"
+  },
+  {
+   "id": "gemini-3-pro-image",
+   "name": "gemini-3-pro-image"
+  },
+  {
+   "id": "gemini-3-flash-preview",
+   "name": "gemini-3-flash-preview"
+  },
+  {
+   "id": "gemini-2.5-pro",
+   "name": "gemini-2.5-pro"
+  },
+  {
+   "id": "gemini-2.5-flash",
+   "name": "gemini-2.5-flash"
+  },
+  {
+   "id": "gemini-2.5-flash-lite",
+   "name": "gemini-2.5-flash-lite"
+  },
+  {
+   "id": "gemini-2.5-flash-image",
+   "name": "gemini-2.5-flash-image"
+  },
+  {
+   "id": "gemini-2.0-flash",
+   "name": "gemini-2.0-flash (deprecated)"
+  },
+  {
+   "id": "gemini-2.0-flash-001",
+   "name": "gemini-2.0-flash-001 (deprecated)"
+  },
+  {
+   "id": "gemini-2.0-flash-lite-001",
+   "name": "gemini-2.0-flash-lite-001 (deprecated)"
+  }
+ ],
+ "mistralai": [],
+ "groq": [
+  {
+   "id": "qwen/qwen3-32b",
+   "name": "qwen/qwen3-32b"
+  },
+  {
+   "id": "deepseek-r1-distill-llama-70b",
+   "name": "deepseek-r1-distill-llama-70b"
+  },
+  {
+   "id": "gemma2-9b-it",
+   "name": "gemma2-9b-it"
+  },
+  {
+   "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+   "name": "meta-llama/llama-4-scout-17b-16e-instruct"
+  },
+  {
+   "id": "meta-llama/llama-4-maverick-17b-128e-instruct",
+   "name": "meta-llama/llama-4-maverick-17b-128e-instruct"
+  },
+  {
+   "id": "llama-3.1-8b-instant",
+   "name": "llama-3.1-8b-instant"
+  },
+  {
+   "id": "llama-3.3-70b-versatile",
+   "name": "llama-3.3-70b-versatile"
+  },
+  {
+   "id": "llama-guard-3-8b",
+   "name": "llama-guard-3-8b"
+  },
+  {
+   "id": "llama3-70b-8192",
+   "name": "llama3-70b-8192"
+  },
+  {
+   "id": "llama3-8b-8192",
+   "name": "llama3-8b-8192"
+  },
+  {
+   "id": "mistral-saba-24b",
+   "name": "mistral-saba-24b"
+  }
+ ],
+ "siliconflow": [],
+ "minimax": [
+  {
+   "id": "MiniMax-M2.7",
+   "name": "MiniMax-M2.7"
+  },
+  {
+   "id": "MiniMax-M2.7-highspeed",
+   "name": "MiniMax-M2.7-highspeed"
+  },
+  {
+   "id": "MiniMax-M2.5",
+   "name": "MiniMax-M2.5"
+  },
+  {
+   "id": "MiniMax-M2.5-highspeed",
+   "name": "MiniMax-M2.5-highspeed"
+  },
+  {
+   "id": "MiniMax-M2.1",
+   "name": "MiniMax-M2.1"
+  },
+  {
+   "id": "MiniMax-M2.1-highspeed",
+   "name": "MiniMax-M2.1-highspeed"
+  },
+  {
+   "id": "MiniMax-M2",
+   "name": "MiniMax-M2"
+  },
+  {
+   "id": "M2-her",
+   "name": "M2-her"
+  }
+ ],
+ "electronhub": [],
+ "chutes": [],
+ "nanogpt": [],
+ "workers_ai": [],
+ "deepseek": [],
+ "fireworks": [],
+ "cometapi": [],
+ "perplexity": [
+  {
+   "id": "sonar",
+   "name": "sonar"
+  },
+  {
+   "id": "sonar-pro",
+   "name": "sonar-pro"
+  },
+  {
+   "id": "sonar-reasoning",
+   "name": "sonar-reasoning"
+  },
+  {
+   "id": "sonar-reasoning-pro",
+   "name": "sonar-reasoning-pro"
+  },
+  {
+   "id": "sonar-deep-research",
+   "name": "sonar-deep-research"
+  },
+  {
+   "id": "r1-1776",
+   "name": "r1-1776"
+  },
+  {
+   "id": "llama-3.1-sonar-small-128k-online",
+   "name": "llama-3.1-sonar-small-128k-online"
+  },
+  {
+   "id": "llama-3.1-sonar-large-128k-online",
+   "name": "llama-3.1-sonar-large-128k-online"
+  },
+  {
+   "id": "llama-3.1-sonar-huge-128k-online",
+   "name": "llama-3.1-sonar-huge-128k-online"
+  },
+  {
+   "id": "llama-3.1-sonar-small-128k-chat",
+   "name": "llama-3.1-sonar-small-128k-chat"
+  },
+  {
+   "id": "llama-3.1-sonar-large-128k-chat",
+   "name": "llama-3.1-sonar-large-128k-chat"
+  }
+ ],
+ "cohere": [
+  {
+   "id": "c4ai-aya-23-8b",
+   "name": "c4ai-aya-23-8b"
+  },
+  {
+   "id": "c4ai-aya-23",
+   "name": "c4ai-aya-23"
+  },
+  {
+   "id": "c4ai-aya-expanse-8b",
+   "name": "c4ai-aya-expanse-8b"
+  },
+  {
+   "id": "c4ai-aya-expanse-32b",
+   "name": "c4ai-aya-expanse-32b"
+  },
+  {
+   "id": "c4ai-aya-vision-8b",
+   "name": "c4ai-aya-vision-8b"
+  },
+  {
+   "id": "c4ai-aya-vision-32b",
+   "name": "c4ai-aya-vision-32b"
+  },
+  {
+   "id": "command-light",
+   "name": "command-light"
+  },
+  {
+   "id": "command",
+   "name": "command"
+  },
+  {
+   "id": "command-r",
+   "name": "command-r"
+  },
+  {
+   "id": "command-r-plus",
+   "name": "command-r-plus"
+  },
+  {
+   "id": "command-r-08-2024",
+   "name": "command-r-08-2024"
+  },
+  {
+   "id": "command-r-plus-08-2024",
+   "name": "command-r-plus-08-2024"
+  },
+  {
+   "id": "command-r7b-12-2024",
+   "name": "command-r7b-12-2024"
+  },
+  {
+   "id": "command-a-03-2025",
+   "name": "command-a-03-2025"
+  },
+  {
+   "id": "command-a-vision-07-2025",
+   "name": "command-a-vision-07-2025"
+  },
+  {
+   "id": "command-light-nightly",
+   "name": "command-light-nightly"
+  },
+  {
+   "id": "command-nightly",
+   "name": "command-nightly"
+  }
+ ],
+ "custom": [],
+ "xai": [],
+ "aimlapi": [],
+ "pollinations": [],
+ "moonshot": [
+  {
+   "id": "kimi-k2-0711-preview",
+   "name": "kimi-k2-0711-preview"
+  },
+  {
+   "id": "moonshot-v1-8k",
+   "name": "moonshot-v1-8k"
+  },
+  {
+   "id": "moonshot-v1-32k",
+   "name": "moonshot-v1-32k"
+  },
+  {
+   "id": "moonshot-v1-128k",
+   "name": "moonshot-v1-128k"
+  },
+  {
+   "id": "moonshot-v1-auto",
+   "name": "moonshot-v1-auto"
+  },
+  {
+   "id": "kimi-latest",
+   "name": "kimi-latest"
+  },
+  {
+   "id": "moonshot-v1-8k-vision-preview",
+   "name": "moonshot-v1-8k-vision-preview"
+  },
+  {
+   "id": "moonshot-v1-32k-vision-preview",
+   "name": "moonshot-v1-32k-vision-preview"
+  },
+  {
+   "id": "moonshot-v1-128k-vision-preview",
+   "name": "moonshot-v1-128k-vision-preview"
+  },
+  {
+   "id": "kimi-thinking-preview",
+   "name": "kimi-thinking-preview"
+  }
+ ],
+ "zai": [
+  {
+   "id": "glm-5.2",
+   "name": "glm-5.2"
+  },
+  {
+   "id": "glm-5-turbo",
+   "name": "glm-5-turbo"
+  },
+  {
+   "id": "glm-5v-turbo",
+   "name": "glm-5v-turbo"
+  },
+  {
+   "id": "glm-5.1",
+   "name": "glm-5.1"
+  },
+  {
+   "id": "glm-5",
+   "name": "glm-5"
+  },
+  {
+   "id": "glm-4.7",
+   "name": "glm-4.7"
+  },
+  {
+   "id": "glm-4.7-flash",
+   "name": "glm-4.7-flash"
+  },
+  {
+   "id": "glm-4.7-flashx",
+   "name": "glm-4.7-flashx"
+  },
+  {
+   "id": "glm-4.6",
+   "name": "glm-4.6"
+  },
+  {
+   "id": "glm-4.6v",
+   "name": "glm-4.6v"
+  },
+  {
+   "id": "glm-4.6v-flash",
+   "name": "glm-4.6v-flash"
+  },
+  {
+   "id": "glm-4.6v-flashx",
+   "name": "glm-4.6v-flashx"
+  },
+  {
+   "id": "glm-4.5v",
+   "name": "glm-4.5v"
+  },
+  {
+   "id": "glm-4.5",
+   "name": "glm-4.5"
+  },
+  {
+   "id": "glm-4.5-air",
+   "name": "glm-4.5-air"
+  },
+  {
+   "id": "glm-4.5-x",
+   "name": "glm-4.5-x"
+  },
+  {
+   "id": "glm-4.5-airx",
+   "name": "glm-4.5-airx"
+  },
+  {
+   "id": "glm-4.5-flash",
+   "name": "glm-4.5-flash"
+  },
+  {
+   "id": "glm-4-32b-0414-128k",
+   "name": "glm-4-32b-0414-128k"
+  },
+  {
+   "id": "autoglm-phone-multilingual",
+   "name": "autoglm-phone-multilingual"
+  }
+ ]
+}

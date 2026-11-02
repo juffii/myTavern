@@ -1,0 +1,8 @@
+Overview and setup.md
+Variable design.md
+Schema.md
+Schema, advanced.md
+Variable prompts.md
+Script API and events.md
+Event queue pattern.md
+Game engine scripts.md

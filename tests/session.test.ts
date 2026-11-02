@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ChatSession, type SessionConfig, type SessionDeps } from '../src/core/session';
+import { buildAnthropicBody } from '../src/server/llm/anthropic';
 import { EventBus, tavern_events } from '../src/core/events';
 import { normalizeWorldEntry } from '../src/core/st/card';
 import { DEFAULT_WI_SETTINGS } from '../src/core/worldinfo/scan';
@@ -671,6 +672,56 @@ describe('shared in-chat lifecycles', () => {
     const without = await session.buildCustomPrompt({ userInput: 'custom', overrides: { chat_history: { with_depth_entries: false } } });
     expect(without.some(m => m.sourceId?.startsWith('history-entry:'))).toBe(false);
     expect({ messages: session.messages, header: session.header }).toEqual(before);
+  });
+
+  it('takes tool steps in the order of a raw prompt', async () => {
+    const { stream } = scriptedStream([answer]);
+    const { session } = makeSession(stream);
+    const out = await session.buildCustomPrompt({ order: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'look', arguments: '{}' } } as any] },
+      { role: 'tool', tool_call_id: 'c1', content: 'a {{char}} room' },
+    ] });
+    expect(out).toEqual([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'look', arguments: '{}' }] },
+      { role: 'tool', content: 'a {{char}} room', tool_call_id: 'c1' },
+    ]);
+  });
+
+  it('keeps the thinking handed back in a raw prompt', async () => {
+    const { stream } = scriptedStream([answer]);
+    const { session } = makeSession(stream);
+    const out = await session.buildCustomPrompt({ order: [
+      { role: 'user', content: 'go', reasoning: 'not a reply' },
+      { role: 'assistant', content: '', reasoning: 'plan', reasoning_signature: 'sig', tool_calls: [{ id: 'c1', function: { name: 'look', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: 'room' },
+      { role: 'assistant', content: 'done', reasoning: 'wrote it' },
+    ] });
+    expect(out).toEqual([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', reasoning: 'plan', reasoningSignature: 'sig', tool_calls: [{ id: 'c1', name: 'look', arguments: '{}' }] },
+      { role: 'tool', content: 'room', tool_call_id: 'c1' },
+      { role: 'assistant', content: 'done', reasoning: 'wrote it' },
+    ]);
+  });
+
+  it('turns the cache flags of a raw prompt into breakpoints where they are', async () => {
+    const { stream } = scriptedStream([answer]);
+    const { session } = makeSession(stream);
+    const messages = await session.buildCustomPrompt({ order: [
+      { role: 'system', content: 'rules', cache: true },
+      { role: 'user', content: 'earlier' },
+      { role: 'assistant', content: 'story end', cache: true },
+      { role: 'system', content: 'scene' },
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'look', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: 'a room', cache: true },
+    ] });
+    const body = buildAnthropicBody({ provider: 'anthropic', baseUrl: 'https://claude.my-proxy.cc', model: 'claude-opus-5-5' } as any, { messages }) as any;
+    expect(body.system).toEqual([{ type: 'text', text: 'rules', cache_control: { type: 'ephemeral' } }]);
+    const marked = body.messages.flatMap((m: any) => m.content.filter((b: any) => b.cache_control).map((b: any) => b.text ?? b.type));
+    expect(marked).toEqual(['story end', 'tool_result']);
   });
 
   it('leaves relative preset prompts evaluated per request', async () => {

@@ -25,7 +25,7 @@ import { substituteMacros, escapeRegexMacro, type MacroEnv } from './macros/engi
 import { EventBus, tavern_events } from './events';
 import { VariableStore, type VarScope } from './vars';
 import type { LoreBookRef, LoreSource, WIScanSettings } from './worldinfo/scan';
-import { assemble, type ScriptInjection, type AssembleResult } from './prompt/assemble';
+import { assemble, type ScriptInjection, type AssembleInput, type AssembleResult, type PromptReasoningSettings } from './prompt/assemble';
 import type { GenerationType, PromptPlan } from './prompt/plan';
 import { layoutPrompt, loreId, type LayoutMode, type LayoutResult } from './prompt/layout';
 import { dropEmptyMessages, postProcess, postProcessingAllowsTools, type PostProcessing } from './prompt/postprocess';
@@ -41,6 +41,8 @@ export type { LayoutMode };
 export interface SessionConfig {
   stoppingStringsMacro?: boolean;
   replyPrefix?: string;
+  /** the reasoning template; stored reasoning added to prompts (ST Add to Prompts) */
+  promptReasoning?: PromptReasoningSettings;
   groupNames?: string[];
   messageAvatar?: string;
   generationId?: number;
@@ -194,8 +196,25 @@ export interface CustomPromptOptions {
     dialogue_examples?: string;
     chat_history?: { with_depth_entries?: boolean; author_note?: string; prompts?: Array<{ role: Role; content: string }> };
   };
-  /** generateRaw: placeholders ('char_description', 'chat_history', …) and literal prompts, in order */
-  order?: Array<string | { role: Role; content: string }>;
+  /**
+   * generateRaw: placeholders ('char_description', 'chat_history', …) and literal prompts, in order.
+   * myTavern: a literal prompt may also be a tool step, OpenAI style: an assistant message with
+   * `tool_calls`, and `tool` messages with the `tool_call_id` they answer; `cache` asks for a cache
+   * breakpoint at its end; `reasoning` and `reasoning_signature` hand a reply's thinking back as
+   * generateRaw returned it (should_return_reasoning), for the API to take back as it does.
+   */
+  order?: Array<string | OrderedPrompt>;
+}
+
+/** A literal prompt of generateRaw's `ordered_prompts`. */
+export interface OrderedPrompt {
+  role: Role | 'tool';
+  content: string;
+  tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string }; name?: string; arguments?: string }>;
+  tool_call_id?: string;
+  cache?: boolean;
+  reasoning?: string;
+  reasoning_signature?: string;
 }
 
 /** ST world info "entries loaded" payload entry: a world entry tagged with its book. */
@@ -485,6 +504,21 @@ export class ChatSession {
     return out;
   }
 
+  /** ST chat_completion_source of the connection */
+  private get completionSource(): string {
+    return this.config.completionSource ?? (this.config.api === 'anthropic' ? 'claude' : this.config.api === 'gemini' ? 'makersuite' : 'custom');
+  }
+
+  /** Which stored reasoning the history sends back natively: Interleaved Thinking, and ST's signature sources. */
+  private get replayReasoning(): AssembleInput['replayReasoning'] {
+    const source = this.completionSource;
+    return {
+      all: this.config.request.tool_reasoning === 'all',
+      signedOnly: source === 'claude',
+      signatures: source === 'makersuite' || source === 'vertexai' || (source === 'openrouter' && /google\/gemini/i.test(this.config.model)),
+    };
+  }
+
   /**
    * Build the prompt for a generation of `type` over `chat`.
    * Dry runs (inspector preview) emit only the events ST emits for its dry runs and never change state;
@@ -504,6 +538,8 @@ export class ChatSession {
     await this.loadFileTexts(chat);
     const assembled = assemble({
       groupNames: this.config.groupNames,
+      promptReasoning: this.config.promptReasoning,
+      replayReasoning: this.replayReasoning,
       type,
       character: this.character,
       userName: this.config.userName,
@@ -629,7 +665,14 @@ export class ChatSession {
     const out: LLMMessage[] = [];
     for (const item of opts.order) {
       if (typeof item !== 'string') {
-        out.push({ role: item.role, content: this.substitute(item.content ?? '') });
+        const cache = item.cache ? { cache: true } : {};
+        const thinking = item.role === 'assistant' ? { ...(item.reasoning ? { reasoning: String(item.reasoning) } : {}), ...(item.reasoning_signature ? { reasoningSignature: String(item.reasoning_signature) } : {}) } : {};
+        if (item.role === 'tool') out.push({ role: 'tool', content: String(item.content ?? ''), tool_call_id: String(item.tool_call_id ?? ''), ...cache });
+        else if (item.tool_calls?.length) {
+          out.push({ role: item.role, content: this.substitute(item.content ?? ''), tool_calls: item.tool_calls.map((c, i) => ({
+            id: String(c.id ?? `call_${i}`), name: String(c.function?.name ?? c.name ?? ''), arguments: String(c.function?.arguments ?? c.arguments ?? ''),
+          })), ...thinking, ...cache });
+        } else out.push({ role: item.role, content: this.substitute(item.content ?? ''), ...thinking, ...cache });
         continue;
       }
       switch (item) {
@@ -664,7 +707,7 @@ export class ChatSession {
           break;
       }
     }
-    return out.filter(m => m.content);
+    return dropEmptyMessages(out);
   }
 
   /** Assemble without layout (and without the prompt-ready events), for custom prompt building. */
@@ -686,6 +729,8 @@ export class ChatSession {
     await this.loadFileTexts(chat);
     const { injections, around } = await this.activeInjections();
     const assembled = assemble({
+      promptReasoning: this.config.promptReasoning,
+      replayReasoning: this.replayReasoning,
       type,
       character: this.character,
       userName: this.config.userName,
@@ -778,7 +823,7 @@ export class ChatSession {
       stream: true,
       logit_bias: r.logit_bias ?? {},
       stop: r.stop ?? [],
-      chat_completion_source: this.config.completionSource ?? (this.config.api === 'anthropic' ? 'claude' : this.config.api === 'gemini' ? 'makersuite' : 'custom'),
+      chat_completion_source: this.completionSource,
       n: 1,
       user_name: this.config.userName,
       char_name: this.charName,

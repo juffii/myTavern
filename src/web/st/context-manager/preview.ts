@@ -19,6 +19,8 @@ export interface ContextPreview {
   categories: ContextCategory[];
   includedHistory: number;
   totalHistory: number;
+  /** history messages left out to fit the context budget */
+  omittedHistory: number;
   messages: number;
   /** chat messages a summary stands for */
   removed: number;
@@ -84,7 +86,7 @@ function describe(session: ChatSession, snap: PromptSnapshot, removed: number, t
   return {
     at: Date.now(), chat: session.file, tokens, maxContext: session.config.maxContext, maxTokens: session.config.maxTokens,
     categories: [...sums.values()].sort((a, b) => CATEGORY_ORDER.indexOf(a.id) - CATEGORY_ORDER.indexOf(b.id)),
-    includedHistory: snap.result.includedHistory, totalHistory: snap.result.totalHistory, messages: snap.result.messages.length, removed,
+    includedHistory: snap.result.includedHistory, totalHistory: snap.result.totalHistory, omittedHistory: snap.result.omittedHistory.length, messages: snap.result.messages.length, removed,
     cache: (() => { try { return predictCache(session, templated ? { ...snap, messages: templated } : snap); } catch (err) { console.warn('[context-manager] cache prediction failed', err); return null; } })(),
   };
 }

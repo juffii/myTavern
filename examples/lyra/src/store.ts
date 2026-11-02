@@ -1,10 +1,12 @@
 /**
- * The file tree the tools work on: characters/<card>/…, worldbooks/<book>/<entry>.txt,
+ * The file tree the tools work on: characters/<card>/…, worldbooks/<book>/<folder>/…/<entry>.<type>,
  * presets/<preset>/<prompt>.txt, workspace/….
  * Reads and writes go to the raw data (world books and presets through SillyTavern's own functions,
  * cards through Tavern Helper and writeExtensionField), so fields the files do not show are kept.
  */
 import type { Character, PresetPrompt, RegexScript, WorldBook, WorldEntry } from '@core/st/types';
+import { ENTRY_TYPES, IMAGE_TYPES, entryFileName, entryImage, entryTitle, entryType, extensionOf, isImageType } from '@core/worldinfo/file-types';
+import { folderEnd, folderName, folderOf, isWithin, normalizeFolder, parentFolder, relocate, treeOrder, type TreeItem } from '@core/worldinfo/folders';
 import { ctx, g } from './env';
 import * as YAML from 'yaml';
 import * as F from './format';
@@ -38,6 +40,8 @@ export interface Container {
   footer?(): Promise<string[]>;
   /** one file, when files() leaves some texts out (large files) */
   read?(rel: string): Promise<FileRec | null>;
+  /** a picture (a data URL) as an image entry at `rel` */
+  addImage?(rel: string, url: string): Promise<string>;
 }
 
 /** characters/<card>, worldbooks/<book>, presets/<preset>, or the workspace itself */
@@ -346,25 +350,53 @@ function cardContainer(ref: CardRef): Container {
 
 // ---- world books -------------------------------------------------------------------------------
 
-function sortedEntries(book: WorldBook): WorldEntry[] {
-  return (Object.values(book.entries ?? {}) as WorldEntry[]).sort((a, b) => (a.displayIndex ?? a.uid) - (b.displayIndex ?? b.uid) || a.uid - b.uid);
-}
-
 async function loadBook(name: string): Promise<WorldBook | null> {
   if (!ctx().worldNames.includes(name)) return null;
   const book = await ctx().loadWorldInfo(name);
   return book ? clone(book) : null;
 }
 
+/** An entry's file: <folder>/<name>.txt, the folder from mytavern.folder (core/worldinfo/folders.ts). */
+interface EntryPlace { rel: string; folder: string; entry: WorldEntry }
+
+/** Entries in the book's display order with their paths; repeated names in one folder get `~uid`. */
+function entryPlaces(book: WorldBook): EntryPlace[] {
+  const entries = treeOrder(Object.values(book.entries ?? {}) as WorldEntry[]);
+  const byFolder = new Map<string, WorldEntry[]>();
+  for (const e of entries) {
+    const f = folderOf(e);
+    if (!byFolder.has(f)) byFolder.set(f, []);
+    byFolder.get(f)!.push(e);
+  }
+  const rels = new Map<WorldEntry, string>();
+  for (const [folder, list] of byFolder) {
+    // the title is the file name and its extension the type; a repeated name gets ~uid before the extension
+    const names = list.map(e => entryFileName(F.fileStem(e.comment)));
+    const count = new Map<string, number>();
+    for (const n of names) count.set(n, (count.get(n) ?? 0) + 1);
+    names.forEach((n, i) => rels.set(list[i], `${folder ? `${folder}/` : ''}${count.get(n)! > 1 ? n.replace(/(\.[^.]+)$/, `~${list[i].uid}$1`) : n}`));
+  }
+  return entries.map(entry => ({ rel: rels.get(entry)!, folder: folderOf(entry), entry }));
+}
+
+const ENTRY_PATH = `an entry's path is worldbooks/<book>/[<folder>/…/]<name>.<type>, the type one of ${ENTRY_TYPES.map(t => `.${t}`).join(', ')}`;
+/** An entry file's folder and title (".txt" is left off the title; other extensions stay, as the type). */
+function entryPath(rel: string): { folder: string; name: string } {
+  const parts = splitPath(rel);
+  const file = parts.pop() ?? '';
+  const ext = extensionOf(file);
+  if (!ext || file.length <= ext.length + 1) throw new ToolError(ENTRY_PATH);
+  return { folder: parts.join('/'), name: entryTitle(file) };
+}
+
 function worldContainer(name: string): Container {
-  const stems = (entries: WorldEntry[]) => F.uniqueStems(entries, e => e.comment, e => String(e.uid));
-  const entryName = (rel: string) => {
-    const m = rel.match(/^([^/]+)\.txt$/);
-    if (!m) throw new ToolError("an entry's path is worldbooks/<book>/<entry>.txt");
-    return m[1];
-  };
   const save = async (book: WorldBook, entries: WorldEntry[]) => {
     await ctx().saveWorldInfo(name, { ...book, entries: Object.fromEntries(entries.map(e => [String(e.uid), e])) });
+  };
+  const must = async () => {
+    const book = await loadBook(name);
+    if (!book) throw new ToolError(`worldbook ${name} does not exist`);
+    return book;
   };
   const container: Container = {
     scope: 'worldbooks',
@@ -372,57 +404,91 @@ function worldContainer(name: string): Container {
     async files() {
       const book = await loadBook(name);
       if (!book) return [];
-      const entries = sortedEntries(book);
-      return stems(entries).map((stem, i) => ({
-        rel: `${stem}.txt`, text: F.entryText(entries[i]), kind: 'entry' as const, raw: entries[i], flags: F.entryFlags(entries[i]), size: (entries[i].content ?? '').length,
-      }));
+      return entryPlaces(book).map(({ rel, entry }) => {
+        const picture = isImageType(entryType(entry.comment)) ? entryImage(entry) : null;
+        const image = isImageType(entryType(entry.comment)) ? [picture ? `image ${Math.round((picture.length * 0.75) / 1024)} KB` : 'image (no picture)'] : [];
+        return { rel, text: F.entryText(entry), kind: 'entry' as const, raw: entry, flags: [...image, ...F.entryFlags(entry)], size: (entry.content ?? '').length };
+      });
     },
     async write(rel, text) {
-      const stem = entryName(rel);
+      const { folder, name: stem } = entryPath(rel);
       const book = (await loadBook(name)) ?? { entries: {} };
-      const entries = sortedEntries(book);
-      const at = stems(entries).indexOf(stem);
-      if (at >= 0) {
-        const prev = entries[at];
-        entries[at] = F.entryFromText(prev.comment, text, { uid: prev.uid, displayIndex: prev.displayIndex });
+      const places = entryPlaces(book);
+      const found = places.find(p => p.rel === rel);
+      const entries = places.map(p => p.entry);
+      if (found) {
+        const prev = found.entry;
+        const image = (prev.mytavern as { image?: string } | undefined)?.image;
+        entries[entries.indexOf(prev)] = F.entryFromText(prev.comment, text, { uid: prev.uid, displayIndex: prev.displayIndex, folder: found.folder, image });
       } else {
+        if (places.some(p => p.rel.startsWith(`${rel}/`))) throw new ToolError(`${rel} is a folder`);
         const uid = entries.reduce((m, e) => Math.max(m, e.uid), -1) + 1;
-        const displayIndex = entries.reduce((m, e) => Math.max(m, e.displayIndex ?? e.uid), -1) + 1;
-        entries.push(F.entryFromText(stem, text, { uid, displayIndex }));
+        entries.splice(folderEnd(entries, folder), 0, F.entryFromText(stem, text, { uid, folder }));
+        entries.forEach((e, i) => (e.displayIndex = i));
       }
       const created = !ctx().worldNames.includes(name);
       await save(book, entries);
       return { rel, note: created ? `Created the worldbook worldbooks/${name}/` : undefined };
     },
-    async remove(rel) {
-      const book = await loadBook(name);
-      if (!book) throw new ToolError(`worldbook ${name} does not exist`);
-      const entries = sortedEntries(book);
-      const at = stems(entries).indexOf(entryName(rel));
-      if (at < 0) throw new ToolError(`no such file: ${rel}`);
-      entries.splice(at, 1);
-      await save(book, entries);
-    },
-    async move(rel, to, before) {
-      const book = await loadBook(name);
-      if (!book) throw new ToolError(`worldbook ${name} does not exist`);
-      const entries = sortedEntries(book);
-      const list = stems(entries);
-      const at = list.indexOf(entryName(rel));
-      if (at < 0) throw new ToolError(`no such file: ${rel}`);
-      const [item] = entries.splice(at, 1);
-      list.splice(at, 1);
-      if (to) {
-        const next = entryName(to);
-        if (list.includes(next)) throw new ToolError(`${to} already exists`);
-        item.comment = next;
-      }
-      const j = before ? list.indexOf(entryName(before)) : -1;
-      if (before && j < 0) throw new ToolError(`no such file: ${before}`);
-      entries.splice(j < 0 ? (before || !to ? entries.length : at) : j, 0, item);
+    async addImage(rel, url) {
+      const { folder, name: title } = entryPath(rel);
+      if (!isImageType(entryType(title))) throw new ToolError(`a picture goes to a path ending in ${IMAGE_TYPES.map(t => `.${t}`).join(', ')}`);
+      const book = (await loadBook(name)) ?? { entries: {} };
+      const places = entryPlaces(book);
+      if (places.some(p => p.rel === rel)) throw new ToolError(`${rel} already exists`);
+      const entries = places.map(p => p.entry);
+      const uid = entries.reduce((m, e) => Math.max(m, e.uid), -1) + 1;
+      entries.splice(folderEnd(entries, folder), 0, F.entryFromText(title, '', { uid, folder, image: url }));
       entries.forEach((e, i) => (e.displayIndex = i));
       await save(book, entries);
-      return to ? `Renamed to ${to}` : 'Reordered the list (the order entries are inserted in is still position.order)';
+      return rel;
+    },
+    async remove(rel) {
+      const book = await must();
+      const places = entryPlaces(book);
+      const found = places.find(p => p.rel === rel);
+      if (!found) throw new ToolError(`no such file: ${rel}`);
+      await save(book, places.filter(p => p !== found).map(p => p.entry));
+    },
+    /** `rel` may be a folder: it moves (or is renamed) with everything in it. */
+    async move(rel, to, before) {
+      const book = await must();
+      const places = entryPlaces(book);
+      const file = places.find(p => p.rel === rel);
+      const dir = file ? '' : normalizeFolder(rel);
+      const moving = file ? [file] : places.filter(p => dir && isWithin(p.folder, dir));
+      if (!moving.length) throw new ToolError(`no such file or folder: ${rel}`);
+      const rest = places.filter(p => !moving.includes(p));
+      // the new paths
+      let target: string, next: string, rels: string[];
+      if (file) {
+        const path = to ? entryPath(to) : { folder: file.folder, name: file.entry.comment };
+        [target, next] = [path.folder, path.name];
+        rels = [to ? `${target ? `${target}/` : ''}${entryFileName(next)}` : rel];
+      } else {
+        const path = to ? normalizeFolder(to) : dir;
+        if (!path) throw new ToolError('a folder cannot become the book itself: give to a folder path');
+        if (isWithin(path, dir) && path !== dir) throw new ToolError(`${rel} cannot move into itself`);
+        [target, next] = [parentFolder(path), folderName(path)];
+        rels = moving.map(p => `${path}${p.rel.slice(dir.length)}`);
+      }
+      const clash = rels.find(r => rest.some(p => p.rel === r || p.rel.startsWith(`${r}/`)));
+      if (clash) throw new ToolError(`${clash} already exists`);
+      // in front of `before` (a file or folder in the target folder), where it was when only the name
+      // changes, or else at the end of the target folder
+      let anchor: TreeItem | 'stay' | null = null;
+      if (before) {
+        const anchorFile = rest.find(p => p.rel === before);
+        const anchorDir = anchorFile ? '' : normalizeFolder(before);
+        if (!anchorFile && !rest.some(p => anchorDir && isWithin(p.folder, anchorDir))) throw new ToolError(`no such file or folder: ${before}`);
+        if ((anchorFile ? anchorFile.folder : parentFolder(anchorDir)) !== target) throw new ToolError('before must be in the folder the file or folder moves to');
+        anchor = anchorFile ? { uid: anchorFile.entry.uid } : { folder: anchorDir };
+      } else if (to && (file ? file.folder : parentFolder(dir)) === target) anchor = 'stay';
+      const entries = relocate(places.map(p => p.entry), file ? { uid: file.entry.uid } : { folder: dir }, target, anchor, file ? undefined : next);
+      if (file && to) entries.find(e => e.uid === file.entry.uid)!.comment = next;
+      await save(book, entries);
+      if (!to) return 'Reordered the list (the order entries are inserted in is still position.order)';
+      return file ? `Moved to ${rels[0]}` : `Moved the folder with its ${moving.length} entries to ${target ? `${target}/` : ''}${next}/`;
     },
   };
   return container;

@@ -57,6 +57,8 @@ export interface PlanMessage {
   isUser: boolean;
   /** stored reasoning for providers that replay it */
   reasoning?: string;
+  /** its signature, from the same model and API */
+  reasoningSignature?: string;
   /** tool invocations recorded on this message (agent traces), oldest first */
   toolSteps?: import('../st/types').AgentStep[];
   /** lore persisted into history before this message (tail layout) */
@@ -94,6 +96,8 @@ export interface PromptPlan {
   sections: PlanSection[];
   /** Saved history snapshots plus entries first evaluated in the current turn. */
   historyEntries: Array<{ owner: number; entry: import('../st/types').HistoryEntry; fresh: boolean }>;
+  /** pictures of image entries by `<book>#<uid>`, sent with the user message each is placed in (none when the preset does not inline media) */
+  loreImages: Record<string, { url: string; detail: string }>;
   history: PlanMessage[];
   examples: PlanExample[];
   injections: PlanInjection[];

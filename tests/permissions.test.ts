@@ -44,6 +44,8 @@ describe('chat permissions', () => {
     expect(accessOfRequest('get', '/api/characters/A.png?x=1')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'read' });
     expect(accessOfRequest('GET', '/api/characters/A.png/export')?.access).toBe('read');
     expect(accessOfRequest('PUT', '/api/characters/A.png/image')?.access).toBe('write');
+    // a card file imported over an existing card
+    expect(accessOfRequest('POST', '/api/characters/A.png/import')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'write' });
     // new cards have no name yet
     for (const path of ['/api/characters', '/api/characters/import', '/api/characters/A.png/duplicate']) {
       expect(accessOfRequest('POST', path)).toEqual({ target: { kind: 'character', name: '' }, access: 'write' });

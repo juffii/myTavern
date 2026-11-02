@@ -461,6 +461,8 @@ export interface MessageContext {
   /** In-chat snapshots created in this input's turn. Persistent snapshots also replay in later turns. */
   historyEntries?: HistoryEntry[];
   audit?: AgentToolCall[];
+  /** what scripts changed and recorded on this message (Tavern Helper `recordChanges`), undone with it like its tool calls' */
+  changes?: ResourceChange[];
 }
 
 export interface HistoryEntry {

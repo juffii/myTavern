@@ -1,4 +1,7 @@
-/** Uses the same WASM libraries and tokenizer assets as the installed SillyTavern. */
+/**
+ * Uses the same WASM libraries and tokenizer assets as SillyTavern. ST ships most tokenizer files with
+ * its source; myTavern downloads them from the ST release it follows the first time a model needs one.
+ */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -6,12 +9,14 @@ import { Tokenizer } from '@agnai/web-tokenizers';
 import { SentencePieceProcessor } from '@agnai/sentencepiece-js';
 import { encodeText, decodeText, getTokenizerModel, isTiktokenModel, registerTokenizer, SENTENCEPIECE_TOKENIZERS as sentencepiece } from '../core/tokens';
 import type { ServerConfig } from './config';
+import { stVersion } from './st';
 
 const downloadable = new Set(['qwen2', 'command-r', 'command-a', 'nemo', 'deepseek']);
 
 export class TokenizerService {
   private loading = new Map<string, Promise<void>>();
-  constructor(private config: Pick<ServerConfig, 'stRootDir' | 'stDataDir' | 'dataDir'>) {}
+  private downloads = new Map<string, Promise<string>>();
+  constructor(private config: Pick<ServerConfig, 'stDataDir' | 'dataDir'>) {}
 
   async load(model: string): Promise<void> {
     const selected = getTokenizerModel(model);
@@ -25,10 +30,7 @@ export class TokenizerService {
   }
 
   private async modelPath(model: string): Promise<string> {
-    if (!downloadable.has(model)) {
-      if (!this.config.stRootDir) throw new Error(`Tokenizer ${model} requires a SillyTavern installation (stRootDir)`);
-      return path.join(this.config.stRootDir, 'src', 'tokenizers', `${model}.${sentencepiece.has(model) ? 'model' : 'json'}`);
-    }
+    if (!downloadable.has(model)) return this.bundled(`${model}.${sentencepiece.has(model) ? 'model' : 'json'}`);
     // Read existing ST caches, but write downloaded assets only to myTavern's own data.
     const caches = [path.join(this.config.dataDir, '_cache'), ...(this.config.stDataDir ? [path.resolve(this.config.stDataDir, '..', '_cache')] : [])];
     for (const cache of caches) {
@@ -53,10 +55,40 @@ export class TokenizerService {
       return file;
     } catch (error) {
       // ST's downloadable tokenizers fall back to the bundled Llama 3 tokenizer.
-      if (!this.config.stRootDir) throw error;
-      console.warn(`[tokenizer] ${model} unavailable; using SillyTavern's llama3 tokenizer`, error);
-      return path.join(this.config.stRootDir, 'src', 'tokenizers', 'llama3.json');
+      console.warn(`[tokenizer] ${model} unavailable; using the llama3 tokenizer`, error);
+      return this.bundled('llama3.json');
     }
+  }
+
+  /** A tokenizer file ST ships in src/tokenizers, downloaded once from that ST release. */
+  private bundled(name: string): Promise<string> {
+    let pending = this.downloads.get(name);
+    if (!pending) {
+      pending = this.download(name).catch(error => { this.downloads.delete(name); throw error; });
+      this.downloads.set(name, pending);
+    }
+    return pending;
+  }
+
+  private async download(name: string): Promise<string> {
+    const file = path.join(this.config.dataDir, '_cache', 'tokenizers', name);
+    try { await fs.access(file); return file; } catch { /* not downloaded yet */ }
+    const url = `https://raw.githubusercontent.com/SillyTavern/SillyTavern/${stVersion}/src/tokenizers/${name}`;
+    console.log(`[tokenizer] downloading ${name} from SillyTavern ${stVersion}`);
+    let bytes: Buffer;
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      bytes = Buffer.from(await response.arrayBuffer());
+      if (name.endsWith('.json')) JSON.parse(bytes.toString('utf8'));
+      else if (!bytes.length) throw new Error('empty file');
+    } catch (error) {
+      throw new Error(`Could not download tokenizer ${name} (${url}): ${(error as Error).message}`);
+    }
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(`${file}.tmp`, bytes);
+    await fs.rename(`${file}.tmp`, file);
+    return file;
   }
 
   private async initialize(model: string): Promise<void> {

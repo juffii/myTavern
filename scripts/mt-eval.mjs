@@ -15,6 +15,8 @@
  * Options:
  *   --card <name|avatar>   open the sandbox for this character card (its scripts, regexes, world books); characters/<card> works too
  *   --preset <name>        the preset (default: the one in use)
+ *   --connection <name>    the API connection profile (default: the one in use)
+ *   --worldbook <name>     a global world book to play with, besides the card's own (repeat for more; default none)
  *   --start                open the card's chat first (greeting 0), as sandbox.start() does
  *   --greeting <n>         the greeting to start with (implies --start)
  *   --vars <file>          YAML or JSON merged into the greeting's variables (implies --start)
@@ -28,7 +30,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const usage = () => { console.error('usage: mt-eval [--card <card>] [--preset <name>] [--start] [--vars <file>] [--shot <png> [--selector <css>]] (<file.js> | -e <code>)'); process.exit(2); };
+const usage = () => { console.error('usage: mt-eval [--card <card>] [--preset <name>] [--connection <name>] [--worldbook <name>]... [--start] [--vars <file>] [--shot <png> [--selector <css>]] (<file.js> | -e <code>)'); process.exit(2); };
 const args = process.argv.slice(2);
 const opt = {};
 let code;
@@ -37,6 +39,7 @@ for (let i = 0; i < args.length; i++) {
   const value = () => (i + 1 < args.length ? args[++i] : usage());
   if (a === '-e' || a === '--eval') code = value();
   else if (a === '--start') opt.start = true;
+  else if (a === '--worldbook') (opt.worldbook ??= []).push(value().replace(/^worldbooks\//, '').replace(/\/+$/, ''));
   else if (a.startsWith('--')) opt[a.slice(2)] = value();
   else if (code === undefined) code = fs.readFileSync(a, 'utf8');
   else usage();
@@ -72,6 +75,14 @@ async function cardAvatar(name) {
   return hit.avatar;
 }
 
+function connectionId(settings, name) {
+  if (!name) return settings.activeProfile ?? '';
+  const profiles = (settings.profiles ?? []).filter(p => !p.draft);
+  const hit = profiles.find(p => p.id === name || p.name === name) ?? profiles.find(p => p.name.toLowerCase() === name.toLowerCase());
+  if (!hit) throw new Error(`no connection "${name}"; connections: ${profiles.map(p => p.name).join(', ')}`);
+  return hit.id;
+}
+
 async function variablesOf(file) {
   if (!file) return undefined;
   const text = fs.readFileSync(file, 'utf8');
@@ -86,11 +97,15 @@ const browser = await chromium.launch({ executablePath, headless: true });
 let failed = false;
 try {
   const avatar = await cardAvatar(opt.card);
-  const preset = opt.preset?.replace(/^presets\//, '').replace(/\/+$/, '') ?? (await getJson('/api/settings')).presetName ?? '';
+  const settings = await getJson('/api/settings');
+  const preset = opt.preset?.replace(/^presets\//, '').replace(/\/+$/, '') ?? settings.presetName ?? '';
+  const connection = connectionId(settings, opt.connection);
   const context = await browser.newContext({ viewport: { width: Number(opt.width) || 1280, height: Number(opt.height) || 900 }, ...(auth ? { httpCredentials: auth } : {}) });
   const page = await context.newPage();
   page.on('pageerror', e => console.error(`[page error] ${e.message}`));
-  await page.goto(`${base}/?${new URLSearchParams({ 'mytavern-sandbox': '1', avatar, preset, safemode: '1' })}`);
+  const params = new URLSearchParams({ 'mytavern-sandbox': '1', avatar, preset, connection, safemode: '1' });
+  for (const name of opt.worldbook ?? []) params.append('worldbook', name);
+  await page.goto(`${base}/?${params}`);
   await page.waitForFunction(() => window.__mytavernSandbox || document.querySelector('.mt-fatal pre'), null, { timeout });
   const fatal = await page.evaluate(() => document.querySelector('.mt-fatal pre')?.textContent);
   if (fatal) throw new Error(`myTavern did not start: ${fatal}`);

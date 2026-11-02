@@ -75,7 +75,7 @@ export const DEFAULT_BIAS_PRESETS: Record<string, BiasEntry[]> = {
 };
 
 /** Interleaved Thinking modes (ST tool_reasoning_mode) */
-export const TOOL_REASONING_MODES = ['since_last_user', 'active_chain', 'disabled'] as const;
+export const TOOL_REASONING_MODES = ['since_last_user', 'active_chain', 'disabled', 'all'] as const;
 
 /**
  * The preset's source-specific settings, sent where ST sends them (openai.js createGenerationParameters):
@@ -101,8 +101,8 @@ export function presetSourceParams(settings: object, source: string, biasPresets
     if (entries?.length) out.bias_entries = entries.map(e => ({ text: String(e.text), value: Number(e.value) || 0 }));
   }
   // Interleaved Thinking; unlike ST (default off), the current turn's reasoning goes back unless the preset says otherwise:
-  // Claude through OpenRouter rejects a tool turn without its thinking
-  if (source === 'openrouter' || source === 'custom') out.tool_reasoning = TOOL_REASONING_MODES.includes(preset.tool_reasoning_mode as any) ? preset.tool_reasoning_mode as LLMRequest['tool_reasoning'] : 'since_last_user';
+  // Claude through OpenRouter rejects a tool turn without its thinking. Claude itself takes it for All Messages.
+  if (source === 'openrouter' || source === 'custom' || source === 'claude') out.tool_reasoning = TOOL_REASONING_MODES.includes(preset.tool_reasoning_mode as any) ? preset.tool_reasoning_mode as LLMRequest['tool_reasoning'] : 'since_last_user';
   if (source === 'openrouter') {
     out.min_p = num(preset.min_p, 0);
     out.top_a = num(preset.top_a, 0);
@@ -127,6 +127,8 @@ export interface InlineConnection {
   baseUrl: string;
   model: string;
   key: string;
+  /** with no `key`: the key of this connection profile (by id), read on the server, so it never reaches the page */
+  keyProfile?: string;
   postProcessing?: string;
   extraHeaders?: Record<string, string>;
   extraBody?: Record<string, unknown>;

@@ -1,4 +1,7 @@
-/** Compare the OpenAI encoders with the tiktoken installed alongside SillyTavern. */
+/**
+ * Compare myTavern's tokenizers with those of a local SillyTavern installation (its tiktoken and
+ * tokenizer files): npx tsx scripts/check-tokenizers.ts <SillyTavern folder>
+ */
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -8,8 +11,8 @@ import { encodeText } from '../src/core/tokens';
 import { TokenizerService } from '../src/server/tokenizers';
 
 const config = loadConfig();
-const root = config.stRootDir;
-if (!root) throw new Error('A local SillyTavern installation is required for this comparison');
+const root = process.argv[2];
+if (!root) throw new Error('Usage: npx tsx scripts/check-tokenizers.ts <SillyTavern folder>');
 const tiktoken = await import(pathToFileURL(path.join(root, 'node_modules', 'tiktoken', 'tiktoken.js')).href);
 const samples = ['Hello, world!', '你好，世界！', '🧙‍♀️你好\n\t  ', '<|endoftext|>', 'x'.repeat(10000), 'Old'.repeat(4000), JSON.stringify({ name: 'read', parameters: { text: '你好' } })];
 for (const model of ['gpt-3.5-turbo', 'gpt-4o', 'gpt2']) {

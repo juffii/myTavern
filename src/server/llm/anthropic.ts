@@ -45,6 +45,23 @@ function contentBlocks(m: LLMMessage): Block[] {
   });
 }
 
+/**
+ * A reply's thinking blocks, to go back unchanged. The signature is `{ anthropic: blocks }`, for all a reply
+ * has (redacted ones, and those with no text under the omitted display); or one block's signature, as older
+ * messages keep it. Other JSON is another API's: OpenRouter's reasoning_details, Gemini's thought signatures.
+ */
+function thinkingBlocks(m: LLMMessage): Block[] {
+  const signature = m.reasoningSignature;
+  if (!signature) return [];
+  if (!/^[[{]/.test(signature)) return [{ type: 'thinking', thinking: m.reasoning ?? '', signature }];
+  try {
+    const blocks = JSON.parse(signature).anthropic;
+    return Array.isArray(blocks) ? blocks : [];
+  } catch {
+    return [];
+  }
+}
+
 export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest): Record<string, unknown> {
   // one lifetime for every breakpoint (Anthropic wants longer ones before shorter ones)
   const model = typeof profile.extraBody?.model === 'string' ? profile.extraBody.model : req.model || profile.model;
@@ -59,6 +76,7 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
     system.push({ type: 'text', text: msgs[i].content, ...(msgs[i].cache && rule.mode === 'explicit' ? { cache_control: { ...cacheControl } } : {}) });
   }
   const out: AMsg[] = [];
+  const lastUser = msgs.findLastIndex(m => m.role === 'user');
   // consecutive messages of a role merge into one; a breakpoint stays on its own message's last
   // block, not the merged end (the input would otherwise take everything after it along)
   const flagged = new Set<Block>();
@@ -77,8 +95,9 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
       push('user', [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: parts?.length ? parts : m.content || '(empty)' }], m.cache);
     } else if (m.role === 'assistant') {
       const blocks: Block[] = [];
-      // JSON is another API's: OpenRouter's reasoning_details (openai.ts), Gemini's thought signatures (gemini.ts)
-      if (m.reasoning && m.reasoningSignature && !/^[[{]/.test(m.reasoningSignature)) blocks.push({ type: 'thinking', thinking: m.reasoning, signature: m.reasoningSignature });
+      // The current turn's thinking always goes back (a tool turn without it is rejected); earlier turns' only with
+      // All Messages: a thinking block is bound to everything before it, which rebuilt prompts rarely keep
+      if (req.tool_reasoning === 'all' || i > lastUser) blocks.push(...thinkingBlocks(m));
       blocks.push(...contentBlocks(m));
       for (const c of m.tool_calls ?? []) {
         let input: unknown = {};
@@ -167,6 +186,7 @@ export async function* streamAnthropic(profile: ConnectionProfile, key: string |
   let finish: string | undefined;
   // blocks that are this app's tool calls; the API's own tools (web search: server_tool_use) stream input too
   const toolBlocks = new Set<number>();
+  const thinking = new Map<number, Block>();
   for await (const ev of readSSE(res.body, signal)) {
     let j: any;
     try {
@@ -185,14 +205,18 @@ export async function* streamAnthropic(profile: ConnectionProfile, key: string |
         if (j.content_block?.type === 'tool_use') {
           toolBlocks.add(j.index);
           yield { type: 'tool_call', index: j.index, id: j.content_block.id, name: j.content_block.name };
-        }
+        } else if (j.content_block?.type === 'thinking' || j.content_block?.type === 'redacted_thinking') thinking.set(j.index, { ...j.content_block });
         break;
       case 'content_block_delta': {
         const d = j.delta ?? {};
+        const block = thinking.get(j.index);
         if (d.type === 'text_delta') yield { type: 'text', delta: d.text };
-        else if (d.type === 'thinking_delta') yield { type: 'reasoning', delta: d.thinking };
-        else if (d.type === 'signature_delta') yield { type: 'signature', delta: d.signature };
-        else if (d.type === 'input_json_delta' && toolBlocks.has(j.index)) yield { type: 'tool_call', index: j.index, argsDelta: d.partial_json };
+        else if (d.type === 'thinking_delta') {
+          if (block) block.thinking = `${block.thinking ?? ''}${d.thinking}`;
+          yield { type: 'reasoning', delta: d.thinking };
+        } else if (d.type === 'signature_delta') {
+          if (block) block.signature = `${block.signature ?? ''}${d.signature}`;
+        } else if (d.type === 'input_json_delta' && toolBlocks.has(j.index)) yield { type: 'tool_call', index: j.index, argsDelta: d.partial_json };
         break;
       }
       case 'message_delta':
@@ -204,5 +228,8 @@ export async function* streamAnthropic(profile: ConnectionProfile, key: string |
         return;
     }
   }
+  // the whole blocks travel as the signature, so the next tool step can hand them back; one without a signature would be refused
+  const replayable = [...thinking.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b).filter(b => b.type === 'redacted_thinking' || b.signature);
+  if (replayable.length) yield { type: 'signature', delta: JSON.stringify({ anthropic: replayable }) };
   yield { type: 'done', finishReason: finish };
 }

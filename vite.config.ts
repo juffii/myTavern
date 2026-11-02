@@ -19,14 +19,11 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // regex keys: a plain '/api' prefix would also capture source files such as /api.ts and /styles.css.
-    // Besides myTavern's API this forwards SillyTavern's own URLs (stylesheets, fonts, libraries,
-    // extension files, avatars, backgrounds) that the server serves from the ST installation.
+    // regex keys: a plain '/api' prefix would also capture source files such as /api.ts.
+    // Besides myTavern's API this forwards what the server answers at SillyTavern's URLs (extension
+    // files, the ST modules extensions import, avatars, backgrounds).
     proxy: {
       '^/api/': target,
-      '^/(css|webfonts|img|lib|locales|sounds)/': target,
-      '^/style\\.css$': target,
-      // SillyTavern's scripts: extension files and the ST modules extensions import
       '^/scripts/': target,
       '^/(script|lib)\.js$': target,
       '^/(characters|backgrounds|User%20Avatars|User Avatars)/': target,

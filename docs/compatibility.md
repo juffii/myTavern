@@ -8,11 +8,12 @@
 
 - quiet 和自定义生成使用独立上下文。依赖全局状态的 prompt 钩子禁止重叠准备／递归生成，并明确报错，不等待递归锁。
 - 提示词预览不运行任意扩展 JavaScript，模板和自定义宏可能显示未求值原文。检查器可查看实际发送的 prompt。
+- 酒馆助手的 `generateRaw` / `generate`：`custom_api` 通过 myTavern 自己的服务商适配器发送（Claude、Google AI Studio 走各自的原生接口），用量照常记录；不填地址和密钥时用当前连接，只换模型和参数。myTavern 补充了 `custom_api.key_profile`（使用某个连接配置的密钥，按配置 id，密钥只在服务端读取）和 `custom_api.post_processing`（提示词后处理）；未指定连接时使用当前连接的后处理，与 ST 相同。`ordered_prompts` 里可以写工具步骤（OpenAI 格式：带 `tool_calls` 的 assistant 消息，带 `tool_call_id` 的 `tool` 消息），由脚本自己执行工具循环；消息带 `cache: true` 时，在它的末尾设缓存断点；assistant 消息可以带上 `should_return_reasoning` 返回的 `reasoning` 和 `reasoning_signature`，由适配器按接口的要求发回。
 - 界面文字使用 ST 自己的语言文件（按 ST 的 `data-i18n` 键查找），ST 没有的文字由 `src/web/strings/` 补充。
 
 ## Token 计数
 
-按模型选择 SillyTavern 对应的 tokenizer：OpenAI 使用相同的 BPE 编码，Claude／Llama 等使用 ST 的 WebTokenizers／SentencePiece 库及本机模型文件。未知模型回退到 GPT-3.5 tokenizer；Qwen2／DeepSeek 等额外模型优先读取 ST 缓存，缺失时下载到 myTavern 的 `data/_cache`，下载失败时与 ST 一样回退到 Llama 3。
+按模型选择 SillyTavern 对应的 tokenizer：OpenAI 使用相同的 BPE 编码，Claude／Llama 等使用 ST 的 WebTokenizers／SentencePiece 库及 ST 的模型文件（首次用到时从 GitHub 上 myTavern 所跟随的 ST 版本下载到 `data/_cache/tokenizers`）。未知模型回退到 GPT-3.5 tokenizer；Qwen2／DeepSeek 等额外模型优先读取 ST 缓存，缺失时下载到 myTavern 的 `data/_cache`，下载失败时与 ST 一样回退到 Llama 3。
 
 界面计数、世界书预算、历史裁剪及脚本 token API 使用同一套计数，`getTextTokens` 返回真实 token ID。服务商返回的实际 usage 仍单独保留。
 

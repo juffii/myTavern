@@ -1,6 +1,8 @@
 /** Lyra's tools: file operations on the store, check / try_run, and the task list. */
 import { ctx, g } from './env';
 import * as F from './format';
+import type { WorldEntry } from '@core/st/types';
+import { entryImage } from '@core/worldinfo/file-types';
 import { checkFile, checkMvu, syntaxError, tryRun, type Issue, type Target } from './checks';
 import { baseOf, collectionListing, containersOf, current, createCard, isContainerBase, openAvatar, resolve, rootListing, ROOTS, ToolError, WORKSPACE, type Container, type FileRec } from './store';
 import { PLAY_TOOLS } from './play';
@@ -105,6 +107,9 @@ async function readFile({ path, offset, limit }: { path: string; offset?: number
   const cur = await current(path);
   if (!cur) throw new ToolError(`no such file: ${path}`);
   seen.set(keyOf(r.base, r.rel), cur.text);
+  // an image entry: its settings and caption, and the picture itself
+  const picture = cur.file.kind === 'entry' ? entryImage(cur.file.raw as WorldEntry) : null;
+  if (picture) return [{ type: 'text', text: `${cur.text || '(no caption)'}\n\nThe picture of ${path} is attached below.` }, { type: 'image_url', image_url: { url: picture } }];
   if (!cur.text) return '(empty file)';
   const lines = cur.text.split('\n');
   if (offset !== undefined || limit !== undefined) {
@@ -206,14 +211,30 @@ async function moveFile({ from, to, before }: { from: string; to?: string; befor
     if (x.base !== r.base) throw new ToolError(`${label} must be in the same ${r.container!.scope === WORKSPACE ? 'workspace' : 'card, worldbook or preset'} as from (${r.base})`);
     return x.rel;
   };
+  // a picture of the workspace moves into a worldbook as an image entry
+  if (r.container!.scope === WORKSPACE && PICTURE.test(r.rel) && to && resolve(to).container?.scope === 'worldbooks') {
+    const target = resolve(to);
+    const url = await ctx().workspace?.dataUrl?.(r.rel);
+    if (!url) throw new ToolError(`no such picture: ${from}`);
+    const placed = await target.container!.addImage!(target.rel, url);
+    await ctx().workspace!.remove(r.rel);
+    return `Moved ${from} into ${target.base}/${placed}, an image entry (its content is the caption: write one with edit_file after reading it)`;
+  }
   const toRel = rel(to, 'to'), beforeRel = rel(before, 'before');
-  if (!(await current(from))) throw new ToolError(`no such file: ${from}`);
+  // a worldbook folder moves with the entries in it
+  let moving = [r.rel];
+  if (r.container!.scope === 'worldbooks') {
+    const files = await r.container!.files();
+    if (!files.some(f => f.rel === r.rel)) moving = files.filter(f => f.rel.startsWith(`${r.rel}/`)).map(f => f.rel);
+    if (!moving.length) throw new ToolError(`no such file or folder: ${from}`);
+  } else if (!(await current(from))) throw new ToolError(`no such file: ${from}`);
   const message = await r.container!.move(r.rel, toRel, beforeRel);
-  const known = seen.get(keyOf(r.base, r.rel));
-  if (toRel && known !== undefined) {
-    seen.delete(keyOf(r.base, r.rel));
-    const moved = await current(`${r.base}/${toRel}`);
-    if (moved) seen.set(keyOf(r.base, toRel), moved.text);
+  for (const old of toRel ? moving : []) {
+    if (!seen.has(keyOf(r.base, old))) continue;
+    seen.delete(keyOf(r.base, old));
+    const next = `${toRel}${old.slice(r.rel.length)}`;
+    const moved = await current(`${r.base}/${next}`);
+    if (moved) seen.set(keyOf(r.base, next), moved.text);
   }
   if (isOpenCardScript(r.base, r.rel)) reloadPending = true;
   return message;
@@ -389,7 +410,7 @@ export const TOOLS = [
     description: lines(
       'Lists a directory of the file tree, with each file\'s state and size. myTavern\'s character cards, worldbooks and presets are read and written as files:',
       '- characters/<card>/: character.yaml (name (read-only), creator, version, worldbook = the bound book), description.txt, creator_notes.txt (shown to players, not sent to the AI), greetings/0.txt… (0 is the first message, 1 on are alternate greetings), regex/<name>.txt, scripts/[<folder>/]<name>.js (Tavern Helper scripts), variables.yaml (card variables), legacy/ (personality, scenario and other old fields; read-only)',
-      '- worldbooks/<book>/<entry>.txt',
+      '- worldbooks/<book>/[<folder>/…/]<entry>.<type>: folders nest and only organize the book (they change nothing about activation or order of insertion). The extension is the entry\'s type, part of its name as in a file manager: .txt (plain text; left out of the name), .md, .json, .yaml, .html, .xml tell what the content is (it is sent as text all the same). .png, .jpg, .webp, .gif are image entries: they activate like any entry and their picture goes with the user message where they are placed; their content is the caption, read_file shows the picture, and a picture the author put in workspace/ becomes one with move_file to worldbooks/<book>/<name>.png',
       '- presets/<preset>/parameters.yaml (request parameters) and <prompt>.txt (markers such as chatHistory can only be reordered and switched on or off)',
       '- workspace/: your own folder of plain text files (scripts, notes, plans). shell commands start there; playtest and preview_prompt save their full results under workspace/playtest/.',
       'Your knowledge base is worldbooks/Lyra/; its index is in your context.',
@@ -405,12 +426,12 @@ export const TOOLS = [
     name: 'read_file', run: readFile,
     format: (a: any) => `read_file ${a.path}`,
     description: lines(
-      'Reads a file. Entries, regexes, scripts and preset prompts start with a settings block — YAML between two --- lines, in Tavern Helper\'s object shapes, listing only values that differ from the defaults — and the body follows. The shapes: knowledge base [Tools] File format.',
+      'Reads a file. Entries, regexes, scripts and preset prompts start with a settings block — YAML between two --- lines, in Tavern Helper\'s object shapes, listing only values that differ from the defaults — and the body follows. The shapes: knowledge base Tools/File format.md.',
       '',
       'Usage:',
       '- edit_file and write_file refuse to change an existing file you have not read. After the page reloads, the chat changes or older context is summarized, read it again.',
       '- Files over 30000 characters come back in part: continue with offset (the first line, from 1) and limit (lines). When you know which part you need, read only that part.',
-      '- Knowledge base entries are files too: worldbooks/Lyra/<entry>.txt. Read the entries for a task before working on it.',
+      '- Knowledge base entries are files too: worldbooks/Lyra/<folder>/<entry>.md. Read the entries for a task before working on it.',
       '- A picture in workspace/ (png, jpg, webp, gif) comes back as the picture itself, for you to look at: a screenshot you took with mt-eval --shot, or a picture the author put there. Each picture costs about 1-1.6k tokens.',
     ),
     parameters: { type: 'object', properties: { path: path('The file'), offset: { type: 'integer', description: 'First line to read, from 1' }, limit: { type: 'integer', description: 'Number of lines' } }, required: ['path'] },
@@ -425,8 +446,8 @@ export const TOOLS = [
       '',
       'Usage:',
       '- Replacing an existing file requires having read it, unchanged since; otherwise the write is refused.',
-      '- The path decides what is created: characters/<card>/character.yaml creates a card; worldbooks/<book>/<entry>.txt creates an entry (and the book when it does not exist); greetings/<n>.txt must follow the last number; workspace/<path> is a plain file with no settings block.',
-      '- Entries, regexes, scripts and preset prompts must start with a settings block (two --- lines, even with nothing between them). Write only values that differ from the defaults; the result shows the settings as saved. Shapes: knowledge base [Tools] File format.',
+      '- The path decides what is created: characters/<card>/character.yaml creates a card; worldbooks/<book>/[<folder>/…]<entry>.<type> creates an entry of that type (and its folders, and the book when it does not exist); greetings/<n>.txt must follow the last number; workspace/<path> is a plain file with no settings block.',
+      '- Entries, regexes, scripts and preset prompts must start with a settings block (two --- lines, even with nothing between them). Write only values that differ from the defaults; the result shows the settings as saved. Shapes: knowledge base Tools/File format.md.',
       '- One reply can only output so much: write a long file (a large UI, a long script) in parts with append: true, each part a complete unit (a function, a CSS block, a component). A file cut off mid-way is broken.',
       '- Quick checks run after saving and their errors and warnings come back with the result: fix errors before moving on.',
     ),
@@ -461,12 +482,13 @@ export const TOOLS = [
     name: 'move_file', run: moveFile,
     format: (a: any) => `move_file ${a.from}${a.to ? ` → ${a.to}` : ''}`,
     description: lines(
-      'Renames a file (to), or moves it in its list (before: in front of that file; neither: to the end).',
+      'Renames or moves a file (to), or moves it in its list (before: in front of that file or folder; neither: to the end of its folder).',
       '',
       '- List order matters for regexes, scripts and preset prompts (they run or are sent in that order) and greetings (it is their numbering). A worldbook entry\'s insertion order is position.order in its settings, not its place in the list.',
       '- Moves stay within one card, worldbook or preset; scripts can move into and out of folders. Workspace files can be renamed to any path in workspace/.',
+      '- A worldbook folder moves (or is renamed) with every entry in it: from is the folder, to its new path. An entry moves to another folder with a to in that folder; before must be in the folder it moves to.',
     ),
-    parameters: { type: 'object', properties: { from: path('The file to move'), to: path('Its new path'), before: path('Move it in front of this file') }, required: ['from'] },
+    parameters: { type: 'object', properties: { from: path('The file (or worldbook folder) to move'), to: path('Its new path'), before: path('Move it in front of this file or folder') }, required: ['from'] },
   },
   {
     name: 'search', run: search,
@@ -493,7 +515,7 @@ export const TOOLS = [
       '',
       'Not covered: what the AI is sent or does, how a UI looks, errors at runtime. For those use try_run, preview_prompt, playtest, or shell with mt-eval. A clean check means these checks passed — not that the card works.',
     ),
-    parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, description: 'Files or directories, such as characters/<card> or worldbooks/<book>/<entry>.txt' } }, required: ['paths'] },
+    parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, description: 'Files or directories, such as characters/<card> or worldbooks/<book>/<entry>.md' } }, required: ['paths'] },
   },
   {
     name: 'try_run', run: tryRunFile,

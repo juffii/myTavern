@@ -97,5 +97,5 @@ export function accessOfRequest(method: string, path: string, body?: string): { 
   const target = { kind, name: seg[2] };
   const sub = seg[3];
   if (m === 'GET') return sub === undefined || sub === 'raw' || sub === 'export' ? { target, access: 'read' } : undefined;
-  return sub === undefined || sub === 'rename' || sub === 'image' ? { target, access: 'write' } : undefined;
+  return sub === undefined || sub === 'rename' || sub === 'image' || sub === 'import' ? { target, access: 'write' } : undefined;
 }

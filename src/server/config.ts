@@ -14,10 +14,11 @@ export interface ServerConfig {
   host: string;
   /** password for the whole UI and API (HTTP basic auth); required when host is not loopback */
   auth?: { username: string; password: string };
-  /** SillyTavern user data directory, e.g. D:/SillyTavern/data/default-user */
+  /**
+   * optional SillyTavern user data directory, e.g. D:/SillyTavern/data/default-user: its characters,
+   * world books and presets show in myTavern read-only
+   */
   stDataDir: string;
-  /** SillyTavern installation root (contains public/); its stylesheets, fonts and libraries are served to the UI */
-  stRootDir: string;
   /** myTavern's own data (settings, backups) */
   dataDir: string;
   /**
@@ -45,22 +46,6 @@ function detectSTDir(): string {
   return '';
 }
 
-const isSTRoot = (dir: string) => !!dir && fs.existsSync(path.join(dir, 'public', 'style.css'));
-
-/** `<root>/data/<user>` → `<root>`; also tries the usual install locations. */
-function detectSTRoot(dataDir: string): string {
-  const candidates = [
-    dataDir && path.resolve(dataDir, '..', '..'),
-    dataDir && path.resolve(dataDir, '..'),
-    'D:/sillytavern/SillyTavern',
-    'D:/SillyTavern',
-    'C:/SillyTavern',
-    path.join(ROOT, '..', 'SillyTavern'),
-  ].filter(Boolean) as string[];
-  for (const c of candidates) if (isSTRoot(c)) return path.resolve(c);
-  return '';
-}
-
 export function loadConfig(): ServerConfig {
   let file: Partial<ServerConfig> = {};
   if (fs.existsSync(CONFIG_PATH)) {
@@ -71,7 +56,6 @@ export function loadConfig(): ServerConfig {
     }
   }
   const stDataDir = process.env.ST_DATA_DIR || file.stDataDir || detectSTDir();
-  const stRootDir = process.env.ST_ROOT_DIR || (isSTRoot(file.stRootDir ?? '') ? file.stRootDir! : detectSTRoot(stDataDir));
   const cfg: ServerConfig = {
     allowKeysExposure: file.allowKeysExposure ?? false,
     // MYTAVERN_ALLOW_SHELL=1: the browser tests turn it on for their own server
@@ -82,7 +66,6 @@ export function loadConfig(): ServerConfig {
     // MYTAVERN_AUTH=off: the browser tests start their own local server
     ...(file.auth?.password && process.env.MYTAVERN_AUTH !== 'off' ? { auth: { username: String(file.auth.username ?? ''), password: String(file.auth.password) } } : {}),
     stDataDir,
-    stRootDir,
     dataDir: path.resolve(ROOT, process.env.MYTAVERN_DATA_DIR || file.dataDir || 'data'),
     logGenerations: (['summary', 'full', 'off'] as const).find(v => v === (process.env.MYTAVERN_LOG ?? file.logGenerations)) ?? 'summary',
   };

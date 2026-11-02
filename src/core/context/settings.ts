@@ -81,7 +81,7 @@ export interface CompressionSettings {
   api: {
     /** chat: the chat's connection, model and parameters (shares its prompt cache); custom: our own */
     mode: 'chat' | 'custom';
-    connection: Required<InlineConnection>;
+    connection: Required<Omit<InlineConnection, 'keyProfile'>>;
     maxTokens: number;
     timeout: number;
     retries: number;

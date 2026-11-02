@@ -33,7 +33,7 @@ Lyra 会请求的权限：读写角色卡、世界书、预设，执行斜杠命
 | `shell` | 在工作区运行本机命令，可配合 [mt-eval](agent.md#mt-eval) |
 | `todo` | 多轮长任务的进度清单 |
 
-文件树里的角色卡、世界书条目、正则、脚本和预设提示词都是「`---` 设置块 + 正文」的文本文件，设置使用酒馆助手的对象结构（`strategy`、`position`、`recursion`、`find_regex`、`source`、`destination` 等），只写与默认值不同的项。完整格式见知识库条目「[Tools] File format」。
+文件树里的角色卡、世界书条目、正则、脚本和预设提示词都是「`---` 设置块 + 正文」的文本文件，设置使用酒馆助手的对象结构（`strategy`、`position`、`recursion`、`find_regex`、`source`、`destination` 等），只写与默认值不同的项。完整格式见知识库条目「Tools/File format.md」。
 
 ## 源码结构
 
@@ -42,7 +42,7 @@ examples/lyra/
   build.ts                   构建与安装
   characters/Lyra/           角色卡：character.yaml、creator_notes.txt
   presets/Lyra/              预设：各提示词 .txt、parameters.yaml、_order.txt
-  worldbooks/Lyra/           知识库，每个条目一个 .txt
+  worldbooks/Lyra/           知识库：每类一个文件夹，每个条目一个 .txt
   src/                       工具脚本（打包进角色卡）
     tools.ts                 文件工具、check / try_run、todo
     store.ts                 文件树与读写
@@ -52,4 +52,4 @@ examples/lyra/
     shell.ts                 shell 工具
 ```
 
-文件夹里的 `_order.txt` 固定文件顺序（每行一个文件名）。每个知识库条目以一行 `Purpose: …` 开头，构建时由这些行和 `_index.txt` 生成知识库的索引条目。知识库提供准确的技术事实，设计和写作部分只给思路和取舍，不给定额、模板或具体卡的案例。
+文件夹里的 `_order.txt` 固定文件顺序（每行一个文件名；世界书里也可以写子文件夹名），世界书的子文件夹就是条目的文件夹。每个知识库条目以一行 `Purpose: …` 开头，构建时由这些行和 `_index.txt` 生成知识库的索引条目。知识库提供准确的技术事实，设计和写作部分只给思路和取舍，不给定额、模板或具体卡的案例。

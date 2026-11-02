@@ -152,7 +152,7 @@ export function AgentPanel() {
           {ROLLBACK_MODES.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
         </select>
       </label>
-      <small className="mt-hint">{t('Applies when regenerating, swiping, deleting and branching; actions from slash commands and scripts are not undone.')}</small>
+      <small className="mt-hint">{t('Applies when regenerating, swiping, deleting and branching; actions from slash commands, and those of scripts not recorded on a message, are not undone.')}</small>
 
       <InlineDrawer title={t`Available tools (${tools.length})`} open>
         {tools.length ? tools.map(tool => <ToolRow key={tool.name} tool={tool} />) : <small className="mt-hint">{t('No tools are registered. Tools are registered by character card scripts (Tavern Helper), extensions or /tools-register.')}</small>}

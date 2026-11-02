@@ -61,7 +61,7 @@ const SHELL_DESCRIPTION = lines(
   '- Messages are #chat .mes elements (mesid is the message number); UIs are same-origin iframes in them: read f.contentDocument. To measure a layout, compare an element\'s scrollWidth with its clientWidth.',
   '- A UI usually renders only in an AI reply. Without spending a request, add one with TH.createChatMessages([{ role: "assistant", message: "…" }]) (it stays in the sandbox) and wait a few seconds.',
   '- --card and --preset take names (characters/<card> and presets/<preset> work too). --shot <file.png> [--selector <css>] saves a screenshot (relative to the workspace, like every path in a command); look at it with read_file workspace/<file.png>. To check a layout precisely (overflow, sizes), measure it as well: a picture shows how it looks, numbers show where it breaks.',
-  '- More: the knowledge base [Tools] Shell and workspace.',
+  '- More: the knowledge base Tools/Shell and workspace.md.',
   '',
   'Usage:',
   '- The author sees each command in full and is asked before it runs, unless they chose bypass permissions or always allow commands in this chat. Make each command one thing you can explain; put longer logic in a script file. Do not delete or change files outside the workspace.',

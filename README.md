@@ -4,14 +4,15 @@
 
 ## 与 SillyTavern 的关系
 
+myTavern 独立运行，不需要安装 SillyTavern。本机装有 ST 时，可以直接使用它的数据：
+
 - **角色卡、世界书、预设**：直接显示本机 ST 中的文件，只读。在 myTavern 里修改时，会在自己的库（`data/library`）里另存一份，同名时优先使用这份副本，ST 的原文件保持不变；删除或改名只在 myTavern 里隐藏 ST 的文件。
 - **聊天、群组、用户角色头像、背景、快速回复、主题**：都归 myTavern 自己，包括和 ST 角色卡的聊天。
 - **设置与密钥**：首次启动时从 ST 复制一份（连接、预设选择、用户角色、世界书设置、全局正则、扩展设置等），之后两边各自独立。myTavern 不会写入 ST 的 `settings.json`，需要时可在「用户设置 → 重新从 SillyTavern 导入设置」。
-- **界面**：样式、字体和许多库从本机 ST 的 `public/` 目录加载，所以本机需要装有 SillyTavern。
 
 ## 启动
 
-需要 Node.js 20+ 和本机安装的 SillyTavern。
+需要 Node.js 20+。
 
 ```bash
 npm install
@@ -26,8 +27,7 @@ Windows 下也可以直接双击 `Start.bat`。
 
 | 字段 | 说明 |
 |---|---|
-| `stDataDir` | SillyTavern 用户数据目录，如 `D:/SillyTavern/data/default-user`（会自动探测） |
-| `stRootDir` | SillyTavern 安装目录（含 `public/`），默认从 `stDataDir` 推断 |
+| `stDataDir` | 可选，SillyTavern 用户数据目录，如 `D:/SillyTavern/data/default-user`（会自动探测） |
 | `port` / `host` | 服务端口，默认 `8100` / `127.0.0.1` |
 | `auth` | 访问密码 `{ "username": "...", "password": "..." }`，设置后界面与 API 都需登录；`host` 不是本机地址时必须设置。见 [从其他设备访问](docs/remote-access.md) |
 | `dataDir` | myTavern 自己的数据，默认 `./data` |
@@ -63,4 +63,4 @@ npm run build
 
 ## 许可
 
-`src/web/st/th/` 移植自 JS-Slash-Runner（Aladdin Free Public License），`src/web/st/ejs/` 移植自 ST-Prompt-Template（AGPL-3.0），ST 兼容层参照 SillyTavern（AGPL-3.0）实现。分发 myTavern 时需遵守这些许可证。
+`src/web/st/th/` 移植自 JS-Slash-Runner（Aladdin Free Public License），`src/web/st/ejs/` 移植自 ST-Prompt-Template（AGPL-3.0），ST 兼容层参照 SillyTavern（AGPL-3.0）实现；`src/web/styles/`、`src/web/locales/`、`src/server/st/`、`public/img/`、`public/sounds/` 中由 `scripts/sync-st.ts` 写入的文件取自 SillyTavern。分发 myTavern 时需遵守这些许可证。

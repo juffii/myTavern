@@ -98,4 +98,12 @@ describe('changes kept on tool calls', () => {
     expect(changesOf([reply, record]).map(x => x.id)).toEqual([second.id, third.id]);
     expect(changesOf([reply, record, reply], { swipes: true }).map(x => x.id)).toEqual([first.id, second.id, third.id]);
   });
+
+  it('include those scripts recorded on the messages', () => {
+    const call: AgentToolCall = { id: 'c', name: 'write', args: {} };
+    const byTool = recordChange(call, { resource: book, type: 'edit', values: [] });
+    const byScript = recordChange({ id: 's', name: 'script', args: {} }, { resource: book, type: 'edit', values: [] });
+    const reply: ChatMessage = { name: 'K', is_user: false, mes: '', extra: { mytavern: { schemaVersion: 1, id: 'r', audit: [call], changes: [byScript] } } };
+    expect(changesOf([reply]).map(x => x.id)).toEqual([byTool.id, byScript.id]);
+  });
 });

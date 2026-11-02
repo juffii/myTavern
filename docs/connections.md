@@ -28,6 +28,36 @@ API 面板沿用 ST 的连接配置流程：`<None>` 表示当前连接未绑定
 - 额外参数支持 JSON / YAML 请求体、请求头及请求体字段排除。
 - 提示词后处理分「带工具／不带工具」两类，会实际影响发送内容及工具注册：选了不带工具的选项，AI 就用不了任何工具，智能体面板会提示。
 
+## 思考的回传
+
+回复的思考和签名随消息保存。发请求时，哪些思考以接口原生格式发回，由预设的 Interleaved Thinking 决定（OpenRouter、自定义、Claude 可选）：
+
+- 「Since Last User Message」（默认）／「Active Tool Chain」：只发回本轮（最后一条用户消息之后）工具调用的思考。工具调用回合没有自己的思考时，前者借用本轮最近一条带思考的回复，后者借用工具链之前那条回复。
+- 「Disabled」：不发回。直连 Claude 时本轮工具调用的签名思考照发，否则接口会拒绝请求。
+- 「All Messages」：之前每条回复也发回自己的思考。较新的 Claude 模型（Fable 5.1，Opus、Sonnet、Haiku 5.5）只接受前面内容未曾改动的思考块；按深度插入的世界书、注释和提示词每轮都会改动前面的内容，这时请求可能被拒绝。
+
+各接口发回思考的格式：
+
+| 接口 | 格式 |
+|---|---|
+| Claude | 原样的 `thinking` 和 `redacted_thinking` 块，包括文本为空只有签名的块 |
+| OpenRouter | `reasoning_details`；没有时用 `reasoning_content` |
+| Google（原生） | 各部分的 `thoughtSignature`，不发思考文本 |
+| Google（OpenAI 兼容接口） | 工具调用的 `extra_content.google.thought_signature`，不发思考文本 |
+| Groq | `reasoning` |
+| Mistral | content 里的 `thinking` 块 |
+| xAI | 不发回：Chat Completions 没有这个字段 |
+| 其他（DeepSeek、Moonshot、智谱、SiliconFlow、阿里云、MiniMax、自定义） | `reasoning_content` |
+
+有的接口另有要求，由适配器自动处理：
+
+- DeepSeek、Kimi K2.7 和 K3 在带工具的请求里读取之前所有轮次的思考，所以不受上面只发本轮的限制，消息里存有的思考都会发回（Disabled 除外）；工具调用回合没有思考时发空的 `reasoning_content`。
+- 阿里云的 Qwen 3.6 及以上和 Kimi 模型，发回思考时自动带上 `preserve_thinking`。
+
+Google 以及 OpenRouter 上的 Gemini 会把普通回复的 thought signature 一并发回。签名只发给生成它的同一模型和接口。
+
+不受接口格式限制的做法是格式化设置里推理模板的「Add to Prompts」：思考用模板的前缀、后缀和分隔符包起来，以文本形式拼到最近几条 AI 消息的正文前面，条数由「Max Additions」决定。已经以原生格式发回的思考不会再以文本重复。
+
 ## 常见错误
 
 | 现象 | 可能原因 |

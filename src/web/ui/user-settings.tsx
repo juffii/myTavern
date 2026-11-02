@@ -11,7 +11,7 @@ import { chatRenderer } from '../st/chat-dom';
 import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { download, escapeHtml, getFileText, pickFile } from '../st/util';
 import { api } from '../api';
-import { currentLanguage, t } from '../i18n';
+import { LANGUAGES, currentLanguage, t } from '../i18n';
 import { notify, saveSettings, reloadChat, useApp } from '../store';
 import { useVersion } from './kit';
 import { ScriptSettings } from './script-settings';
@@ -221,13 +221,6 @@ function ThemeColors() {
 }
 
 function LanguageSelect() {
-  const [langs, setLangs] = useState<Array<{ lang: string; display: string }>>([]);
-  useEffect(() => {
-    void fetch('/locales/lang.json')
-      .then(r => r.json())
-      .then(setLangs)
-      .catch(() => setLangs([]));
-  }, []);
   let stored = '';
   try {
     stored = localStorage.getItem('language') ?? '';
@@ -254,7 +247,7 @@ function LanguageSelect() {
       >
         <option value="">{t('Default')}</option>
         <option value="en">English</option>
-        {langs.map(l => (
+        {LANGUAGES.map(l => (
           <option key={l.lang} value={l.lang}>
             {l.display}
           </option>

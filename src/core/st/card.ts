@@ -72,6 +72,9 @@ export const DEFAULT_WEIGHT = 100;
 
 /** Fill an entry with ST's defaults so the scanner can rely on every field existing. */
 export function normalizeWorldEntry(e: Partial<WorldEntry>, uid: number): WorldEntry {
+  // a card's book that went through ST keeps myTavern's settings under the entry's extensions
+  const carried = (e.extensions as { mytavern?: unknown } | undefined)?.mytavern;
+  if (!e.mytavern && carried && typeof carried === 'object') e = { ...e, mytavern: carried };
   e = migrateWorldLifecycle(e);
   return {
     ...e,

@@ -69,9 +69,10 @@ export interface LLMRequest {
   image_aspect_ratio?: string;
   /**
    * Interleaved Thinking (ST tool_reasoning_mode): which tool-calling turns get their reasoning sent back.
-   * since_last_user (the default) / active_chain = those after the last user message; disabled = none.
+   * since_last_user (the default) / active_chain = those after the last user message; disabled = none;
+   * all (myTavern) = every reply's, tool-calling or not.
    */
-  tool_reasoning?: 'since_last_user' | 'active_chain' | 'disabled';
+  tool_reasoning?: 'since_last_user' | 'active_chain' | 'disabled' | 'all';
   stop?: string[];
   reasoning_effort?: string;
   /** -1 / undefined = random */

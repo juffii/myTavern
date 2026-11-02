@@ -7,6 +7,8 @@
  */
 import { RegexPlacement } from '@core/st/types';
 import type { LLMMessage, LLMRequest } from '@core/llm/types';
+import type { InlineConnection } from '@core/llm/connections';
+import { postProcess, type PostProcessing } from '@core/prompt/postprocess';
 import { promptState as st } from '../state';
 import { st as liveState } from '../state';
 import { eventSource, event_types } from '../bus';
@@ -27,14 +29,11 @@ export function getProxyPresetNames(): string[] {
   return (st.settings?.proxyPresets ?? []).map(p => p.name);
 }
 
-export async function getModelList(customApi: { apiurl: string; key?: string }): Promise<string[]> {
-  const res = await fetch('/api/backends/chat-completions/status', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reverse_proxy: String(customApi?.apiurl ?? '').replace(/\/+$/, ''), proxy_password: customApi?.key ?? '', chat_completion_source: 'openai' }),
-  });
-  const j = await res.json();
-  return [...new Set<string>((j?.data ?? []).map((m: any) => String(m?.id ?? m?.name ?? '').trim()).filter(Boolean))].sort();
+export async function getModelList(customApi: { apiurl: string; key?: string; source?: string; key_profile?: string }): Promise<string[]> {
+  const conn = inlineConnection(customApi);
+  if (!conn) return [];
+  const models = await api.inlineModels(conn);
+  return [...new Set(models.map(m => String(m ?? '').trim()).filter(Boolean))].sort();
 }
 
 export function stopGenerationById(id: string): boolean {
@@ -92,44 +91,23 @@ function generateResult(content: string, details: { reasoning?: string; reasonin
   return { content, ...metadata, ...toolCalls };
 }
 
-/** OpenAI-style SSE stream from the ST-compatible proxy endpoint (custom API). */
-async function* customApiStream(body: Record<string, unknown>, signal: AbortSignal): AsyncGenerator<{ text?: string; reasoning?: string; tool?: any; done?: boolean; error?: string }> {
-  const res = await fetch('/api/backends/chat-completions/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text().catch(() => '')}`);
-  if (!body.stream) {
-    const j = await res.json();
-    if (j.error) throw new Error(j.error.message ?? 'API error');
-    const msg = j.choices?.[0]?.message ?? {};
-    const reasoning = msg.reasoning_content ?? msg.reasoning;
-    if (typeof reasoning === 'string' && reasoning) yield { reasoning };
-    if (msg.content) yield { text: msg.content };
-    for (const c of msg.tool_calls ?? []) yield { tool: c };
-    return;
-  }
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder();
-  let buf = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let i: number;
-    while ((i = buf.indexOf('\n')) !== -1) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (data === '[DONE]') return;
-      try {
-        const j = JSON.parse(data);
-        const d = j.choices?.[0]?.delta ?? {};
-        const reasoning = d.reasoning_content ?? d.reasoning;
-        if (typeof reasoning === 'string' && reasoning) yield { reasoning };
-        if (typeof d.content === 'string' && d.content) yield { text: d.content };
-        for (const tc of d.tool_calls ?? []) yield { tool: tc };
-      } catch { /* partial line */ }
-    }
-  }
+/**
+ * Tavern Helper's custom_api as a connection of its own: the address (`apiurl`) with its source
+ * (an OpenAI-compatible endpoint by default), model and key. myTavern adds `key_profile`, the id of a
+ * connection profile whose key to use (it stays on the server), and `post_processing`. Without an
+ * address or a key the request goes to the chat's connection, with `model` and the parameters given.
+ */
+function inlineConnection(ca: any): InlineConnection | null {
+  if (!ca || !(ca.apiurl || ca.key || ca.key_profile)) return null;
+  const url = String(ca.apiurl ?? '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+  const source = typeof ca.source === 'string' && ca.source && ca.source !== 'openai' ? ca.source : url ? 'custom' : 'openai';
+  return {
+    source, baseUrl: url, model: String(ca.model ?? ''), key: String(ca.key ?? ''),
+    ...(typeof ca.key_profile === 'string' && ca.key_profile ? { keyProfile: ca.key_profile } : {}),
+    postProcessing: typeof ca.post_processing === 'string' ? ca.post_processing : 'none',
+    ...(ca.custom_include_headers && typeof ca.custom_include_headers === 'object' ? { extraHeaders: ca.custom_include_headers } : {}),
+    ...(ca.custom_include_body && typeof ca.custom_include_body === 'object' ? { extraBody: ca.custom_include_body } : {}),
+  };
 }
 
 async function run(p: Params): Promise<any> {
@@ -195,51 +173,38 @@ async function run(p: Params): Promise<any> {
       progress();
     };
 
-    if (ca && (ca.apiurl || ca.model || ca.key)) {
-      const body: Record<string, unknown> = {
-        messages: messages.map(m => ({ role: m.role, content: m.blocks ?? m.content,
-          ...(m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
-          ...(m.tool_calls ? { tool_calls: m.tool_calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })) } : {}) })),
-        model: ca.model || ready.request.model,
-        stream: !!p.stream,
-        chat_completion_source: ca.apiurl ? 'custom' : ca.source ?? 'custom',
-        custom_url: ca.apiurl ? String(ca.apiurl).replace(/\/+$/, '').replace(/\/chat\/completions$/, '') : undefined,
-        proxy_password: ca.key,
-        max_tokens: pick(ca.max_tokens, ready.request.max_tokens),
-        temperature: pick(ca.temperature, ready.request.temperature),
-        frequency_penalty: pick(ca.frequency_penalty, ready.request.frequency_penalty),
-        presence_penalty: pick(ca.presence_penalty, ready.request.presence_penalty),
-        top_p: pick(ca.top_p, ready.request.top_p),
-        top_k: pick(ca.top_k, ready.request.top_k),
-        ...(p.tools?.length ? { tools: p.tools, tool_choice: p.tool_choice } : {}),
-        ...(p.json_schema ? { json_schema: p.json_schema } : {}),
-        ...(ca.custom_include_body ?? {}),
-      };
-      for (const k of ca.custom_exclude_body ?? []) delete body[k];
-      for await (const ev of customApiStream(body, controller.signal)) {
-        controller.signal.throwIfAborted();
-        if (ev.reasoning) onReasoning(ev.reasoning);
-        if (ev.text) onText(ev.text);
-        if (ev.tool) toolCalls.push(ev.tool);
-      }
-    } else {
-      const req: LLMRequest = {
-        ...ready.request,
-        messages,
-        ...(p.tools?.length ? { tools: p.tools.map((t: any) => ({ name: t.function?.name, description: t.function?.description ?? '', parameters: t.function?.parameters ?? {} })), tool_choice: ['none', 'auto', 'required'].includes(p.tool_choice) ? (p.tool_choice as LLMRequest['tool_choice']) : undefined } : {}),
-      };
-      for await (const ev of session.streamFn(req, controller.signal, { source: 'script' })) {
-        controller.signal.throwIfAborted();
-        if (ev.type === 'text') onText(ev.delta);
-        else if (ev.type === 'reasoning') onReasoning(ev.delta);
-        else if (ev.type === 'signature') signature += ev.delta;
-        else if (ev.type === 'tool_call') {
-          const t = (toolCalls[ev.index] ??= { id: ev.id, type: 'function', function: { name: '', arguments: '' } });
-          if (ev.id) t.id = ev.id;
-          if (ev.name) t.function.name += ev.name;
-          if (ev.argsDelta) t.function.arguments += ev.argsDelta;
-        } else if (ev.type === 'error') throw new Error(ev.message);
-      }
+    // custom_api: another connection (its own address, key, model), or the chat's with other parameters
+    const conn = inlineConnection(ca);
+    const toolDefs = p.tools?.length ? p.tools.map((t: any) => ({ name: t.function?.name ?? t.name, description: t.function?.description ?? t.description ?? '', parameters: t.function?.parameters ?? t.parameters ?? {} })) : undefined;
+    const req: LLMRequest = {
+      ...ready.request,
+      // settings of the chat's connection that would not mean the same on another
+      ...(conn ? { reasoning_effort: undefined, web_search: undefined, logit_bias: undefined, tool_reasoning: undefined } : {}),
+      messages: postProcess(messages, (conn ? conn.postProcessing : session.config.postProcessing) as PostProcessing ?? 'none', { charName: session.charName, userName: session.config.userName }, !!toolDefs),
+      model: ca?.model || (conn ? '' : ready.request.model),
+      max_tokens: pick(ca?.max_tokens, ready.request.max_tokens),
+      temperature: pick(ca?.temperature, ready.request.temperature),
+      frequency_penalty: pick(ca?.frequency_penalty, ready.request.frequency_penalty),
+      presence_penalty: pick(ca?.presence_penalty, ready.request.presence_penalty),
+      top_p: pick(ca?.top_p, ready.request.top_p),
+      top_k: pick(ca?.top_k, ready.request.top_k),
+      ...(toolDefs ? { tools: toolDefs, tool_choice: ['none', 'auto', 'required'].includes(p.tool_choice) ? (p.tool_choice as LLMRequest['tool_choice']) : undefined } : {}),
+    };
+    for (const k of Array.isArray(ca?.custom_exclude_body) ? ca.custom_exclude_body : []) delete (req as any)[k];
+    const events = conn
+      ? api.stream(conn, req, controller.signal, false, { source: 'script', chat: owner.file || undefined, character: owner.charName })
+      : session.streamFn(req, controller.signal, { source: 'script' });
+    for await (const ev of events) {
+      controller.signal.throwIfAborted();
+      if (ev.type === 'text') onText(ev.delta);
+      else if (ev.type === 'reasoning') onReasoning(ev.delta);
+      else if (ev.type === 'signature') signature += ev.delta;
+      else if (ev.type === 'tool_call') {
+        const t = (toolCalls[ev.index] ??= { id: ev.id, type: 'function', function: { name: '', arguments: '' } });
+        if (ev.id) t.id = ev.id;
+        if (ev.name) t.function.name += ev.name;
+        if (ev.argsDelta) t.function.arguments += ev.argsDelta;
+      } else if (ev.type === 'error') throw new Error(ev.message);
     }
 
     controller.signal.throwIfAborted();
@@ -248,7 +213,9 @@ async function run(p: Params): Promise<any> {
     if (p.tools?.length && toolCalls.length) {
       void eventSource.emit('js_generation_before_end', { message: text, ...(reasoning ? { reasoning } : {}) }, id);
       void eventSource.emit('js_generation_ended', text, id, reasoning || undefined);
-      return generateResult(text, { ...details, tool_calls: toolCalls }, p.should_return_reasoning);
+      // providers number tool calls by their place among all the reply's blocks (Anthropic: after thinking
+      // and text), so the array has holes where those were; the result lists the calls only
+      return generateResult(text, { ...details, tool_calls: toolCalls.filter(Boolean) }, p.should_return_reasoning);
     }
     const result: { message: string; reasoning?: string } = { message: text, ...(reasoning ? { reasoning } : {}) };
     await eventSource.emit('js_generation_before_end', result, id);

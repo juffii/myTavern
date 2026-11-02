@@ -22,6 +22,7 @@ import { getConverter } from '../format';
 import { copyText, uuidv4, parseRegexFromString } from '../util';
 import { writeExtensionField } from '../data';
 import { t } from '../../i18n';
+import { recordChanges, rollbackChanges } from '../changes';
 
 type Win = Window & Record<string, any>;
 
@@ -235,6 +236,9 @@ export function buildTavernHelper(): Record<string, any> {
     createChatMessages: chatApi.createChatMessages,
     deleteChatMessages: chatApi.deleteChatMessages,
     rotateChatMessages: chatApi.rotateChatMessages,
+    // myTavern: changes recorded on a message, undone with it
+    recordChanges,
+    rollbackChanges,
 
     // displayed messages
     formatAsDisplayedMessage: chatApi.formatAsDisplayedMessage,

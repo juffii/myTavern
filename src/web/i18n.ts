@@ -1,10 +1,16 @@
 /**
- * UI strings come from SillyTavern's own locale files (public/locales/<lang>.json), looked up by the
- * same data-i18n keys ST's index.html uses, so every label reads exactly as it does in ST.
- * The language is picked the way ST's i18n.js does: localStorage `language`, then the browser.
+ * UI strings come from SillyTavern's own locale files (./locales/<lang>.json, written by
+ * scripts/sync-st.ts), looked up by the same data-i18n keys ST's index.html uses, so every label reads
+ * exactly as it does in ST. The language is picked the way ST's i18n.js does: localStorage
+ * `language`, then the browser.
  */
+import languages from './locales/lang.json';
+
 let dict: Record<string, string> = {};
 let lang = 'en';
+/** the languages besides English: those myTavern has its own strings for */
+export const LANGUAGES: Array<{ lang: string; display: string }> = languages;
+const stLocales = import.meta.glob<Record<string, string>>('./locales/*-*.json', { import: 'default' });
 /** myTavern's own strings (src/web/strings/<lang>.json) for UI that ST has no locale key for; ST's text wins. */
 const own = import.meta.glob<Record<string, string>>('./strings/*.json', { eager: true, import: 'default' });
 
@@ -16,10 +22,9 @@ export async function loadLocale(): Promise<void> {
     wanted = String(navigator.language || 'en').toLowerCase();
   }
   try {
-    const langs: Array<{ lang: string }> = await fetch('/locales/lang.json').then(r => r.json());
-    const match = langs.find(l => l.lang === wanted) ?? langs.find(l => l.lang.split('-')[0] === wanted.split('-')[0]);
+    const match = LANGUAGES.find(l => l.lang === wanted) ?? LANGUAGES.find(l => l.lang.split('-')[0] === wanted.split('-')[0]);
     if (!match) return;
-    dict = await fetch(`/locales/${match.lang}.json`).then(r => r.json());
+    dict = { ...(await stLocales[`./locales/${match.lang}.json`]()) };
     lang = match.lang;
     for (const [key, value] of Object.entries(own[`./strings/${match.lang}.json`] ?? {})) if (!(key in dict)) dict[key] = value;
   } catch {

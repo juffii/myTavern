@@ -117,13 +117,12 @@ describe('SillyTavern module shims', () => {
     }
   });
 
-  const stPublic = process.env.ST_ROOT_DIR ? path.join(process.env.ST_ROOT_DIR, 'public') : 'D:/SillyTavern/public';
-  it.skipIf(!fs.existsSync(path.join(stPublic, 'script.js')))('covers the installed SillyTavern script.js and extensions.js', async () => {
-    for (const [file, key, expected] of [['script.js', 'script.js', ['chat', 'eventSource', 'saveSettingsDebounced', 'this_chid']], ['scripts/extensions.js', 'scripts/extensions.js', ['extension_settings', 'getContext', 'renderExtensionTemplateAsync']]] as const) {
-      const code = (await stModuleShim(path.join(stPublic, file), key))!;
-      expect((await moduleExports(code)).names).toEqual(expect.arrayContaining([...expected]));
+  it("covers SillyTavern's script.js and extensions.js, and serves constants.js as it is", async () => {
+    for (const [key, expected] of [['script.js', ['chat', 'eventSource', 'saveSettingsDebounced', 'this_chid']], ['scripts/extensions.js', ['extension_settings', 'getContext', 'renderExtensionTemplateAsync']]] as const) {
+      expect((await moduleExports(stModuleShim(key)!)).names).toEqual(expect.arrayContaining([...expected]));
     }
-    expect(await stModuleShim(path.join(stPublic, 'scripts', 'no-such-module.js'), 'scripts/no-such-module.js')).toBeNull();
+    expect(stModuleShim('scripts/constants.js')).not.toContain('__myTavernModules');
+    expect(stModuleShim('scripts/no-such-module.js')).toBeNull();
   });
 });
 

@@ -11,6 +11,7 @@ import { parseRegexFromString } from '../regex';
 import type { ChatMetadata, TimedEffect, WorldEntry } from '../st/types';
 import { WILogic, WIPosition } from '../st/types';
 import { DEFAULT_WEIGHT, DEFAULT_DEPTH } from '../st/card';
+import { entryImage, imageCaption } from './file-types';
 
 export type LoreSource = 'chat' | 'persona' | 'character' | 'global';
 
@@ -612,12 +613,16 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
   const beforeContents: string[] = [];
   const afterContents: string[] = [];
   for (const entry of ordered) {
-    const regexDepth = entry.constant && entry.position === WIPosition.atDepth ? entry.depth ?? DEFAULT_DEPTH : null;
+    // a picture can only go with a message, so a constant image entry is placed in the chat at its depth
+    const image = !!entryImage(entry);
+    const inChat = entry.constant && (entry.position === WIPosition.atDepth || image);
+    const regexDepth = inChat ? entry.depth ?? DEFAULT_DEPTH : null;
     const frozen = !entry.constant ? input.frozenConditional?.[`${entry.world}#${entry.uid}`]
-      : entry.position === WIPosition.atDepth ? input.frozenInChat?.[`${entry.world}#${entry.uid}`] : undefined;
-    const content = frozen ?? (input.formatContent ? input.formatContent(entry.content, regexDepth) : entry.content);
+      : inChat ? input.frozenInChat?.[`${entry.world}#${entry.uid}`] : undefined;
+    const source = image ? imageCaption(entry) : entry.content;
+    const content = frozen ?? (input.formatContent ? input.formatContent(source, regexDepth) : source);
     entry.promptContent = content;
-    if (entry.constant && entry.position === WIPosition.atDepth) {
+    if (inChat) {
       result.inChat.unshift(entry);
       continue;
     }
