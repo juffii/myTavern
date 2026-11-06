@@ -39,6 +39,7 @@ import { ExtensionError, deleteExtension, discoverExtensions, extensionVersion, 
 import { stDefaultPreset, stLibBundle, stModelCatalog, stVersion } from './st';
 import { SpriteStore, spriteRoutes } from './sprites';
 import { startBackupPruning } from './backups';
+import { installBuiltins } from './builtin';
 
 const config = loadConfig();
 const backupRoot = path.join(config.dataDir, 'backups');
@@ -46,6 +47,7 @@ const backupRoot = path.join(config.dataDir, 'backups');
 const library = new Library(path.join(config.dataDir, 'library'), backupRoot, config.stDataDir);
 // a library without presets (a fresh install without SillyTavern) gets ST's default one, as ST's first start does
 if (!(await library.listPresets()).length) await library.savePreset('Default', stDefaultPreset());
+await installBuiltins(library, config.dataDir);
 const settings = new SettingsStore(config.dataDir);
 await settings.load(library.source);
 setUserCacheRules(settings.data.cacheRules);

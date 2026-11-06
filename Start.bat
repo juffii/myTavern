@@ -2,14 +2,8 @@
 cd /d "%~dp0"
 rem an empty PATH entry plus this variable stops cmd from finding npm
 set NoDefaultCurrentDirectoryInExePath=
-if not exist node_modules (
-  echo Installing dependencies...
-  call npm install || goto :error
-)
-if not exist dist\web\index.html (
-  echo Building...
-  call npm run build || goto :error
-)
+rem installs dependencies and rebuilds when the code changed since the last start
+node scripts\prepare.mjs || goto :error
 start "" http://127.0.0.1:8100
 call npm start
 echo.

@@ -31,7 +31,7 @@ src/web/styles/    ST 的页面样式（index.ts 按 ST 的顺序引入）
 src/web/locales/   ST 的语言文件
 src/web/ui/        React 面板（以 portal 渲染进 index.html 里 ST 结构的抽屉）和页面外壳
 src/web/strings/   ST 语言文件里没有的界面文字
-examples/lyra/     写卡助手 Lyra，见 lyra.md
+examples/lyra/     内置的写卡助手 Lyra，npm run build 时一并构建，见 lyra.md
 scripts/           开发与维护脚本
 tests/             单元测试、本机 ST 数据的只读集成测试、浏览器测试
 ```
@@ -72,7 +72,7 @@ npm run test:browser:all -- regex vectors   # 只运行指定的几个
 | `npx tsx scripts/sync-st.ts <ST 目录>` | 从 ST 同步样式、图片与提示音、语言文件、模块导出名、`lib.js`、`constants.js` 和模型列表，见下文 |
 | `node scripts/sync-stscript-metadata.mjs <ST 目录>` | 从 ST 源码同步 STscript 命令元数据 |
 | `scripts/bin/mt-eval` | 在只读页面里运行代码，见 [agent.md](agent.md#mt-eval) |
-| `npx tsx examples/lyra/build.ts [--install]` | 构建 Lyra，见 [lyra.md](lyra.md) |
+| `npx tsx examples/lyra/build.ts [--builtin] [--install]` | 构建 Lyra，见 [lyra.md](lyra.md) |
 
 ## 跟进 SillyTavern 版本
 

@@ -48,7 +48,7 @@ Windows 下也可以直接双击 `Start.bat`。
 | 向量存储 | [vectors.md](docs/vectors.md) |
 | 上下文管理：上下文占用、使用统计与定价、上下文压缩 | [context-manager.md](docs/context-manager.md) |
 | 提示词缓存：命中预测、缓存模式、规则维护 | [prompt-caching.md](docs/prompt-caching.md) |
-| 写卡助手 Lyra（示例角色卡） | [lyra.md](docs/lyra.md) |
+| 写卡助手 Lyra（内置角色卡） | [lyra.md](docs/lyra.md) |
 | 兼容范围与已知限制 | [compatibility.md](docs/compatibility.md) |
 
 ## 开发

@@ -7,10 +7,11 @@
  * Every knowledge entry starts its text with a line "Purpose: …"; the book's first entry, its index, is
  * built from those lines and `worldbooks/Lyra/_index.txt` (the `<entry-list/>` line is replaced by the list).
  * Output: dist/Lyra.json (card with its worldbook and the tool script) and dist/Lyra-preset.json.
- * With --install, also writes the card, book and preset into myTavern's library (data/library);
- * reload the page afterwards.
+ * With --builtin (run by npm run build), also writes dist/builtin/Lyra.json, which the server installs on
+ * start (src/server/builtin.ts). With --install, writes the card, book and preset into myTavern's library
+ * (data/library) now; reload the page afterwards.
  *
- *   npx tsx examples/lyra/build.ts [--install]
+ *   npx tsx examples/lyra/build.ts [--builtin] [--install]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +23,7 @@ import { convertWorldInfoToCharacterBook } from '../../src/core/st/card';
 import type { PresetPrompt, RegexScript, WorldEntry } from '../../src/core/st/types';
 import * as F from './src/format';
 import { entryTitle, entryType, extensionOf, imageMime, isImageType } from '../../src/core/worldinfo/file-types';
+import { installBundle, type BuiltinBundle } from '../../src/server/builtin';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(root, '../..');
@@ -190,19 +192,12 @@ export async function buildCard(): Promise<{ card: Record<string, any>; world: W
 }
 
 /** Write the card, its book and the preset into myTavern's library, replacing earlier builds. */
-async function install(card: Record<string, any>, world: WorldEntry[], preset: Record<string, unknown> | null): Promise<void> {
+async function install(bundle: BuiltinBundle): Promise<void> {
   const { STData } = await import('../../src/server/stdata');
-  const { normalizeCard } = await import('../../src/core/st/card');
   const config = exists(path.join(repo, 'config.json')) ? JSON.parse(read(path.join(repo, 'config.json'))) : {};
   const dataDir = path.resolve(repo, config.dataDir ?? 'data');
-  const lib = new STData(path.join(dataDir, 'library'), path.join(dataDir, 'backups'));
-  const avatar = `${NAME}.png`;
-  const character = normalizeCard(card, avatar);
-  if ((await lib.listCharacters()).some(c => c.avatar === avatar)) await lib.saveCharacter(avatar, character);
-  else await lib.createCharacter(character);
-  await lib.saveWorld(card.data.extensions.world, { entries: Object.fromEntries(world.map(e => [e.uid, e])) });
-  if (preset) await lib.savePreset(NAME, preset as any);
-  console.log(`Installed into ${path.join(dataDir, 'library')}: the card ${avatar}, the worldbook ${card.data.extensions.world}${preset ? `, the preset ${NAME}` : ''}. Reload the page to use them`);
+  await installBundle(new STData(path.join(dataDir, 'library'), path.join(dataDir, 'backups')), bundle);
+  console.log(`Installed into ${path.join(dataDir, 'library')}: the card ${NAME}.png, the worldbook ${bundle.card.data.extensions.world}${bundle.preset ? `, the preset ${NAME}` : ''}. Reload the page to use them`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -216,5 +211,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     fs.writeFileSync(path.join(dist, `${NAME}-preset.json`), JSON.stringify(preset, null, 2));
     console.log(`dist/${NAME}-preset.json: ${(preset.prompts as unknown[]).length} prompts`);
   }
-  if (process.argv.includes('--install')) await install(card, world, preset);
+  const bundle: BuiltinBundle = { name: NAME, card, world, preset };
+  // npm run build: the copy the server installs on start (src/server/builtin.ts)
+  if (process.argv.includes('--builtin')) {
+    fs.mkdirSync(path.join(repo, 'dist/builtin'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'dist/builtin', `${NAME}.json`), JSON.stringify(bundle));
+  }
+  if (process.argv.includes('--install')) await install(bundle);
 }

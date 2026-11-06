@@ -1,8 +1,15 @@
 # 写卡助手 Lyra
 
-Lyra 是放在 `examples/lyra/` 里的一张角色卡，也是 myTavern 工具机制的完整示例：卡内的酒馆助手脚本注册了一套工具，让 AI 在聊天中写角色卡、改预设、排查问题、解答 myTavern 的用法。Lyra 用作者所写的语言回复。
+Lyra 是 myTavern 内置的一张角色卡（源码在 `examples/lyra/`），也是 myTavern 工具机制的完整示例：卡内的酒馆助手脚本注册了一套工具，让 AI 在聊天中写角色卡、改预设、排查问题、解答 myTavern 的用法。Lyra 用作者所写的语言回复。
 
-## 构建与安装
+## 内置与更新
+
+`npm run build` 会一并构建 Lyra（`dist/builtin/Lyra.json`），服务器启动时把角色卡、世界书和预设装进库里，像 SillyTavern 的 Seraphina 一样开箱即有。`data/builtin.json` 记录装过的版本：
+
+- Lyra 有新版本时（更新代码并重新构建后），启动时自动覆盖为新版。**对 Lyra 卡、世界书、预设的修改会被覆盖**，想改请先复制一份再改。
+- 删掉 Lyra 角色卡后，不会再自动装回来。想重新安装，删掉 `data/builtin.json` 里的 `Lyra` 一项并重启，或用下面的 `--install`。
+
+## 手动构建与安装
 
 ```bash
 npx tsx examples/lyra/build.ts            # 输出 examples/lyra/dist/Lyra.json 和 Lyra-preset.json
