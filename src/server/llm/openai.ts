@@ -4,7 +4,7 @@ import { hashString, messageKey } from '../../core/context/cache';
 import { nativeCacheBreakpoints, recognizeCacheRule, routerAutoCache, routerCacheBreakpoints } from '../../core/context/cache-rules';
 import { identifyConnection } from '../../core/llm/connection-id';
 import { OPENROUTER_WEBSITE_MODEL, openRouterRouting } from '../../core/llm/connections';
-import { SKIP_SIGNATURE, signaturesOf } from './gemini';
+import { SKIP_SIGNATURE, isGemini3Plus, signaturesOf } from './gemini';
 import { errorText, readSSE } from './sse';
 
 /** Content with an Anthropic-style cache breakpoint on its last text part (OpenRouter: Claude, Gemini, Qwen). */
@@ -71,8 +71,15 @@ function mergeReasoningDetails(into: Map<number, Record<string, any>>, chunks: u
 }
 
 /**
- * Chat Completions takes text alone in tool messages: the pictures of a step's tool results go in one
- * user message right after them (a user message between two tool messages of a step would be refused).
+ * The services whose Chat Completions read pictures in a tool message: DeepSeek, Moonshot, Z.ai and
+ * OpenRouter (tried: DeepSeek's own API, and through OpenRouter Kimi K3 and GLM-5.3 on their own providers,
+ * Claude, Gemini 4 and GPT-5.5, 2026-11), Alibaba (documented in Qwen's function calling).
+ */
+const TOOL_PICTURES = new Set(['deepseek', 'moonshot', 'zai', 'openrouter', 'alibaba']);
+
+/**
+ * Elsewhere Chat Completions takes text alone in tool messages (OpenAI's own): the pictures of a step's tool
+ * results go in one user message right after them (a user message between two tool messages of a step would be refused).
  */
 function withToolPictures(source: LLMRequest['messages'], mapped: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   if (!source.some(m => m.role === 'tool' && m.blocks?.some(b => b.type === 'image_url'))) return mapped;
@@ -126,7 +133,7 @@ const preservesThinking = (service: string, model: string) => service === 'aliba
 
 /** The tool call's thought signature through Gemini's OpenAI endpoint (a proxy of it too); Gemini 3 wants one on each call of the turn. */
 function geminiCallFields(m: LLMMessage, index: number, service: string, model: string): Record<string, unknown> {
-  const signature = signaturesOf(m.reasoningSignature)?.calls?.[index] ?? (service === 'google' && /gemini-3/.test(model) ? SKIP_SIGNATURE : undefined);
+  const signature = signaturesOf(m.reasoningSignature)?.calls?.[index] ?? (service === 'google' && isGemini3Plus(model) ? SKIP_SIGNATURE : undefined);
   return signature ? { extra_content: { google: { thought_signature: signature } } } : {};
 }
 
@@ -177,9 +184,10 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
   const breakpoints = new Set(modern ? nativeCacheBreakpoints({ ...rule, mode: 'explicit' }, req.messages) : routerCacheBreakpoints(rule, req.messages));
   const keepsAll = keepsAllThinking(service, model);
   const replayAll = keepsAll && !!req.tools?.length && req.tool_reasoning !== 'disabled';
+  const toolPictures = TOOL_PICTURES.has(service);
   const mapped = req.messages.map((m, i) => {
-    // a tool message is text only: its pictures follow the step's results as a user message (below)
-    const content = m.role === 'tool' ? m.content ?? '' : m.blocks?.map(b => {
+    // a tool message is text only where the service does not read its pictures: they follow the step's results as a user message (below)
+    const content = m.role === 'tool' && !(toolPictures && m.blocks?.some(b => b.type === 'image_url')) ? m.content ?? '' : m.blocks?.map(b => {
       const { cache_control: _cache, prompt_cache_breakpoint: _breakpoint, ...part } = b;
       return audioPart(part);
     }) ?? m.content ?? '';
@@ -206,7 +214,7 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
     if (m.role === 'tool') out.tool_call_id = m.tool_call_id;
     return out;
   });
-  const messages = withToolPictures(req.messages, mapped);
+  const messages = toolPictures ? mapped : withToolPictures(req.messages, mapped);
   // Google without the system prompt (ST use_sysprompt off): system messages go as user messages
   if (service === 'google' && req.use_sysprompt === false) for (const m of messages) if (m.role === 'system') m.role = 'user';
   const body: Record<string, unknown> = {

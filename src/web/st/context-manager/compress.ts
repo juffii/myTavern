@@ -16,7 +16,8 @@ import type { ChatMessage } from '@core/st/types';
 import type { LLMRequest } from '@core/llm/types';
 import type { GenerationType } from '@core/prompt/plan';
 import { depthUnits, isDepthMessage, messageContext } from '@core/st/history';
-import { countMessagesTokens, countTokens, getTokenizerModel } from '@core/tokens';
+import { countMessagesTokens, countTokens, getTokenizerModel, isEstimating, peekTokenCount, roughTokens as estimateText } from '@core/tokens';
+import { countSoon } from '../token-counts';
 import { postProcess, type PostProcessing } from '@core/prompt/postprocess';
 import { sourceOf, type InlineConnection } from '@core/llm/connections';
 import type { Threshold } from '@core/context/settings';
@@ -54,7 +55,11 @@ export interface CompressionJob {
 const tokenizerOf = (session: ChatSession) => session.config.tokenizerModel ?? getTokenizerModel(session.config.model, session.config.api);
 const tokenMemo = new WeakMap<ChatMessage, { text: string; model: string; n: number }>();
 
-function messageTokens(session: ChatSession): (m: ChatMessage) => number {
+/**
+ * Tokens of a chat message. `display`: for a view, which must not block: a count the worker has not made
+ * yet is an estimate for now, and the view is told to update when it has (token-counts.ts).
+ */
+function messageTokens(session: ChatSession, display = false): (m: ChatMessage) => number {
   const model = tokenizerOf(session);
   return m => {
     const text = m.extra?.tool_invocations?.length ? m.extra.tool_invocations.map(i => `${i.name} ${i.parameters} ${i.result}`).join('\n') : m.mes ?? '';
@@ -62,17 +67,19 @@ function messageTokens(session: ChatSession): (m: ChatMessage) => number {
     if (memo && memo.text === text && memo.model === model) return memo.n;
     const first = m.extra?.tool_invocations?.[0];
     // a signed thinking replay costs the thinking the provider reported (see countMessageTokens)
-    const n = countTokens(text, model) + (first?.signature && first.reasoningTokens ? first.reasoningTokens : 0);
-    tokenMemo.set(m, { text, model, n });
-    return n;
+    const thinking = first?.signature && first.reasoningTokens ? first.reasoningTokens : 0;
+    const exact = display ? countSoon(text, model, changed) : isEstimating() ? peekTokenCount(text, model) : countTokens(text, model);
+    if (exact === undefined) return (isEstimating() ? countTokens(text, model) : estimateText(text)) + thinking;
+    tokenMemo.set(m, { text, model, n: exact + thinking });
+    return exact + thinking;
   };
 }
 
 /** A stretch of the chat: its messages that reach prompts, and their tokens. */
 export interface ChatRegion { from: number; to: number; messages: number; tokens: number }
 
-function region(session: ChatSession, from: number, to: number, chat = session.messages): ChatRegion | null {
-  const tokens = messageTokens(session);
+function region(session: ChatSession, from: number, to: number, chat = session.messages, display = false): ChatRegion | null {
+  const tokens = messageTokens(session, display);
   let n = 0, messages = 0;
   for (let i = Math.max(0, from); i <= to && i < chat.length; i++) {
     if (!isDepthMessage(chat[i], chat)) continue;
@@ -135,7 +142,11 @@ export interface CompressionStatus {
   next: number;
 }
 
-export function compressionStatus(session: ChatSession | null = st.session): CompressionStatus | null {
+/**
+ * Where compression stands in `session`. `display`: for a view: counts not made yet are estimates
+ * while the worker makes them, then the views update; the decisions (when to summarize, apply) use exact ones.
+ */
+export function compressionStatus(session: ChatSession | null = st.session, display = false): CompressionStatus | null {
   if (!session) return null;
   const c = cmSettings().compression;
   const state = peekState(session.header.chat_metadata);
@@ -147,9 +158,9 @@ export function compressionStatus(session: ChatSession | null = st.session): Com
   const window = session.config.maxContext;
   const budget = Math.max(1, window - session.config.maxTokens);
   const regions = {
-    compressed: cov.boundary >= 0 ? region(session, 0, cov.boundary) : null,
-    pending: pending ? region(session, cov.boundary + 1, pendingTo) : null,
-    recent: region(session, Math.max(cov.boundary, pendingTo) + 1, chat.length - 1),
+    compressed: cov.boundary >= 0 ? region(session, 0, cov.boundary, chat, display) : null,
+    pending: pending ? region(session, cov.boundary + 1, pendingTo, chat, display) : null,
+    recent: region(session, Math.max(cov.boundary, pendingTo) + 1, chat.length - 1, chat, display),
   };
   const active = c.enabled && !state.disabled;
   const end = lastSettled(chat);

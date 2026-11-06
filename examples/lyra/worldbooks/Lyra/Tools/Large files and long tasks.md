@@ -10,6 +10,13 @@ One reply, tool arguments included, can only output so much. A tool call writing
 - Put the boundaries between complete units (a CSS block, a function, a component), never in the middle of a string or a tag.
 - Before writing, lay out the file's structure (in your head, or briefly in the reply) and write it in that order, so you do not forget halfway what you defined earlier.
 
+[One tool result has a limit too]
+A tool result enters the context at most 20000 characters long (in Chinese, about as many tokens), and stays there for every later request. Past that:
+- list_files: over 400 lines, a listing shows one level only — the files there and each folder with its count. List one folder with path, or filter with match; a book of thousands of entries is never listed whole.
+- read_file: at most 20000 characters per read, limit or not; the result says where to continue with offset.
+- check lists 100 issues, errors first; read_chat shows the messages that fit and says from where to continue.
+- Any other result over the limit is saved whole to workspace/tool-results/<tool>-<time>.txt, and you get its start and that path: read the part you need with read_file offset/limit, or grep it with shell.
+
 [Split into several files]
 Better than one huge file is often several:
 - UIs: one regex per UI (status bar, opening page and choice buttons separately); large data inside a UI (item tables, skill tables, maps) goes into worldbook entries that the UI reads with getWorldbook at runtime.

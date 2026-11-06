@@ -34,7 +34,7 @@ import { toolGuide, type AgentTool, type ToolHost } from './agent/tools';
 import type { LLMMessage, LLMRequest } from './llm/types';
 import { messageContext, isActiveMessage, replyRecords } from './st/history';
 import { CHAT_VARS, diffValues, recordChange } from './agent/changes';
-import { countMessagesTokens, countTokens, getTokenizerModel } from './tokens';
+import { countMessagesTokens, countTokens, estimateMisses, getTokenizerModel, type TokenMisses } from './tokens';
 
 export type { LayoutMode };
 
@@ -201,7 +201,9 @@ export interface CustomPromptOptions {
    * myTavern: a literal prompt may also be a tool step, OpenAI style: an assistant message with
    * `tool_calls`, and `tool` messages with the `tool_call_id` they answer; `cache` asks for a cache
    * breakpoint at its end; `reasoning` and `reasoning_signature` hand a reply's thinking back as
-   * generateRaw returned it (should_return_reasoning), for the API to take back as it does.
+   * generateRaw returned it (should_return_reasoning), for the API to take back as it does. `content`
+   * may be ST content parts, pictures among them (`image_url`), a tool's result's too: the adapters
+   * send them as their API takes them.
    */
   order?: Array<string | OrderedPrompt>;
 }
@@ -209,7 +211,7 @@ export interface CustomPromptOptions {
 /** A literal prompt of generateRaw's `ordered_prompts`. */
 export interface OrderedPrompt {
   role: Role | 'tool';
-  content: string;
+  content: string | Array<{ type: string; text?: string; [key: string]: unknown }>;
   tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string }; name?: string; arguments?: string }>;
   tool_call_id?: string;
   cache?: boolean;
@@ -524,8 +526,10 @@ export class ChatSession {
    * Dry runs (inspector preview) emit only the events ST emits for its dry runs and never change state;
    * one `forRequest` (to be sent) also has the tools, conditional extension prompts and custom macros.
    */
-  async buildPrompt(type: GenerationType, chat: ChatMessage[], opts: { quietPrompt?: string; isDryRun?: boolean; skipWIAN?: boolean; forRequest?: boolean } = {}): Promise<PromptSnapshot & { assembled: AssembleResult }> {
+  async buildPrompt(type: GenerationType, chat: ChatMessage[], opts: { quietPrompt?: string; isDryRun?: boolean; skipWIAN?: boolean; forRequest?: boolean; estimate?: TokenMisses } = {}): Promise<PromptSnapshot & { assembled: AssembleResult }> {
     const dryRun = !!opts.isDryRun;
+    // a preview pass: counts not cached yet are estimated and collected (estimateMisses) around the synchronous parts that count
+    const counting = <T,>(fn: () => T): T => (opts.estimate ? estimateMisses(opts.estimate, fn) : fn());
     const preview = dryRun && !opts.forRequest;
     await this.deps.tokenizerReady?.(this.config.tokenizerModel);
     if (dryRun) chat = cloneDeep(chat);
@@ -536,7 +540,7 @@ export class ChatSession {
     const latestUser = chat.findLast(m => m.is_user && !m.is_system);
     const reused = latestUser?.extra?.mytavern?.loreScanned ? latestUser.extra.mytavern.activeLore ?? [] : undefined;
     await this.loadFileTexts(chat);
-    const assembled = assemble({
+    const assembled = counting(() => assemble({
       groupNames: this.config.groupNames,
       promptReasoning: this.config.promptReasoning,
       replayReasoning: this.replayReasoning,
@@ -564,19 +568,19 @@ export class ChatSession {
       maxTokens: this.config.maxTokens,
       customMacros: preview ? undefined : this.deps.customMacros?.(),
       isDryRun: dryRun,
-    });
+    }));
     if (!dryRun) this.forcedLore = [];
     const { plan } = assembled;
     for (const a of around) plan.aroundMain.push({ position: a.position, role: a.role, content: a.content, label: `Extension: ${a.key}`, key: a.key });
     if (!dryRun) await this.events.emit(tavern_events.WORLD_INFO_ACTIVATED, plan.lore.activated);
 
     const toolNames = tools.map(t => t.name);
-    const result = layoutPrompt(plan, {
+    const result = counting(() => layoutPrompt(plan, {
       mode: 'conversation',
       continuePrefill: this.config.continuePrefill,
       sendIfEmpty: this.config.sendIfEmpty,
       // native tools describe themselves; only the text protocol needs explaining in the prompt
-    });
+    }));
     let messages = result.messages;
     const prefix = ['normal', 'regenerate', 'swipe'].includes(type) ? assembled.substitute(this.config.replyPrefix ?? '') : '';
     if (prefix) messages.push({ role: 'assistant', content: prefix });
@@ -663,16 +667,24 @@ export class ChatSession {
     };
     const exampleText = () => plan.examples.map(e => e.messages.map(m => m.content).join('\n')).join('\n');
     const out: LLMMessage[] = [];
+    // a literal prompt's content: a string, or ST content parts (text and pictures) that become `blocks`
+    // (content.ts); macros are filled in the text, not in a tool's result
+    const literal = (content: OrderedPrompt['content'] | undefined, fill: boolean): Pick<LLMMessage, 'content' | 'blocks'> => {
+      const text = (s: unknown) => (fill ? this.substitute(String(s ?? '')) : String(s ?? ''));
+      if (!Array.isArray(content)) return { content: text(content) };
+      const parts = content.filter(p => p && typeof p === 'object').map(p => (p.type === 'text' ? { ...p, text: text(p.text) } : p));
+      return parts.some(p => p.type !== 'text') ? fromSTMessage({ content: parts }) : { content: parts.map(p => p.text).join('\n') };
+    };
     for (const item of opts.order) {
       if (typeof item !== 'string') {
         const cache = item.cache ? { cache: true } : {};
         const thinking = item.role === 'assistant' ? { ...(item.reasoning ? { reasoning: String(item.reasoning) } : {}), ...(item.reasoning_signature ? { reasoningSignature: String(item.reasoning_signature) } : {}) } : {};
-        if (item.role === 'tool') out.push({ role: 'tool', content: String(item.content ?? ''), tool_call_id: String(item.tool_call_id ?? ''), ...cache });
+        if (item.role === 'tool') out.push({ role: 'tool', ...literal(item.content, false), tool_call_id: String(item.tool_call_id ?? ''), ...cache });
         else if (item.tool_calls?.length) {
-          out.push({ role: item.role, content: this.substitute(item.content ?? ''), tool_calls: item.tool_calls.map((c, i) => ({
+          out.push({ role: item.role, ...literal(item.content, true), tool_calls: item.tool_calls.map((c, i) => ({
             id: String(c.id ?? `call_${i}`), name: String(c.function?.name ?? c.name ?? ''), arguments: String(c.function?.arguments ?? c.arguments ?? ''),
           })), ...thinking, ...cache });
-        } else out.push({ role: item.role, content: this.substitute(item.content ?? ''), ...thinking, ...cache });
+        } else out.push({ role: item.role, ...literal(item.content, true), ...thinking, ...cache });
         continue;
       }
       switch (item) {

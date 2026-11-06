@@ -689,6 +689,25 @@ describe('shared in-chat lifecycles', () => {
     ]);
   });
 
+  it('takes pictures in the parts of a raw prompt, a tool result\'s too', async () => {
+    const { stream } = scriptedStream([answer]);
+    const { session } = makeSession(stream);
+    const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } };
+    const out = await session.buildCustomPrompt({ order: [
+      { role: 'user', content: [{ type: 'text', text: 'what is {{char}} holding?' }, image] },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'look', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: [{ type: 'text', text: 'the {{char}} map' }, image] },
+      { role: 'user', content: [{ type: 'text', text: 'only text' }] },
+    ] });
+    const char = session.charName;
+    expect(out).toEqual([
+      { role: 'user', content: `what is ${char} holding?`, blocks: [{ type: 'text', text: `what is ${char} holding?` }, image] },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'look', arguments: '{}' }] },
+      { role: 'tool', content: 'the {{char}} map', blocks: [{ type: 'text', text: 'the {{char}} map' }, image], tool_call_id: 'c1' },
+      { role: 'user', content: 'only text' },
+    ]);
+  });
+
   it('keeps the thinking handed back in a raw prompt', async () => {
     const { stream } = scriptedStream([answer]);
     const { session } = makeSession(stream);

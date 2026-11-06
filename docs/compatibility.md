@@ -8,7 +8,7 @@
 
 - quiet 和自定义生成使用独立上下文。依赖全局状态的 prompt 钩子禁止重叠准备／递归生成，并明确报错，不等待递归锁。
 - 提示词预览不运行任意扩展 JavaScript，模板和自定义宏可能显示未求值原文。检查器可查看实际发送的 prompt。
-- 酒馆助手的 `generateRaw` / `generate`：`custom_api` 通过 myTavern 自己的服务商适配器发送（Claude、Google AI Studio 走各自的原生接口），用量照常记录；不填地址和密钥时用当前连接，只换模型和参数。myTavern 补充了 `custom_api.key_profile`（使用某个连接配置的密钥，按配置 id，密钥只在服务端读取）和 `custom_api.post_processing`（提示词后处理）；未指定连接时使用当前连接的后处理，与 ST 相同。`ordered_prompts` 里可以写工具步骤（OpenAI 格式：带 `tool_calls` 的 assistant 消息，带 `tool_call_id` 的 `tool` 消息），由脚本自己执行工具循环；消息带 `cache: true` 时，在它的末尾设缓存断点；assistant 消息可以带上 `should_return_reasoning` 返回的 `reasoning` 和 `reasoning_signature`，由适配器按接口的要求发回。
+- 酒馆助手的 `generateRaw` / `generate`：`custom_api` 通过 myTavern 自己的服务商适配器发送（Claude、Google AI Studio 走各自的原生接口），用量照常记录；不填地址和密钥时用当前连接，只换模型和参数。myTavern 补充了 `custom_api.key_profile`（使用某个连接配置的密钥，按配置 id，密钥只在服务端读取）和 `custom_api.post_processing`（提示词后处理）；未指定连接时使用当前连接的后处理，与 ST 相同。`ordered_prompts` 里可以写工具步骤（OpenAI 格式：带 `tool_calls` 的 assistant 消息，带 `tool_call_id` 的 `tool` 消息），由脚本自己执行工具循环；消息的 `content` 也可以是 ST 的内容数组（文字和 `image_url` 图片），工具结果的也可以，图片由适配器按各接口的方式发送；消息带 `cache: true` 时，在它的末尾设缓存断点；assistant 消息可以带上 `should_return_reasoning` 返回的 `reasoning` 和 `reasoning_signature`，由适配器按接口的要求发回。
 - 界面文字使用 ST 自己的语言文件（按 ST 的 `data-i18n` 键查找），ST 没有的文字由 `src/web/strings/` 补充。
 
 ## Token 计数

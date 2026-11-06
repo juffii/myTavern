@@ -7,6 +7,7 @@ import { checkFile, checkMvu, syntaxError, tryRun, type Issue, type Target } fro
 import { baseOf, collectionListing, containersOf, current, createCard, isContainerBase, openAvatar, resolve, rootListing, ROOTS, ToolError, WORKSPACE, type Container, type FileRec } from './store';
 import { PLAY_TOOLS } from './play';
 import { SHELL_TOOLS } from './shell';
+import { OUTPUT_LIMIT, listing, readLines, spill } from './limits';
 
 /** Text of each file as the model last read or wrote it; editing a file it has not seen is refused. */
 const seen = new Map<string, string>();
@@ -14,7 +15,6 @@ const seen = new Map<string, string>();
 let reloadPending = false;
 
 const keyOf = (base: string, rel: string) => `${base}/${rel}`;
-const READ_LIMIT = 30000;
 
 const missing = (base: string) => `${base} does not exist${base.startsWith('characters/') ? ` (to create a card, write ${base}/character.yaml)` : ''}`;
 
@@ -41,26 +41,6 @@ function matcher(match?: string): (name: string) => boolean {
   return name => parts.some(p => name.toLowerCase().includes(p));
 }
 
-function tree(files: FileRec[], prefix: string): string[] {
-  const lines: string[] = [];
-  let dirs: string[] = [];
-  for (const f of files) {
-    const parts = f.rel.slice(prefix.length).split('/');
-    const name = parts.pop()!;
-    let depth = 0;
-    while (depth < parts.length && dirs[depth] === parts[depth]) depth++;
-    for (let i = depth; i < parts.length; i++) {
-      const dir = `${prefix}${parts.slice(0, i + 1).join('/')}/`;
-      const count = files.filter(x => x.rel.startsWith(dir)).length;
-      lines.push(`${'  '.repeat(i)}${parts[i]}/ ${count}`);
-    }
-    dirs = parts;
-    const size = f.kind === 'info' ? '' : ` ${f.size} chars`;
-    lines.push(`${'  '.repeat(parts.length)}${name}${f.flags.length ? ` ${f.flags.join(' ')}` : ''}${size}`);
-  }
-  return lines;
-}
-
 async function listFiles({ path = '', match }: { path?: string; match?: string }): Promise<string> {
   const r = resolve(path);
   const test = matcher(match);
@@ -83,7 +63,7 @@ async function listFiles({ path = '', match }: { path?: string; match?: string }
   const shown = inDir.filter(f => test(f.rel.slice(prefix.length)));
   const unit = r.container.scope === 'worldbooks' ? 'entries' : 'files';
   const head = `${r.base}/${prefix} ${inDir.length} ${unit}${match ? `, ${shown.length} match` : ''}`;
-  const lines = [head, ...tree(shown, prefix)];
+  const lines = [head, ...listing(shown, prefix, `${r.base}/${prefix}`)];
   if (!r.rel && !match && r.container.footer) lines.push(...(await r.container.footer()));
   return lines.join('\n');
 }
@@ -111,20 +91,13 @@ async function readFile({ path, offset, limit }: { path: string; offset?: number
   const picture = cur.file.kind === 'entry' ? entryImage(cur.file.raw as WorldEntry) : null;
   if (picture) return [{ type: 'text', text: `${cur.text || '(no caption)'}\n\nThe picture of ${path} is attached below.` }, { type: 'image_url', image_url: { url: picture } }];
   if (!cur.text) return '(empty file)';
-  const lines = cur.text.split('\n');
-  if (offset !== undefined || limit !== undefined) {
-    const start = Math.max(1, Math.floor(offset ?? 1));
-    const end = Math.min(lines.length, start - 1 + Math.max(1, Math.floor(limit ?? lines.length)));
-    if (start > lines.length) throw new ToolError(`the file has only ${lines.length} lines`);
-    const rest = end < lines.length ? `\n… (lines ${end + 1}-${lines.length} not read: continue with offset: ${end + 1})` : '';
-    return `(lines ${start}-${end} of ${lines.length})\n${lines.slice(start - 1, end).join('\n')}${rest}`;
-  }
-  if (cur.text.length <= READ_LIMIT) return cur.text;
-  let used = 0, n = 0;
-  while (n < lines.length && used + lines[n].length + 1 <= READ_LIMIT) used += lines[n++].length + 1;
-  n = Math.max(n, 1);
-  return `${lines.slice(0, n).join('\n')}\n… (${lines.length} lines, ${cur.text.length} characters; lines 1-${n} shown: read the rest with offset/limit)`;
+  const ranged = offset !== undefined || limit !== undefined;
+  if (!ranged && cur.text.length <= OUTPUT_LIMIT) return cur.text;
+  const part = readLines(cur.text, ranged ? offset : undefined, ranged ? limit : undefined);
+  if (part === null) throw new ToolError(`the file has only ${cur.text.split('\n').length} lines`);
+  return part;
 }
+
 
 /** Write `text` to an existing or new file; shared by write_file and edit_file. */
 async function save(path: string, text: string, done: string): Promise<string> {
@@ -304,6 +277,9 @@ async function search({ pattern, path = '' }: { pattern: string; path?: string }
   return `${total} matches in ${files} files:\n${hits.join('\n')}${more}`;
 }
 
+/** issues a check result lists */
+const CHECK_MAX = 100;
+
 async function check({ paths }: { paths: string[] }): Promise<string> {
   const list = Array.isArray(paths) ? paths : [paths];
   if (!list.length) throw new ToolError('paths needs at least one path');
@@ -342,7 +318,9 @@ async function check({ paths }: { paths: string[] }): Promise<string> {
   const summary = issues.length
     ? `Checked ${targets.size} files: ${errors} errors, ${issues.length - errors} warnings`
     : `Checked ${targets.size} files: these checks found nothing (they do not cover what the AI does, how UIs look or runtime errors)`;
-  return [...issues.map(i => `${i.level} ${i.path}: ${i.message}`), summary].join('\n');
+  const shown = issues.slice(0, CHECK_MAX).map(i => `${i.level} ${i.path}: ${i.message}`);
+  const more = issues.length > CHECK_MAX ? [`… ${issues.length - CHECK_MAX} more not shown (errors come first): check fewer paths, such as one folder, or fix these and check again`] : [];
+  return [...shown, ...more, summary].join('\n');
 }
 
 async function tryRunFile({ path, input }: { path: string; input: string }): Promise<string> {
@@ -418,6 +396,7 @@ export const TOOLS = [
       'Usage:',
       '- No path lists the roots; a root such as characters lists its cards, books or presets.',
       '- match filters by name: a substring, several joined with |, or /regex/. Use it on large books instead of listing everything.',
+      '- A listing over 400 lines shows one level only (the files here, and each folder with its count): list a folder with path, or filter with match.',
       '- To find text inside files, use search; to read a file, read_file.',
     ),
     parameters: { type: 'object', properties: { path: path('Directory, such as characters/<card>, worldbooks/<book>, characters/<card>/regex; empty for the roots'), match: { type: 'string', description: 'Filter by name: substring, a|b, or /regex/' } } },
@@ -430,7 +409,8 @@ export const TOOLS = [
       '',
       'Usage:',
       '- edit_file and write_file refuse to change an existing file you have not read. After the page reloads, the chat changes or older context is summarized, read it again.',
-      '- Files over 30000 characters come back in part: continue with offset (the first line, from 1) and limit (lines). When you know which part you need, read only that part.',
+      '- One read returns at most 20000 characters, with or without limit; the rest comes back as a note: continue with offset (the first line, from 1) and limit (lines). When you know which part you need, read only that part.',
+      '- A tool result over 20000 characters is saved to workspace/tool-results/; read it here with offset/limit, or grep it with shell.',
       '- Knowledge base entries are files too: worldbooks/Lyra/<folder>/<entry>.md. Read the entries for a task before working on it.',
       '- A picture in workspace/ (png, jpg, webp, gif) comes back as the picture itself, for you to look at: a screenshot you took with mt-eval --shot, or a picture the author put there. Each picture costs about 1-1.6k tokens.',
     ),
@@ -514,6 +494,7 @@ export const TOOLS = [
       'When to use: after a group of changes, and before saying a card works.',
       '',
       'Not covered: what the AI is sent or does, how a UI looks, errors at runtime. For those use try_run, preview_prompt, playtest, or shell with mt-eval. A clean check means these checks passed — not that the card works.',
+      'The result lists at most 100 issues, errors first, and counts the rest.',
     ),
     parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, description: 'Files or directories, such as characters/<card> or worldbooks/<book>/<entry>.md' } }, required: ['paths'] },
   },
@@ -560,7 +541,11 @@ export function install(): void {
       formatMessage: (args: any) => t.format(args ?? {}),
       action: async (args: any) => {
         try {
-          return await (t.run as (a: any) => Promise<string>)(args ?? {});
+          const out = await (t.run as (a: any) => Promise<unknown>)(args ?? {});
+          // read_file keeps itself under the limit and is how a spilled result is read back
+          if (typeof out !== 'string' || t.name === 'read_file') return out;
+          const ws = st.workspace;
+          return await spill(t.name, out, ws ? (path, text) => ws.write(path, text) : undefined);
         } catch (err) {
           return `Failed: ${err instanceof Error ? err.message : String(err)}`;
         }

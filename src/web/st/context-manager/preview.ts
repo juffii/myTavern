@@ -1,7 +1,8 @@
 /** The next prompt by category against the context window, from a dry run with compression applied. */
 import { st } from '../state';
 import type { ChatSession, PromptSnapshot } from '@core/session';
-import { countTokens } from '@core/tokens';
+import { countTokens, isEstimating } from '@core/tokens';
+import { estimating, settle } from '../token-counts';
 import { SUMMARY_MESSAGE_ID } from '@core/context/compress';
 import { changed, live } from './core';
 import { predictCache, type CachePrediction } from './cache';
@@ -52,7 +53,10 @@ function correction(session: ChatSession): number {
   const u = session.promptUsage;
   if (!u || u.model !== (session.config.request.model || session.config.model)) return 0;
   let sent = estimates.get(u.prompt);
-  if (sent === undefined) estimates.set(u.prompt, sent = estimateTokens(session, u.prompt));
+  if (sent === undefined) {
+    sent = estimateTokens(session, u.prompt);
+    if (!isEstimating()) estimates.set(u.prompt, sent);
+  }
   return u.input - sent;
 }
 
@@ -103,11 +107,13 @@ async function buildPreview(): Promise<ContextPreview | null> {
   }
   try {
     syncInjection(session);
-    const applied = applyCompression(session, session.messages);
-    const snap = await session.buildPrompt('normal', applied.chat, { isDryRun: true });
+    // counting a long prompt takes seconds: each step runs with estimates first while the worker counts (token-counts.ts)
+    const applied = await settle(estimate => estimating(estimate, () => applyCompression(session, session.messages)));
+    const snap = await settle(estimate => session.buildPrompt('normal', applied.chat, { isDryRun: true, estimate }));
     // templates (EJS) run when a prompt is sent, not in a dry run: evaluate them here without side effects
     const templated = await previewPromptTemplates(snap.messages);
-    if (st.session === session) live.preview = describe(session, snap, applied.removed, templated);
+    const preview = await settle(estimate => estimating(estimate, () => describe(session, snap, applied.removed, templated)));
+    if (st.session === session) live.preview = preview;
   } catch (err) {
     console.warn('[context-manager] preview failed', err);
   }

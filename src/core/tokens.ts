@@ -80,8 +80,86 @@ export function encodeText(text: string | undefined | null, model?: string): num
   // User text can contain special-token spellings; encode them literally instead of failing.
   return encode(text, { allowedSpecial: new Set(), disallowedSpecial: new Set() });
 }
+// ---- counts: cached, and estimated where counting would block -------------------------------------------
+
+/** Texts whose count is kept, by tokenizer; the oldest go first past CACHE_CHARS of text in all. */
+const counted = new Map<string, Map<string, number>>();
+const CACHE_CHARS = 8_000_000;
+/** texts shorter than this count faster than they hash and are not kept */
+const CACHE_MIN = 64;
+let cachedChars = 0;
+const cacheOrder: Array<[string, string]> = [];
+let orderStart = 0;
+
+function cacheSet(model: string, text: string, n: number): void {
+  if (text.length < CACHE_MIN || text.length > CACHE_CHARS / 4) return;
+  let byText = counted.get(model);
+  if (!byText) counted.set(model, byText = new Map());
+  if (byText.has(text)) return;
+  byText.set(text, n);
+  cacheOrder.push([model, text]);
+  cachedChars += text.length;
+  while (cachedChars > CACHE_CHARS && orderStart < cacheOrder.length) {
+    const [m, t] = cacheOrder[orderStart];
+    cacheOrder[orderStart++] = undefined as never;
+    if (counted.get(m)?.delete(t)) cachedChars -= t.length;
+  }
+  if (orderStart > 4096 && orderStart * 2 > cacheOrder.length) { cacheOrder.splice(0, orderStart); orderStart = 0; }
+}
+
+/** The count of `text` if it is known without running the tokenizer. */
+export function peekTokenCount(text: string | undefined | null, model?: string): number | undefined {
+  if (!text) return 0;
+  const selected = getTokenizerModel(model ?? currentModel());
+  return counted.get(selected)?.get(text);
+}
+
+/** A count made elsewhere (a worker, the server) with the same tokenizer. */
+export function primeTokenCount(text: string, model: string, n: number): void {
+  cacheSet(getTokenizerModel(model), text, n);
+}
+
+/** Texts a pass under estimateMisses could not count, by tokenizer. */
+export type TokenMisses = Map<string, Set<string>>;
+let misses: TokenMisses | null = null;
+
+/**
+ * Runs `fn` (synchronous) with counts that are not cached replaced by estimates; those texts are
+ * added to `into`, to be counted off the main thread before the real pass. Short texts are counted.
+ */
+export function estimateMisses<T>(into: TokenMisses, fn: () => T): T {
+  const outer = misses;
+  misses = into;
+  try {
+    return fn();
+  } finally {
+    misses = outer;
+  }
+}
+
+/** Whether counts are estimates now (memos over counts must not keep them). */
+export const isEstimating = () => misses !== null;
+
+/** A rough count: a CJK character is about a token, other text about four characters. */
+export function roughTokens(text: string): number {
+  const wide = text.match(/[　-鿿가-힯豈-﫿＀-￯]/g)?.length ?? 0;
+  return wide + Math.ceil((text.length - wide) / 4);
+}
+
 export function countTokens(text: string | undefined | null, model?: string): number {
-  return encodeText(text, model).length;
+  if (!text) return 0;
+  const selected = getTokenizerModel(model ?? currentModel());
+  const known = counted.get(selected)?.get(text);
+  if (known !== undefined) return known;
+  if (misses && text.length >= CACHE_MIN) {
+    let set = misses.get(selected);
+    if (!set) misses.set(selected, set = new Set());
+    set.add(text);
+    return roughTokens(text);
+  }
+  const n = encodeText(text, selected).length;
+  cacheSet(selected, text, n);
+  return n;
 }
 export function decodeText(ids: number[], model?: string): string {
   if (!ids.length) return '';

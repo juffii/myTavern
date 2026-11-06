@@ -16,16 +16,22 @@ const SAFETY = ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_C
 const IMAGE_MODELS = ['gemini-2.0-flash-exp', 'gemini-2.0-flash-exp-image-generation', 'gemini-2.0-flash-preview-image-generation', 'gemini-2.5-flash-image-preview', 'gemini-2.5-flash-image', 'gemini-3-pro-image', 'gemini-3.1-flash-image'];
 const NO_SEARCH_MODELS = ['gemini-2.0-flash-lite', 'gemini-2.0-flash-lite-001', 'gemini-2.0-flash-lite-preview-02-05', 'gemini-robotics-er-1.5-preview'];
 const MEDIA_RESOLUTION: Record<string, string> = { low: 'media_resolution_low', high: 'media_resolution_high' };
-/** Gemini 3 needs a signature on replayed function calls; ST's bypass value stands in for a missing one. */
+/** Gemini 3 and after need a signature on replayed function calls; ST's bypass value stands in for a missing one. */
 export const SKIP_SIGNATURE = 'skip_thought_signature_validator';
 
-const isThinkingConfigModel = (m: string) => (/^gemini-2.5-(flash|pro)/.test(m) && !/-image(-preview)?$/.test(m)) || /^gemini-3[.\d]*-(flash|pro)/.test(m);
-const noSamplingModel = (m: string) => /gemini-3\.[678]-flash|gemini-3\.5-flash-lite/.test(m);
+/** Gemini 3 and the generations after it (Gemini 4: gemini-4-argon) */
+export const isGemini3Plus = (m: string) => /gemini-(?:[3-9]|[1-9]\d)(?![\d])/.test(m);
+/** Gemini 4 and after: thinking levels low / medium / high (https://ai.google.dev/gemini-api/docs/thinking) */
+const isGemini4Plus = (m: string) => /gemini-(?:[4-9]|[1-9]\d)(?![\d])/.test(m);
+const isThinkingConfigModel = (m: string) => (/^gemini-2.5-(flash|pro)/.test(m) && !/-image(-preview)?$/.test(m)) || /^gemini-3[.\d]*-(flash|pro)/.test(m) || (isGemini4Plus(m) && !/-image/.test(m));
+/** sampling parameters ignored (https://ai.google.dev/gemini-api/docs/latest-model): the newest 3.x Flash models, Gemini 4 */
+const noSamplingModel = (m: string) => /gemini-3\.[678]-flash|gemini-3\.5-flash-lite/.test(m) || isGemini4Plus(m);
 const noPrefillModel = (m: string) => /gemini-3\.[678]-flash|gemini-3\.5-flash-lite/.test(m);
 
-/** ST calculateGoogleBudgetTokens: a thinking budget (2.5) or level (3); undefined = the model's default. */
+/** ST calculateGoogleBudgetTokens: a thinking budget (2.5) or level (3 and after); undefined = the model's default. */
 export function geminiThinking(model: string, effort: string | undefined, maxTokens: number): number | string | undefined {
   const e = effort || 'auto';
+  if (isGemini4Plus(model)) return ({ min: 'low', low: 'low', medium: 'medium', high: 'high', max: 'high' } as Record<string, string>)[e];
   if (/gemini-3[.\d]*-pro/.test(model)) return ({ min: 'low', low: 'low', medium: 'low', high: 'high', max: 'high' } as Record<string, string>)[e];
   if (/gemini-3[.\d]*-flash/.test(model)) {
     // https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash
@@ -85,7 +91,7 @@ export function geminiContents(messages: LLMMessage[], model: string, useSystemP
   if (useSystemPrompt) while (msgs.length > 1 && msgs[0].role === 'system') system.push(msgs.shift()!.content);
   const toolNames = new Map<string, string>();
   const contents: Array<{ role: string; parts: Array<Record<string, any>> }> = [];
-  const gemini3 = /gemini-3/.test(model);
+  const gemini3 = isGemini3Plus(model);
   msgs.forEach((m, index) => {
     const role = m.role === 'assistant' ? (noPrefillModel(model) && index === msgs.length - 1 ? 'user' : 'model') : 'user';
     const parts: Array<Record<string, any>> = [];
@@ -98,8 +104,12 @@ export function geminiContents(messages: LLMMessage[], model: string, useSystemP
     };
     if (m.role === 'tool') {
       const name = toolNames.get(m.tool_call_id ?? '') ?? m.name ?? 'unknown';
-      parts.push({ functionResponse: { name, response: { name, content: m.content } } });
+      const response = { functionResponse: { name, response: { name, content: m.content } } };
+      parts.push(response);
+      const at = parts.length;
       for (const b of m.blocks ?? []) if (b.type === 'image_url') inline(b.image_url?.url, 'image/png');
+      // Gemini 3 and after take a result's pictures in it (multimodal function responses); before, they follow it
+      if (gemini3 && parts.length > at) (response.functionResponse as Record<string, unknown>).parts = parts.splice(at).map(({ inlineData }) => ({ inlineData }));
     } else if (m.blocks) {
       for (const b of m.blocks) {
         if (b.type === 'text') parts.push({ text: named(String(b.text ?? '')) });
@@ -157,7 +167,7 @@ export function buildGeminiBody(profile: ConnectionProfile, req: LLMRequest): Re
   if (imageModality) {
     generationConfig.responseModalities = ['text', 'image'];
     const imageConfig: Record<string, string> = {};
-    if (req.image_size && /^gemini-3/.test(model)) imageConfig.imageSize = req.image_size;
+    if (req.image_size && isGemini3Plus(model)) imageConfig.imageSize = req.image_size;
     if (req.image_aspect_ratio) imageConfig.aspectRatio = req.image_aspect_ratio;
     if (Object.keys(imageConfig).length) generationConfig.imageConfig = imageConfig;
   }

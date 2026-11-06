@@ -158,7 +158,7 @@ export function Hud({ onOpen }: { onOpen: () => void }) {
     if (cacheKey) void refreshPreview();
   }, [cacheKey]);
   // not on every tick of the countdown
-  const status = useMemo(() => compressionStatus(session), [revision, version, session]);
+  const status = useMemo(() => compressionStatus(session, true), [revision, version, session]);
   if (!host || !s.occupancy.hud || !session) return null;
   const p = live.preview?.chat === session.file ? live.preview : null;
   const budget = p ? Math.max(1, p.maxContext - p.maxTokens) : 0;

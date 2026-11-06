@@ -54,7 +54,7 @@ function ChatTab({ onSettings }: { onSettings: () => void }) {
   const session = useApp(x => x.session);
   useEffect(() => { void refreshPreview(); }, [session]);
   if (!session) return <div className="mt-empty">{t('Open a chat to manage its context compression')}</div>;
-  const status = compressionStatus(session)!;
+  const status = compressionStatus(session, true)!;
   const state = chatContext.state()!;
   const outdated = status.cov.pending?.outdated ? status.cov.pending : null;
   return (
@@ -123,8 +123,8 @@ function FlowCard({ status, disabledForChat, onSettings }: { status: Compression
       <div className="mt-ctx-flow-head">
         <span className="mt-ctx-flow-icon"><i className={`fa-solid ${h.icon}`}></i></span>
         <div className="mt-ctx-card-title">
-          <h4>{h.title}</h4>
-          {h.sub ? <small className="mt-faint">{h.sub}</small> : null}
+          <h4>{t(h.title)}</h4>
+          {h.sub ? <small className="mt-faint">{typeof h.sub === 'string' ? t(h.sub) : h.sub}</small> : null}
         </div>
         <button type="button" className="menu_button menu_button_icon" onClick={onSettings} title={t('Thresholds, connection and prompts')}><i className="fa-solid fa-sliders"></i><span>{t('Settings')}</span></button>
       </div>
@@ -154,8 +154,8 @@ function Bar({ pieces, scale, label }: { pieces: Piece[]; scale: number; label: 
   return (
     <div className="mt-ctx-split-row">
       <small className="mt-ctx-split-label">{label}</small>
-      <div className="mt-ctx-split" role="img" aria-label={t`${label}: ${shown.map(p => `${p.label} ${fmtTokens(p.tokens)}`).join(t(', '))}`}>
-        {shown.map(p => <div key={p.id} title={t`${p.label}: ${p.detail ? t`${`${fmtTokens(p.tokens)} tokens`} (${p.detail})` : `${fmtTokens(p.tokens)} tokens`}`} style={{ width: `${(p.tokens / scale) * 100}%`, background: p.color }} />)}
+      <div className="mt-ctx-split" role="img" aria-label={t`${label}: ${shown.map(p => `${t(p.label)} ${fmtTokens(p.tokens)}`).join(t(', '))}`}>
+        {shown.map(p => <div key={p.id} title={t`${t(p.label)}: ${p.detail ? t`${`${fmtTokens(p.tokens)} tokens`} (${p.detail})` : `${fmtTokens(p.tokens)} tokens`}`} style={{ width: `${(p.tokens / scale) * 100}%`, background: p.color }} />)}
       </div>
       <small className="mt-ctx-num mt-ctx-split-total">{fmtTokens(shown.reduce((n, p) => n + p.tokens, 0))}</small>
     </div>
@@ -194,7 +194,7 @@ function TimelineCard({ status }: { status: CompressionStatus }) {
         {legend.map(l => (
           <div key={l.label} className={l.region ? '' : 'mt-ctx-off'}>
             <i className="mt-ctx-swatch" style={{ background: l.color }} />
-            <span>{l.label}</span>
+            <span>{t(l.label)}</span>
             <span className="mt-faint">{l.region ? <>{range(l.region)} · {t`${l.region.messages} messages`} · {fmtTokens(l.region.tokens)}</> : '—'}</span>
             {l.region && l.extra ? <span className="mt-faint">{l.extra}</span> : null}
           </div>
@@ -268,7 +268,7 @@ function SummaryCard({ kind, summary, status }: { kind: 'pending' | 'applied' | 
     <section className={`mt-ctx-card mt-ctx-sum ${kind}`}>
       <div className="mt-ctx-card-head">
         <div className="mt-ctx-card-title">
-          <h4>{head.title}{head.badge}</h4>
+          <h4>{t(head.title)}{head.badge}</h4>
           <small className="mt-faint">{t`Covers #0–#${to}`} · {t`${summary.messages} messages`} · {kind === 'applied' && summary.appliedAt ? t`replaced ${fmtTime(summary.appliedAt)}` : t`made ${fmtTime(summary.createdAt)}`}{summary.instructions ? ` · ${t`focus: ${summary.instructions}`}` : ''}</small>
         </div>
         <div className="mt-ctx-card-actions">

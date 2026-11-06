@@ -42,11 +42,28 @@ describe('Gemini request (ST convertGooglePrompt / sendMakerSuiteRequest)', () =
     expect(contents[0].parts).toEqual([{ text: 'Look' }, { inlineData: { mimeType: 'image/png', data: 'AAA' } }, { inlineData: { mimeType: 'video/mp4', data: 'BBB' } }, { inlineData: { mimeType: 'audio/wav', data: 'CCC' } }]);
   });
 
+  it('sends a tool result\'s pictures in its function response from Gemini 3 on, after it before', () => {
+    const messages: LLMMessage[] = [
+      { role: 'user', content: 'Map?' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'a', name: 'map', arguments: '{}' }] },
+      { role: 'tool', content: 'Map #1', tool_call_id: 'a', blocks: [{ type: 'text', text: 'Map #1' }, { type: 'image_url', image_url: { url: 'data:image/webp;base64,MAP' } }] },
+    ];
+    const response = { name: 'map', response: { name: 'map', content: 'Map #1' } };
+    for (const model of ['gemini-3.8-flash', 'gemini-4-argon']) {
+      expect(body(messages, {}, model).contents[2]).toEqual({ role: 'user', parts: [{ functionResponse: { ...response, parts: [{ inlineData: { mimeType: 'image/webp', data: 'MAP' } }] } }] });
+    }
+    expect(body(messages).contents[2]).toEqual({ role: 'user', parts: [{ functionResponse: response }, { inlineData: { mimeType: 'image/webp', data: 'MAP' } }] });
+  });
+
   it('sets thinking, sampling, search and image output like ST', () => {
     const hi: LLMMessage[] = [{ role: 'user', content: 'Hi' }];
     expect(body(hi, { reasoning_effort: 'medium', max_tokens: 1000, top_k: 40 }).generationConfig).toMatchObject({ topK: 40, maxOutputTokens: 1000, thinkingConfig: { includeThoughts: true, thinkingBudget: 250 } });
     expect(body(hi, { reasoning_effort: 'min' }, 'gemini-3-flash-preview').generationConfig.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel: 'minimal' });
     expect(body(hi, { temperature: 0.5 }, 'gemini-3.8-flash').generationConfig).not.toHaveProperty('temperature');
+    // Gemini 4: levels low / medium / high, sampling ignored, a signature on every replayed call as Gemini 3
+    expect(body(hi, { reasoning_effort: 'min', temperature: 0.5 }, 'gemini-4-argon').generationConfig).toEqual({ thinkingConfig: { includeThoughts: true, thinkingLevel: 'low' } });
+    const call: LLMMessage = { role: 'assistant', content: '', tool_calls: [{ id: 'a', name: 'roll', arguments: '{}' }] };
+    expect(body([...hi, call], {}, 'gemini-4-argon').contents[1].parts[0].thoughtSignature).toBe('skip_thought_signature_validator');
     expect(body(hi, { web_search: true }).tools).toEqual([{ google_search: {} }]);
     // Google Search only without function calling
     const tool = { name: 'roll', description: 'Roll', parameters: { type: 'object', properties: { n: { type: ['integer', 'null'] } }, additionalProperties: false } };
@@ -64,6 +81,8 @@ describe('Gemini request (ST convertGooglePrompt / sendMakerSuiteRequest)', () =
     expect(geminiThinking('gemini-2.5-pro', 'min', 1000)).toBe(128);
     expect(geminiThinking('gemini-3.7-flash', 'min', 1000)).toBe('low');
     expect(geminiThinking('gemini-3-pro-preview', 'auto', 1000)).toBeUndefined();
+    expect(geminiThinking('gemini-4-argon', 'max', 1000)).toBe('high');
+    expect(geminiThinking('gemini-4-argon', 'auto', 1000)).toBeUndefined();
     expect(geminiSchema({ type: 'object', $schema: 'x', properties: { a: { type: 'string', const: 'b' } } })).toEqual({ type: 'object', properties: { a: { type: 'string' } } });
   });
 });

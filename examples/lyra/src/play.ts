@@ -7,6 +7,7 @@ import type { ChatMessage, ChatSummary } from '@core/st/types';
 import { ctx, g, type PlaytestCache, type PlaytestOptions, type PlaytestPreview } from './env';
 import * as F from './format';
 import { findCard, splitPath, ToolError } from './store';
+import { OUTPUT_LIMIT } from './limits';
 
 const enc = encodeURIComponent;
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n… (${text.length} characters; the first ${max} are shown)` : text);
@@ -191,7 +192,6 @@ async function playtestTool(a: PlayArgs & { input?: string }): Promise<string> {
 
 // ---- preview_prompt ----------------------------------------------------------------------------
 
-const PREVIEW_LIMIT = 40000;
 
 function outline(p: PlaytestPreview): string[] {
   const lines: string[] = [];
@@ -238,7 +238,7 @@ async function previewPrompt(a: PlayArgs & { input?: string; messages?: number[]
   const indexes = (Array.isArray(a.messages) ? a.messages : []).map(Number).filter(i => Number.isInteger(i) && i >= 0 && i < p.messages.length);
   for (const i of indexes) lines.push(`===== #${i} ${p.messages[i].role} =====`, p.messages[i].content);
   if (!a.match && !indexes.length) lines.push('(messages shows chosen messages in full; match finds where a text appears)');
-  return clip(lines.join('\n'), PREVIEW_LIMIT);
+  return clip(lines.join('\n'), OUTPUT_LIMIT);
 }
 
 // ---- read_chat ---------------------------------------------------------------------------------
@@ -266,23 +266,34 @@ async function readChat({ card, chat, from, count, variables }: { card: string; 
   const start = from === undefined ? Math.max(0, msgs.length - n) : Math.max(0, Math.floor(Number(from)) || 0);
   const shown = msgs.slice(start, start + n);
   const lines = [`${wanted.replace(/\.jsonl$/, '')}: ${msgs.length} messages; showing ${start}-${start + shown.length - 1}`];
-  shown.forEach((m, i) => {
-    const tools = (m.extra as any)?.tool_invocations as Array<{ name: string }> | undefined;
-    const who = m.is_user ? 'user' : m.is_system ? 'system' : 'AI';
-    lines.push(`----- #${start + i} ${m.name} (${who})${tools?.length ? `, called ${tools.map(t => t.name).join(', ')}` : ''} -----`, clip(m.mes ?? '', 4000));
-  });
+  const varLines: string[] = [];
   if (variables) {
     for (let i = start + shown.length - 1; i >= start; i--) {
-      const m = msgs[i];
-      const vars = getMessageVariables(m);
+      const vars = getMessageVariables(msgs[i]);
       if (vars && Object.keys(vars).length) {
-        lines.push(`[Variables of #${i}]`, clip(F.dumpYaml(statOf(vars)).trimEnd(), 8000));
+        varLines.push(`[Variables of #${i}]`, clip(F.dumpYaml(statOf(vars)).trimEnd(), 8000));
         break;
       }
-      if (i === start) lines.push('(none of the messages shown has variables)');
+      if (i === start) varLines.push('(none of the messages shown has variables)');
     }
   }
-  return lines.join('\n');
+  // whole messages within the budget; the rest is a next page
+  let budget = OUTPUT_LIMIT - varLines.join('\n').length - 300;
+  shown.forEach((m, i) => {
+    if (i > 0 && budget <= 0) return;
+    const tools = (m.extra as any)?.tool_invocations as Array<{ name: string }> | undefined;
+    const who = m.is_user ? 'user' : m.is_system ? 'system' : 'AI';
+    const block = `----- #${start + i} ${m.name} (${who})${tools?.length ? `, called ${tools.map(t => t.name).join(', ')}` : ''} -----\n${clip(m.mes ?? '', 4000)}`;
+    if (i > 0 && block.length + 1 > budget) { budget = 0; return; }
+    lines.push(block);
+    budget -= block.length + 1;
+  });
+  const last = start + lines.length - 2;
+  if (last < start + shown.length - 1) {
+    lines[0] = lines[0].replace(/showing \d+-\d+$/, `showing ${start}-${last}`);
+    lines.push(`… (#${last + 1}-${start + shown.length - 1} not shown: a result holds at most ${OUTPUT_LIMIT} characters; continue with from: ${last + 1})`);
+  }
+  return [...lines, ...varLines].join('\n');
 }
 
 // ---- run_command -------------------------------------------------------------------------------

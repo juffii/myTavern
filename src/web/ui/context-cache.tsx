@@ -262,7 +262,7 @@ function CacheRow({ e, now }: { e: CacheEntry; now: number }) {
       </div>
       {open ? (
         <dl className="mt-cache-facts mt-cache-detail">
-          <div><dt>{t('Rule')}</dt><dd>{e.rule.service} · {MODE_LABELS[e.rule.mode] ? t(MODE_LABELS[e.rule.mode]) : e.rule.mode}{e.rule.custom ? <span className="mt-ctx-badge">{e.rule.custom === 'added' ? t('Custom') : t('Overridden')}</span> : null}</dd></div>
+          <div><dt>{t('Rule')}</dt><dd>{t(e.rule.service)} · {MODE_LABELS[e.rule.mode] ? t(MODE_LABELS[e.rule.mode]) : e.rule.mode}{e.rule.custom ? <span className="mt-ctx-badge">{e.rule.custom === 'added' ? t('Custom') : t('Overridden')}</span> : null}</dd></div>
           <div><dt>{t('Lifetime')}</dt><dd>{e.state === 'none' ? '—' : `${cacheDuration(e.lifetime)}${e.estimated && e.lifetime ? ` ${t('(estimated)')}` : ''}`}<small className="mt-faint">{t(FROM_LABELS[e.lifetimeFrom])}</small></dd></div>
           <div><dt>{t('Refreshed on read')}</dt><dd>{e.refreshOnRead === null ? t('Unpublished') : e.refreshOnRead ? t('Yes') : t('No (fixed expiry)')}</dd></div>
           <div><dt>{t('Minimum length')}</dt><dd>{e.rule.minTokens === null ? t('Unpublished') : `${e.rule.minTokens} tokens`}</dd></div>
@@ -308,12 +308,12 @@ function ConnectionRow({ profile, model, manual }: { profile: ConnectionProfile;
           <small className="mt-faint">{model || t('No model selected')}</small>
         </button>
         <div className="mt-cache-cell-setup" role="cell">
-          <span>{policy.rule.service}{policy.rule.custom ? <span className="mt-ctx-badge">{policy.rule.custom === 'added' ? t('Custom') : t('Overridden')}</span> : null}</span>
+          <span>{t(policy.rule.service)}{policy.rule.custom ? <span className="mt-ctx-badge">{policy.rule.custom === 'added' ? t('Custom') : t('Overridden')}</span> : null}</span>
           <small className="mt-faint">{t(MODE_LABELS[policy.rule.mode])}{policy.confidence === 'inferred' ? ` · ${t('inferred')}` : ''}</small>
         </div>
         <div className="mt-cache-cell-state" role="cell">
           <span>{none ? t('Not cached') : policy.seconds ? `${cacheDuration(policy.seconds)}${policy.estimated ? ` ${t('(estimated)')}` : ''}` : t('Unknown')}</span>
-          {!none ? <small className="mt-faint">{FROM_LABELS[policy.from]}</small> : null}
+          {!none ? <small className="mt-faint">{t(FROM_LABELS[policy.from])}</small> : null}
         </div>
         <div className="mt-cache-cell-ttl" role="cell">
           {none ? <span className="mt-faint">—</span> : policy.settable ? <small className="mt-faint" title={t('Set by the prompt cache duration in AI Response Configuration')}>{t('Set in AI Response Configuration')}</small> : (

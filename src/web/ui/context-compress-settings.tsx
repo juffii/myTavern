@@ -136,7 +136,7 @@ function ThresholdMap({ window, reserve }: { window: number; reserve: number }) 
   const at = (t: Threshold) => (t.unit === 'percent' ? (t.value / 100) * window : t.value);
   // With a summary pending, the apply threshold counts chat tokens added since it was made, so anchor
   // both marks to where it was actually made (the prompt minus what came after), not the nominal threshold.
-  const status = compressionStatus();
+  const status = compressionStatus(undefined, true);
   const since = status?.pending && status.apply && used ? status.apply.current : null;
   const prepare = Math.min(window, since !== null ? Math.max(0, used - since) : at(c.prepareAt));
   const apply = c.applyAfter.unit === 'rounds' ? null : Math.min(window, prepare + at(c.applyAfter));

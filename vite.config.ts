@@ -31,6 +31,8 @@ export default defineConfig({
       '^/(thumbnail|csrf-token|version)': target,
     },
   },
+  // the tokenizer worker (st/tokenizer-worker.ts) loads its tokenizers with dynamic imports: a module worker
+  worker: { format: 'es' },
   build: {
     outDir: fileURLToPath(new URL('./dist/web', import.meta.url)),
     emptyOutDir: true,

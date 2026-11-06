@@ -297,4 +297,13 @@ describe('pictures in tool results', () => {
     expect(body.messages[2].content).toBe('Screenshot');
     expect(body.messages[4].content[1]).toEqual({ type: 'image_url', image_url: { url: png } });
   });
+
+  it('Chat Completions of a service that reads them: the picture in the tool message', () => {
+    for (const baseUrl of ['https://api.deepseek.com/v1', 'https://openrouter.ai/api/v1', 'https://api.moonshot.cn/v1', 'https://open.bigmodel.cn/api/paas/v4', 'https://dashscope.aliyuncs.com/compatible-mode/v1']) {
+      const body: any = buildOpenAIBody({ ...profile, baseUrl }, request);
+      expect(body.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'assistant']);
+      expect(body.messages[2].content).toEqual([{ type: 'text', text: 'Screenshot' }, { type: 'image_url', image_url: { url: png } }]);
+      expect(body.messages[3].content).toBe('files');
+    }
+  });
 });

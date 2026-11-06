@@ -1,5 +1,6 @@
-import { configureTokenizers, encodeText, decodeText, getTokenizerModel, hasLocalTokenizer, isTiktokenModel, registerTokenizer, SENTENCEPIECE_TOKENIZERS, tokenizerModelForType, tokenizers } from '@core/tokens';
+import { configureTokenizers, encodeText, decodeText, getTokenizerModel, hasLocalTokenizer, isTiktokenModel, tokenizerModelForType, tokenizers } from '@core/tokens';
 import { promptState as st } from './state';
+import { loadTokenizerHere } from './tokenizer-load';
 
 // Model + exact text keys prevent stale counts after editing text or switching profiles.
 const cache = new Map<string, number[]>();
@@ -25,51 +26,14 @@ function validate(result: any): number[] {
   if (!Array.isArray(result.ids) || !result.ids.every((id: unknown) => typeof id === 'number' && Number.isInteger(id))) throw new Error('Invalid tokenizer response');
   return result.ids;
 }
-const browserLoads = new Map<string, Promise<void>>();
-/** Runs a SentencePiece .model in the page with the server's library; it reads the file through fs (fs-shim). */
-async function loadSentencePiece(model: string, bytes: Uint8Array): Promise<void> {
-  const [{ SentencePieceProcessor }, { provideFile, forgetFile }] = await Promise.all([import('@agnai/sentencepiece-js'), import('./fs-shim')]);
-  const path = `${model}.model`;
-  provideFile(path, bytes);
-  const instance = new SentencePieceProcessor();
-  try {
-    await instance.load(path);
-  } finally {
-    forgetFile(path);
-  }
-  registerTokenizer(model, text => instance.encodeIds(text), ids => instance.decodeIds(ids));
-}
 /**
- * Load a model's tokenizer into the page so counts no longer go to the server: Hugging Face tokenizers from their
- * tokenizer.json, SentencePiece ones from their .model. Until it is ready, or when it cannot load, counting falls
- * back to server requests.
+ * Load a model's tokenizer into the page so counts no longer go to the server (tokenizer-load.ts). Until it
+ * is ready, or when it cannot load, counting falls back to server requests.
  */
 export function preloadTokenizer(model = activeTokenizerModel()): Promise<void> {
-  model = getTokenizerModel(model);
-  if (isTiktokenModel(model) || hasLocalTokenizer(model)) return Promise.resolve();
-  let task = browserLoads.get(model);
-  if (!task) {
-    task = (async () => {
-      const sentencePiece = SENTENCEPIECE_TOKENIZERS.has(model);
-      const file = fetch(`/api/tokenizers/${encodeURIComponent(model)}/${sentencePiece ? 'model' : 'json'}`);
-      if (sentencePiece) {
-        const response = await file;
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        await loadSentencePiece(model, new Uint8Array(await response.arrayBuffer()));
-        return;
-      }
-      const [{ Tokenizer }, response] = await Promise.all([import('@agnai/web-tokenizers'), file]);
-      if (response.status === 404) return;
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const instance = await Tokenizer.fromJSON(await response.arrayBuffer());
-      registerTokenizer(model, text => Array.from(instance.encode(text)), ids => instance.decode(Int32Array.from(ids)));
-    })().catch(error => {
-      browserLoads.delete(model);
-      console.warn(`[tokenizer] ${model} could not load in the browser; counting on the server`, error);
-    });
-    browserLoads.set(model, task);
-  }
-  return task;
+  return loadTokenizerHere(model).then(() => undefined, error => {
+    console.warn(`[tokenizer] ${getTokenizerModel(model)} could not load in the browser; counting on the server`, error);
+  });
 }
 /** Whether counting for `model` needs no server round trip: tiktoken, or a tokenizer loaded in the page. */
 export function countsLocally(model = activeTokenizerModel()): boolean {

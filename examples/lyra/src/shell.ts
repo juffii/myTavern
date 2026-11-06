@@ -65,7 +65,7 @@ const SHELL_DESCRIPTION = lines(
   '',
   'Usage:',
   '- The author sees each command in full and is asked before it runs, unless they chose bypass permissions or always allow commands in this chat. Make each command one thing you can explain; put longer logic in a script file. Do not delete or change files outside the workspace.',
-  '- Output over ~30000 characters keeps only its start and end: write large results to a file and read or grep it. The timeout is 120 seconds by default, at most 600.',
+  '- Output over 20000 characters is saved to workspace/tool-results/ and you get its start; past ~30000 characters per stream only the start and end are kept. Write large results to a file yourself and grep it. The timeout is 120 seconds by default, at most 600.',
 );
 
 export const SHELL_TOOLS = [

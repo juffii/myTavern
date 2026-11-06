@@ -407,7 +407,7 @@ function Logs({ current, buckets, pricing }: { current: UsageRecord[]; buckets: 
                     <td className="mt-ctx-nowrap">{fmtTime(r.t)}</td>
                     <td className="mt-ctx-ellipsis" title={shownModel(r)}>{shownModel(r)}</td>
                     <td className="mt-ctx-ellipsis" title={r.profile}>{r.profile || '—'}</td>
-                    <td className="mt-ctx-nowrap">{sourceLabel(r.source)}</td>
+                    <td className="mt-ctx-nowrap">{t(sourceLabel(r.source))}</td>
                     <td className="mt-ctx-ellipsis" title={r.character}>{r.character || '—'}</td>
                     <td className="mt-ctx-num">{fmtInt(r.input)} <small className="mt-faint">tok</small></td>
                     <td className="mt-ctx-num">{fmtInt(r.output)} <small className="mt-faint">tok</small></td>
