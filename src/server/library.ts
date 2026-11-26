@@ -104,6 +104,12 @@ export class Library extends STData {
     return super.saveCharacter(avatar, character, options);
   }
 
+  override async writeRawCard(name: string, card: any, image?: Buffer, options?: { backup?: boolean }): Promise<string> {
+    const file = `${sanitizeFileName(name)}.png`;
+    if (this.theirs('characters', file)) await this.adopt('characters', file);
+    return super.writeRawCard(name, card, image, options);
+  }
+
   override async replaceCharacterImage(avatar: string, image: Buffer, options?: { backup?: boolean }): Promise<void> {
     await this.adopt('characters', avatar);
     return super.replaceCharacterImage(avatar, image, options);
@@ -126,6 +132,12 @@ export class Library extends STData {
 
   override async listWorlds(): Promise<string[]> {
     return this.names('worlds', await super.listWorlds());
+  }
+
+  /** The file getWorld reads `name` from. */
+  worldFile(name: string): string | null {
+    const own = this.own('worlds', `${name}.json`);
+    return fs.existsSync(own) ? own : this.theirs('worlds', `${name}.json`);
   }
 
   override async getWorld(name: string): Promise<WorldBook | null> {

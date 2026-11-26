@@ -1,9 +1,13 @@
 /**
- * Loads a model's tokenizer into this JavaScript context (the page or the counting worker): Hugging Face
- * tokenizers from their tokenizer.json, SentencePiece ones from their .model, both served by
- * /api/tokenizers/<model>/. Nothing here reads page state, so the worker runs the same code.
+ * Loads a model's tokenizer into the counting worker (tokenizer-worker.ts; the page loads none): tiktoken from
+ * its own chunk, Hugging Face tokenizers from their tokenizer.json, SentencePiece ones from their .model,
+ * both served by /api/tokenizers/<model>/. Nothing here reads page state, so the worker runs the same code.
  */
-import { getTokenizerModel, hasLocalTokenizer, isTiktokenModel, registerTokenizer, SENTENCEPIECE_TOKENIZERS } from '@core/tokens';
+import { getTokenizerModel, hasLocalTokenizer, isTiktokenModel, registerTiktoken, registerTokenizer, SENTENCEPIECE_TOKENIZERS } from '@core/tokens';
+
+const tiktokenEncoding = (model: string) => (model === 'gpt-4o'
+  ? import('gpt-tokenizer/encoding/o200k_base')
+  : model === 'gpt2' ? import('gpt-tokenizer/encoding/r50k_base') : import('gpt-tokenizer/encoding/cl100k_base'));
 
 /** Runs a SentencePiece .model with the server's library; it reads the file through fs (fs-shim). */
 async function loadSentencePiece(model: string, bytes: Uint8Array): Promise<void> {
@@ -24,10 +28,14 @@ const loads = new Map<string, Promise<boolean>>();
 /** Whether `model` counts here without the server once this resolves; a failed load can be tried again. */
 export function loadTokenizerHere(model: string): Promise<boolean> {
   model = getTokenizerModel(model);
-  if (isTiktokenModel(model) || hasLocalTokenizer(model)) return Promise.resolve(true);
+  if (hasLocalTokenizer(model)) return Promise.resolve(true);
   let task = loads.get(model);
   if (!task) {
     task = (async () => {
+      if (isTiktokenModel(model)) {
+        registerTiktoken(model, await tiktokenEncoding(model));
+        return true;
+      }
       const sentencePiece = SENTENCEPIECE_TOKENIZERS.has(model);
       const file = fetch(`/api/tokenizers/${encodeURIComponent(model)}/${sentencePiece ? 'model' : 'json'}`);
       if (sentencePiece) {

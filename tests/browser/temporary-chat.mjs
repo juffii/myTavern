@@ -71,13 +71,13 @@ try {
     const ctx = window.SillyTavern.getContext();
     ctx.chatMetadata.variables.test = 'kept';
     await ctx.saveChat(); await ctx.reloadCurrentChat();
-    await window.TavernHelper.setChatMessage({ message: 'EDITED_TEMP' }, 0, { refresh: 'all' });
+    ctx.chat[0].mes = 'EDITED_TEMP'; ctx.updateMessageBlock(0, ctx.chat[0]); await ctx.saveChat();
   });
   assert.equal((await state()).chat[0].mes, 'EDITED_TEMP');
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.variables.test), 'kept');
   await run('/ask name=TempTest hello');
   current = await state();
-  assert.equal(current.character, undefined); assert.equal(current.name, 'Assistant'); assert.deepEqual(current.avatars, ['TempTest.png']);
+  assert.equal(current.character, undefined); assert.equal(current.name, 'Assistant'); assert.deepEqual(current.avatars.filter(a => a !== 'Lyra.png'), ['TempTest.png']); // the built-in Lyra is in every library
   await page.locator('.mt-temp-chat-status button').click();
   await page.screenshot({ path: 'data/temp-chat-preview.png' });
   const [download] = await Promise.all([
@@ -105,10 +105,10 @@ try {
   await send('SWITCH_TEMP_INPUT');
   assert.deepEqual(chatWrites, [], 'Temporary chat, reload, /ask and export/import never write chat files');
   assert.deepEqual(await fetch(`${url}/api/recent-chats?limit=20`).then(r => r.json()), []);
-  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(0));
+  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(window.SillyTavern.getContext().characters.findIndex(c => c.name === 'TempTest')));
   await page.waitForFunction(() => !!window.SillyTavern.getContext().getCurrentChatId());
   const regular = await state();
-  assert.equal(regular.character, '0'); assert(!regular.chat.some(m => m.mes === 'SWITCH_TEMP_INPUT'));
+  assert.equal(regular.character, String(regular.avatars.indexOf('TempTest.png'))); assert(!regular.chat.some(m => m.mes === 'SWITCH_TEMP_INPUT'));
   await page.locator('#options_button').click(); await page.locator('#option_temp_chat').click();
   await page.waitForSelector('.mt-temp-chat-status');
   assert.equal((await state()).chat.length, 0);

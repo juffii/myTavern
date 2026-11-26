@@ -1,4 +1,5 @@
 /** Dev helper: print the assembled prompt for a character/preset from the ST data dir. */
+import '../src/core/tiktoken';
 import { STData } from '../src/server/stdata';
 import { assemble } from '../src/core/prompt/assemble';
 import { layoutPrompt } from '../src/core/prompt/layout';
@@ -18,7 +19,7 @@ const chats = await st.listChats(avatar);
 const c = chats.length ? await st.readChat(avatar, chats[0].file) : { messages: [{ name: character.name, is_user: false, mes: character.data.first_mes }] as ChatMessage[], header: { chat_metadata: {} } as any };
 const messages: ChatMessage[] = [...c.messages, { name: settings.userName, is_user: true, mes: '（测试输入）向前走。' }];
 const metadata = c.header.chat_metadata;
-const vars = new VariableStore({ chat: () => messages, metadata: () => metadata, globals: () => ({}), characterVars: () => ({}), presetVars: () => ({}), scriptVars: () => ({}), changed: () => {} });
+const vars = new VariableStore({ chat: () => messages, metadata: () => metadata, globals: () => ({}), changed: () => {} });
 const preset = (await st.getPreset(presetName ?? settings.presetName))!;
 const { plan } = assemble({ type: 'normal', character, userName: settings.userName, persona: settings.personas[0] ?? null, chat: messages, metadata, chatId: 'dump', preset, books,
   regex: [...settings.regex, ...((character.data.extensions?.regex_scripts as any[]) ?? [])].map(normalizeRegexScript), vars, wiSettings: { ...DEFAULT_WI_SETTINGS, ...settings.wi }, isDryRun: true });

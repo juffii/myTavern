@@ -9,9 +9,14 @@ interface ST {
   characterId?: string;
   chatMetadata: Record<string, any>;
   /** connectionManager: ST's connection profiles (the selected one is what a chat sends with) */
-  extensionSettings: { connectionManager?: { profiles: Array<{ id: string; name: string }>; selectedProfile: string | null } };
+  extensionSettings: {
+    connectionManager?: { profiles: Array<{ id: string; name: string }>; selectedProfile: string | null };
+    /** Prompt Template's settings */
+    EjsTemplate?: { enabled?: boolean; generate_enabled?: boolean };
+  };
   getCharacters(): Promise<void>;
   writeExtensionField(characterId: number | string, key: string, value: unknown): Promise<void>;
+  unshallowCharacter(characterId: number | string | undefined): Promise<void>;
   loadWorldInfo(name: string): Promise<WorldBook | null>;
   saveWorldInfo(name: string, data: WorldBook): Promise<void>;
   worldNames: string[];
@@ -22,13 +27,16 @@ interface ST {
     savePreset(name: string, data: unknown): Promise<unknown>;
   };
   executeSlashCommandsWithOptions(text: string, options?: Record<string, unknown>): Promise<{ pipe?: unknown; isError?: boolean; errorMessage?: string; isAborted?: boolean; abortReason?: string }>;
-  /** myTavern's play-test (src/web/st/playtest.ts); missing in older versions */
-  playtest?: Playtest;
+  /** myTavern: the tab a tool plays a character card in (src/web/st/tab.ts); missing in older versions */
+  tab?: Tab;
   /** myTavern: a command on this computer, from a tool call after the user allows it (src/web/st/shell.ts) */
   shell?(command: string, opts?: { timeout?: number }): Promise<ShellResult>;
+  /** myTavern: a subagent with its own conversation, from inside a tool call; missing in older versions */
+  runSubagent?(opts: { system: string; prompt: string; exclude?: string[]; maxSteps?: number; onCall?: (call: SubagentCall) => void }): Promise<{ text: string; steps: SubagentStep[]; usage: { input?: number; output?: number; cached?: number }; stopped: boolean }>;
   /** myTavern: the tools' own folder on this computer */
   workspace?: {
-    list(): Promise<{ dir: string; files: Array<{ path: string; size: number; mtime: number }> }>;
+    /** every file, or those under `dir`; `skip` leaves folders out by path */
+    list(opts?: { dir?: string; skip?: string[] }): Promise<{ dir: string; files: Array<{ path: string; size: number; mtime: number }> }>;
     read(path: string): Promise<string | null>;
     /** missing in older versions */
     dataUrl?(path: string): Promise<string | null>;
@@ -36,6 +44,8 @@ interface ST {
     remove(path: string): Promise<boolean>;
     move(from: string, to: string): Promise<void>;
   };
+  /** ST setExtensionPrompt: position 0 is after the main prompts, 1 in the chat at `depth`, 2 before them */
+  setExtensionPrompt(key: string, value: string, position: number, depth: number, scan?: boolean, role?: number): unknown;
   registerFunctionTool(tool: {
     name: string;
     displayName?: string;
@@ -43,35 +53,21 @@ interface ST {
     parameters: Record<string, unknown>;
     action: (args: any) => unknown;
     formatMessage?: (args: any) => string;
+    /** myTavern: the call only reads, so several in one step run together (older versions ignore it) */
+    readOnly?: boolean | ((args: any) => boolean);
   }): void;
 }
 
+export interface SubagentCall { id: string; name: string; args: unknown; result?: string; error?: string; status?: string }
+export interface SubagentStep { text?: string; reasoning?: string; toolCalls?: SubagentCall[] }
 export interface ShellResult { shell: string; code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted: boolean; ms: number }
-/** connection is a connection profile's id (default the one in use); worldbooks are global books to add (older versions ignore both) */
-export interface PlaytestOptions { avatar: string; preset: string; connection?: string; worldbooks?: string[]; greeting?: number; variables?: Record<string, unknown>; restart?: boolean }
-export interface PlaytestStart { greeting: string; greetings: number; variables: unknown; problems: string[]; fresh: boolean; turns: number }
-export interface PlaytestTurn {
-  reply: string; reasoning: string; error: string | null; variablesBefore: unknown; variablesAfter: unknown;
-  lore: string[]; frames: number; promptTokens: number | null; problems: string[]; blocked: string[]; fresh: boolean; turn: number;
-  /** the messages sent to the AI; missing in older versions */
-  request?: Array<{ role: string; content: string }>;
-  cache: PlaytestCache | null;
-}
-export interface PlaytestCache {
-  matchedTokens: number; totalTokens: number; complete: boolean | null;
-  at: { message: number; role: string; context: string; previous: string; current: string; previousSource: string | null; currentSource: string | null } | null;
-}
-export interface PlaytestPreview {
-  messages: Array<{ role: string; content: string }>;
-  blocks: Array<{ message: number; role: string; kind: string; tokens: number; label: string }>;
-  lore: string[]; problems: string[]; fresh: boolean; turns: number;
-}
-interface Playtest {
-  start(o: PlaytestOptions): Promise<PlaytestStart>;
-  send(o: PlaytestOptions, text: string): Promise<PlaytestTurn>;
-  preview(o: PlaytestOptions, text: string): Promise<PlaytestPreview>;
+/** what the tab plays: connection is a connection profile's id, worldbooks the global books added */
+export interface TabOptions { avatar: string; preset: string; connection: string; worldbooks: string[] }
+interface Tab {
+  open(o: Partial<TabOptions> & { avatar: string; preset: string; restart?: boolean }): Promise<{ window: Window; fresh: boolean }>;
+  window(): Window | null;
+  options(): TabOptions | null;
   close(): void;
-  status(): { key: [string, string, number, string?, string[]?]; turns: number } | null;
 }
 
 interface Globals {
@@ -90,6 +86,7 @@ interface Globals {
   injectPrompts(prompts: Array<{ id: string; position: 'in_chat' | 'none'; depth: number; role: 'system' | 'user' | 'assistant'; content: string; should_scan?: boolean }>): unknown;
   uninjectPrompts(ids: string[]): void;
   eventOn(event: string, listener: (...args: any[]) => unknown): unknown;
+  eventMakeFirst(event: string, listener: (...args: any[]) => unknown): unknown;
   tavern_events: Record<string, string>;
   createCharacter(name: string, character?: Record<string, unknown>): Promise<boolean>;
   replaceCharacter(name: string, character: Record<string, unknown>): Promise<void>;

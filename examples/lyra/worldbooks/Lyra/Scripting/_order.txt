@@ -1,0 +1,4 @@
+STscript.md
+Registering AI tools.md
+Writing extensions.md
+Server plugins.md

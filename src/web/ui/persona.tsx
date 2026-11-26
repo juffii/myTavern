@@ -11,7 +11,7 @@ import { worldNames } from '../st/data';
 import { eventSource, event_types } from '../st/bus';
 import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { download, escapeHtml, getFileText, pickFile } from '../st/util';
-import { createPersona, deletePersona } from '../st/th/character';
+import { createPersona, deletePersona } from '../st/personas';
 import { api } from '../api';
 import { currentLanguage, t } from '../i18n';
 import { notify, saveSettings, selectPersona, useApp } from '../store';
@@ -210,7 +210,11 @@ export function PersonaPanel() {
   const rename = async () => {
     if (!current) return;
     const name = await callGenericPopup(t('Enter a name for this persona:'), POPUP_TYPE.INPUT, current.name);
-    if (name && typeof name === 'string' && name !== current.name) updatePersona(current.avatar, { name });
+    if (name && typeof name === 'string' && name !== current.name) {
+      const oldName = current.name;
+      updatePersona(current.avatar, { name });
+      void eventSource.emit(event_types.PERSONA_RENAMED, { avatarId: current.avatar, oldName, newName: name });
+    }
   };
   const syncName = async () => {
     const ses = st.session;

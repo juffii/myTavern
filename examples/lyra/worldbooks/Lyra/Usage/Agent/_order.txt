@@ -1,0 +1,4 @@
+Tools and the Agent panel.md
+Permissions.md
+Undoing tool changes.md
+Commands on this computer.md

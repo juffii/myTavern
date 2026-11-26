@@ -203,6 +203,10 @@ export interface CharacterSummary {
   date_added?: number;
   /** size of the card data (ST sorts "Most / Least tokens" by it) */
   data_size?: number;
+  /** total size of the character's chats (ST chat_size) */
+  chat_size?: number;
+  /** the whole card (ST loads every card in full) */
+  card?: Character;
 }
 
 // ---------------------------------------------------------------------------
@@ -228,11 +232,20 @@ export interface PresetPrompt {
 export interface PromptOrderEntry {
   identifier: string;
   enabled: boolean;
+  /** extensions store their own data on order rows and entries (ST saves presets as they came) */
+  [key: string]: unknown;
+}
+
+export interface PromptOrderRow {
+  character_id: number;
+  order: PromptOrderEntry[];
+  /** extensions store their own data on order rows, e.g. LittleWhiteBox's `xiaobai_ext` */
+  [key: string]: unknown;
 }
 
 export interface Preset {
   prompts: PresetPrompt[];
-  prompt_order: { character_id: number; order: PromptOrderEntry[] }[];
+  prompt_order: PromptOrderRow[];
   temperature?: number;
   top_p?: number;
   top_k?: number;
@@ -365,14 +378,19 @@ export interface AgentToolCall {
   changes?: ResourceChange[];
   /** what the user was asked to allow while it ran, with the answers (core/agent/permissions.ts) */
   access?: AccessRecord[];
+  /** what the app tells the model along with the call's result: parts of a write the user did not apply */
+  notes?: string[];
+  /** while it runs a subagent: how many calls the subagent made, and the one running (its label) */
+  progress?: { calls: number; current?: string };
 }
 
 /**
  * What the AI's tool calls are asked about (core/agent/permissions.ts): world books, presets and
  * character cards by name (a card without one: creating new cards), slash commands by name, the
- * messages of the chat (name ''), and commands on this computer (shell, name '').
+ * messages of the chat (name ''), commands on this computer (shell, name ''), and the web: a site's pages
+ * by its host name, searching by name ''.
  */
-export type PermissionKind = 'world' | 'preset' | 'character' | 'command' | 'messages' | 'shell';
+export type PermissionKind = 'world' | 'preset' | 'character' | 'command' | 'messages' | 'shell' | 'web' | 'plugin';
 /** read / write (changing, creating, renaming, deleting; reading included) books, presets and cards; write / delete messages; run commands */
 export type PermissionAccess = 'read' | 'write' | 'delete' | 'run';
 export interface PermissionTarget {

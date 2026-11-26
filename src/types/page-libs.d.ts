@@ -8,3 +8,12 @@ declare module 'select2' {
   const select2: (root: Window, jQuery: unknown) => unknown;
   export default select2;
 }
+/** ST lib.js exposes these as window globals for old extensions; myTavern only passes them through */
+declare module '@iconfu/svg-inject' {
+  const SVGInject: unknown;
+  export default SVGInject;
+}
+declare module 'droll' {
+  const droll: unknown;
+  export default droll;
+}

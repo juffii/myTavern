@@ -5,14 +5,15 @@
  * ST function of the same name.
  */
 import { normalizeWorldBook } from '@core/st/card';
-import { api } from '../api';
+import { api, isAppRequest } from '../api';
+import { eventSource, event_types } from './bus';
 import { st, chat, chatMetadata, powerUser, charaFileName } from './state';
 import { chatRenderer } from './chat-dom';
 import { worldNames, saveWorldInfo, invalidateWorld, newWorldEntry, freeUid, refreshWorldNames } from './data';
 import { callGenericPopup, POPUP_TYPE } from './popup';
 import { getFileText } from './util';
 import { deleteExtension as removeExtension, extensionRecords, installExtension as addExtension } from './extensions';
-import { setChatLorebook, setCurrentCharLorebooks } from './th/worldbook';
+import { setChatLorebook, setCurrentCharLorebooks } from './lorebook-binding';
 import { offerEmbeddedImports } from './embedded';
 
 const toast = (kind: 'info' | 'success' | 'warning' | 'error', text: string, title?: string) => (window as any).toastr?.[kind]?.(text, title);
@@ -73,6 +74,8 @@ export function installChatSaveBridge(): void {
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     try {
+      // The app's own save (session.flush) must reach the server: bridging it here would flush again.
+      if (isAppRequest(init)) return nativeFetch(input, init);
       const s = st.session;
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href);
       const method = String(init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
@@ -431,6 +434,7 @@ export function resetMovableStyles(): void {
   for (const id of Object.keys(powerUser().movingUIState ?? {})) document.getElementById(id)?.removeAttribute('style');
   powerUser().movingUIState = {};
   void st.saveSettings({ powerUser: powerUser() });
+  void eventSource.emit(event_types.MOVABLE_PANELS_RESET);
 }
 
 /** ST dragElement($el): drag a panel by `#<id>header` (or its .drag-grabber), remembering where it was left. */

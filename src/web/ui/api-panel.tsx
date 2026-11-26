@@ -155,6 +155,7 @@ function ConnectionProfiles({ profile, onApplied }: { profile: Profile; onApplie
   const remove = async () => {
     if (await callGenericPopup(t('Are you sure you want to delete the selected profile?'), POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return;
     await apply('');
+    await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, profile);
     await saveSettings({ profiles: st.settings!.profiles.filter(p => p.id !== profile.id) });
   };
   return <div id="connection_manager" className="wide100p">

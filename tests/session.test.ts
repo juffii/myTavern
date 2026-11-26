@@ -74,9 +74,6 @@ function makeSession(stream: (req: LLMRequest) => AsyncIterable<LLMStreamEvent>,
     persist: async s => void saved.push(s.messages.length),
     events,
     globals: () => ({}),
-    characterVars: () => ({}),
-    presetVars: () => ({}),
-    scriptVars: () => ({}),
     extraTools: () => [
       { name: 'lore_read', description: 'Extension provided reader', parameters: {}, run: async () => 'Silver hurts dragons.' },
       { name: 'roll_dice', description: 'Extension provided dice', parameters: {}, run: async () => '4' },
@@ -370,14 +367,14 @@ describe('conversation lifecycle', () => {
     expect(effects).toBe(0);
   });
 
-  it('quiet and custom prompts leave main-chat messages, lore timers and extension prompts intact', async () => {
+  it('quiet and prepared prompts leave main-chat messages, lore timers and extension prompts intact', async () => {
     const { stream } = scriptedStream([answer]);
     const { session } = makeSession(stream);
     await session.sendUserMessage('dragon');
     const before = structuredClone({ header: session.header, messages: session.messages });
     session.generating = true; // background generation may overlap a foreground operation
     expect(await session.generate('quiet', { quietPrompt: 'Summarize' })).toBe('Answer');
-    await session.buildCustomPrompt({ injects: [{ content: 'Temporary' }], overrides: { chat_history: { author_note: 'temporary note' } } });
+    await session.prepareOpenAIMessages({ messages: [{ role: 'user', content: 'custom' }] });
     expect({ header: session.header, messages: session.messages }).toEqual(before);
     expect(session.extensionPrompts).toEqual({});
     session.generating = false;
@@ -451,6 +448,30 @@ describe('conversation lifecycle', () => {
     await session.send('Hi');
     expect(rejected).toBe(true);
     expect(scopes).toBe(0);
+  });
+
+  it('lets script requests sent at once prepare in turn; one waiting on a preparation that never ends is refused', async () => {
+    const { stream } = scriptedStream([answer]);
+    let inside = 0, most = 0;
+    const { session } = makeSession(stream, { enterPromptContext: () => { inside++; most = Math.max(most, inside); return () => { inside--; }; } });
+    const [a, b, c] = [session.createRequestContext(), session.createRequestContext(), session.createRequestContext()];
+    const order: string[] = [];
+    const prepare = async (s: ChatSession, name: string) => {
+      const release = await s.queuePromptPreparation();
+      order.push(name);
+      await new Promise(r => setTimeout(r, 5));
+      release();
+    };
+    await Promise.all([prepare(a, 'a'), prepare(b, 'b'), prepare(c, 'c')]);
+    expect([order, most, inside]).toEqual([['a', 'b', 'c'], 1, 0]);
+    // the chat's own generation still refuses at once while one prepares
+    const release = await a.queuePromptPreparation();
+    expect(() => session.beginPromptPreparation()).toThrow('Prompt preparation is already running');
+    // a holder that doesn't let go (a hook generating from inside its own preparation): refused, not left hanging
+    await expect(b.queuePromptPreparation(20)).rejects.toThrow('Prompt preparation is already running');
+    release();
+    (await c.queuePromptPreparation(20))();
+    expect(inside).toBe(0);
   });
 
   it('serializes immutable save snapshots', async () => {
@@ -563,7 +584,7 @@ describe('shared in-chat lifecycles', () => {
     const original = structuredClone(session.messages[1].extra!.mytavern!.historyEntries!);
     await session.send('second');
     const reloaded = new ChatSession(character, JSON.parse(JSON.stringify(session.header)), JSON.parse(JSON.stringify(session.messages)), 'reload', [], structuredClone(session.config), {
-      stream, events: new EventBus(), persist: async () => {}, globals: () => ({}), characterVars: () => ({}), presetVars: () => ({}), scriptVars: () => ({}),
+      stream, events: new EventBus(), persist: async () => {}, globals: () => ({}),
     });
     const restored = await reloaded.preview();
     expect(snapshots(restored).map(m => m.content)).toEqual(snapshots(requests[1]).map(m => m.content));
@@ -660,87 +681,46 @@ describe('shared in-chat lifecycles', () => {
     expect(session.messages[1].extra!.mytavern!.historyEntries?.find(e => e.key === 'lore:Lifecycle#1')?.messages).toEqual([]);
   });
 
-  it('isolates custom inputs, honors history limits and excludes depth entries when requested', async () => {
+  it('prepares a prompt from what an extension gives, as ST prepareOpenAIMessages', async () => {
     const { stream } = scriptedStream([answer]);
     const { session } = makeSession(stream);
-    configure(session, 'persistent');
-    await session.send('original');
-    const before = structuredClone({ messages: session.messages, header: session.header });
-    const custom = await session.buildCustomPrompt({ userInput: 'custom', maxChatHistory: 0 });
-    expect(custom.some(m => m.content.includes('original'))).toBe(false);
-    expect(custom.filter(m => m.sourceId?.startsWith('history-entry:')).map(m => m.content)).toEqual(['2LORE custom', '2PRESET custom']);
-    const without = await session.buildCustomPrompt({ userInput: 'custom', overrides: { chat_history: { with_depth_entries: false } } });
-    expect(without.some(m => m.sourceId?.startsWith('history-entry:'))).toBe(false);
-    expect({ messages: session.messages, header: session.header }).toEqual(before);
-  });
-
-  it('takes tool steps in the order of a raw prompt', async () => {
-    const { stream } = scriptedStream([answer]);
-    const { session } = makeSession(stream);
-    const out = await session.buildCustomPrompt({ order: [
-      { role: 'user', content: 'go' },
-      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'look', arguments: '{}' } } as any] },
-      { role: 'tool', tool_call_id: 'c1', content: 'a {{char}} room' },
-    ] });
-    expect(out).toEqual([
-      { role: 'user', content: 'go' },
-      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'look', arguments: '{}' }] },
-      { role: 'tool', content: 'a {{char}} room', tool_call_id: 'c1' },
+    await session.sendUserMessage('dragon');
+    const before = structuredClone({ header: session.header, messages: session.messages });
+    // the chat newest first, as ST setOpenAIMessages makes it
+    const messages = await session.prepareOpenAIMessages({
+      charDescription: 'A given knight.', worldInfoBefore: 'Given lore.', bias: 'Well,',
+      messages: [{ role: 'user', content: 'now' }, { role: 'assistant', content: 'earlier', name: 'Knight' }],
+    });
+    expect(messages.map(m => [m.role, m.content])).toEqual([
+      ['system', 'You are Knight.'],
+      ['system', 'Given lore.'],
+      ['system', 'A given knight.'],
+      ['system', '[Start a new Chat]'],
+      ['assistant', 'earlier'],
+      ['user', 'now'],
+      ['assistant', 'Well,'],
     ]);
+    const text = messages.map(m => m.content).join('\n');
+    // not the card's description, nor the scanned lore (the dragon entry), nor the stored chat
+    expect(text).not.toContain('A knight.');
+    expect(text).not.toContain('Dragons hoard gold.');
+    expect(text).not.toContain('Halt!');
+    expect({ header: session.header, messages: session.messages }).toEqual(before);
   });
 
-  it('takes pictures in the parts of a raw prompt, a tool result\'s too', async () => {
-    const { stream } = scriptedStream([answer]);
+  it('leaves the extension prompts ST\'s Generate sets itself to the generation, except in a prepared prompt', async () => {
+    const { stream, requests } = scriptedStream([answer]);
     const { session } = makeSession(stream);
-    const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } };
-    const out = await session.buildCustomPrompt({ order: [
-      { role: 'user', content: [{ type: 'text', text: 'what is {{char}} holding?' }, image] },
-      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'look', arguments: '{}' } }] },
-      { role: 'tool', tool_call_id: 'c1', content: [{ type: 'text', text: 'the {{char}} map' }, image] },
-      { role: 'user', content: [{ type: 'text', text: 'only text' }] },
-    ] });
-    const char = session.charName;
-    expect(out).toEqual([
-      { role: 'user', content: `what is ${char} holding?`, blocks: [{ type: 'text', text: `what is ${char} holding?` }, image] },
-      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'look', arguments: '{}' }] },
-      { role: 'tool', content: 'the {{char}} map', blocks: [{ type: 'text', text: 'the {{char}} map' }, image], tool_call_id: 'c1' },
-      { role: 'user', content: 'only text' },
-    ]);
-  });
-
-  it('keeps the thinking handed back in a raw prompt', async () => {
-    const { stream } = scriptedStream([answer]);
-    const { session } = makeSession(stream);
-    const out = await session.buildCustomPrompt({ order: [
-      { role: 'user', content: 'go', reasoning: 'not a reply' },
-      { role: 'assistant', content: '', reasoning: 'plan', reasoning_signature: 'sig', tool_calls: [{ id: 'c1', function: { name: 'look', arguments: '{}' } }] },
-      { role: 'tool', tool_call_id: 'c1', content: 'room' },
-      { role: 'assistant', content: 'done', reasoning: 'wrote it' },
-    ] });
-    expect(out).toEqual([
-      { role: 'user', content: 'go' },
-      { role: 'assistant', content: '', reasoning: 'plan', reasoningSignature: 'sig', tool_calls: [{ id: 'c1', name: 'look', arguments: '{}' }] },
-      { role: 'tool', content: 'room', tool_call_id: 'c1' },
-      { role: 'assistant', content: 'done', reasoning: 'wrote it' },
-    ]);
-  });
-
-  it('turns the cache flags of a raw prompt into breakpoints where they are', async () => {
-    const { stream } = scriptedStream([answer]);
-    const { session } = makeSession(stream);
-    const messages = await session.buildCustomPrompt({ order: [
-      { role: 'system', content: 'rules', cache: true },
-      { role: 'user', content: 'earlier' },
-      { role: 'assistant', content: 'story end', cache: true },
-      { role: 'system', content: 'scene' },
-      { role: 'user', content: 'go' },
-      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'look', arguments: '{}' } }] },
-      { role: 'tool', tool_call_id: 'c1', content: 'a room', cache: true },
-    ] });
-    const body = buildAnthropicBody({ provider: 'anthropic', baseUrl: 'https://claude.my-proxy.cc', model: 'claude-opus-5-5' } as any, { messages }) as any;
-    expect(body.system).toEqual([{ type: 'text', text: 'rules', cache_control: { type: 'ephemeral' } }]);
-    const marked = body.messages.flatMap((m: any) => m.content.filter((b: any) => b.cache_control).map((b: any) => b.text ?? b.type));
-    expect(marked).toEqual(['story end', 'tool_result']);
+    session.setExtensionPrompt('2_floating_prompt', 'STALE NOTE', 1, 0, false, 0);
+    session.setExtensionPrompt('customDepthWI-0-0', 'STALE DEPTH', 1, 0, false, 0);
+    session.setExtensionPrompt('mine', 'MY PROMPT', 1, 0, false, 0);
+    await session.send('hello');
+    const sent = requests[0].messages.map(m => m.content).join('\n');
+    expect(sent).toContain('MY PROMPT');
+    expect(sent).not.toContain('STALE');
+    const prepared = (await session.prepareOpenAIMessages({ messages: [{ role: 'user', content: 'hi' }] })).map(m => m.content).join('\n');
+    expect(prepared).toContain('STALE NOTE');
+    expect(prepared).toContain('STALE DEPTH');
   });
 
   it('leaves relative preset prompts evaluated per request', async () => {
@@ -777,6 +757,20 @@ describe('generation interceptors', () => {
     expect(sent(requests[0])).toContain('INSERTED NOTE');
     expect(sent(requests[0])).not.toContain('original input');
     expect(session.messages.map(m => m.mes)).toEqual(['Halt!', 'original input', 'Ok.']);
+  });
+
+  it('chat macros read the chat itself, not the interceptors\' copy (ST: chat vs coreChat)', async () => {
+    const { stream, requests } = reply('Ok.');
+    const { session } = makeSession(stream, {
+      // as LittleWhiteBox's planner marks its slot: on the copy of the last user message only
+      interceptors: () => [chat => { chat.at(-1)!.mes += ' [MARK]'; }],
+    });
+    session.config.preset = structuredClone(preset);
+    session.config.preset.prompts![0].content = 'LAST={{lastUserMessage}} MSG={{lastMessage}}';
+    await session.send('hello');
+    const text = sent(requests[0]);
+    expect(text).toContain('LAST=hello MSG=hello');
+    expect(text.match(/\[MARK\]/g)).toHaveLength(1);
   });
 
   it('abort skips the generation; immediately also skips later interceptors', async () => {

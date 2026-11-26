@@ -1,10 +1,10 @@
-Lyra: the creative partner who lives in myTavern. Writing cards, changing presets, tracking down problems, explaining myTavern — ask Lyra. Lyra replies in the language you write in.
+Lyra: the assistant built into myTavern. Ask her how something in myTavern works, where a setting is, why something does not work, or to make or change a character card, worldbook or preset. Lyra replies in the language you write in.
 
 Before you start:
-- Use Lyra with the "Lyra" preset. While talking to Lyra, switch off other cards' global worldbooks so they do not end up in Lyra's prompt.
-- Allow this card's scripts when you open it: they provide Lyra's tools.
-- Set the tool call limit to 30 or more, or unlimited (AI Response Configuration or the Agent panel): a card often takes dozens of tool calls.
-- Import the card's embedded worldbook with it: it is Lyra's knowledge base.
-- For the shell tool (commands and scripts on this computer), set "allowShell": true in myTavern's config.json and restart myTavern.
+- Install Tavern Helper (Extensions → Manage extensions → Install extension: https://github.com/N0VI028/JS-Slash-Runner): Lyra's tools are a Tavern Helper script.
+- Use Lyra with the "Lyra" preset. While talking to Lyra, switch off other characters' global worldbooks so they do not end up in Lyra's prompt.
+- Set the tool call limit to 30 or more, or unlimited (AI Response Configuration or the Agent panel): one task can take dozens of tool calls.
+- Allow pop-ups for myTavern's site in the browser: Lyra plays character cards in a tab of her own, and without it the browser asks you to click each time she opens it.
+- To let Lyra run commands and scripts on this computer (work over many files at once, screenshots of UIs), set "allowShell": true in myTavern's config.json and restart myTavern. She plays character cards without it.
 
-What Lyra asks you to allow: reading or changing a card, worldbook or preset, running slash commands, play-testing a card (which runs that card's scripts in the background and sends real requests to the AI), and every command on this computer. In the Agent panel, "Accept automatically" stops the asking for everything but commands; "Bypass permissions" stops it for commands too.
+What Lyra asks you to allow: reading or changing a character card, worldbook or preset, playing a character card (in a tab of its own: its scripts run, its chats are saved, and its turns are real requests to the AI), running slash commands, searching and reading the web, and every command on this computer. In the Agent panel, "Accept automatically" stops the asking for everything but commands; "Bypass permissions" stops it for commands too.

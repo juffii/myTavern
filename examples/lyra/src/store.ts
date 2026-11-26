@@ -1,25 +1,29 @@
 /**
- * The file tree the tools work on: characters/<card>/…, worldbooks/<book>/<folder>/…/<entry>.<type>,
- * presets/<preset>/<prompt>.txt, workspace/….
+ * The file tree the tools work on: characters/<name>/…, worldbooks/<book>/<folder>/…/<entry>.<type>,
+ * presets/<preset>/<prompt>.txt, chats/<character>/<chat>.txt (read-only), workspace/….
  * Reads and writes go to the raw data (world books and presets through SillyTavern's own functions,
- * cards through Tavern Helper and writeExtensionField), so fields the files do not show are kept.
+ * characters through Tavern Helper and writeExtensionField), so fields the files do not show are kept.
  */
-import type { Character, PresetPrompt, RegexScript, WorldBook, WorldEntry } from '@core/st/types';
+import type { Character, ChatMessage, ChatSummary, PresetPrompt, RegexScript, WorldBook, WorldEntry } from '@core/st/types';
+import { getMessageVariables } from '@core/st/chat';
 import { ENTRY_TYPES, IMAGE_TYPES, entryFileName, entryImage, entryTitle, entryType, extensionOf, isImageType } from '@core/worldinfo/file-types';
 import { folderEnd, folderName, folderOf, isWithin, normalizeFolder, parentFolder, relocate, treeOrder, type TreeItem } from '@core/worldinfo/folders';
 import { ctx, g } from './env';
 import * as YAML from 'yaml';
 import * as F from './format';
+import { MANIFEST_PATH, STATE_DIR, TREE_DIR, within, type Manifest } from './copies';
 
 export class ToolError extends Error {}
 
-export const ROOTS = ['characters', 'worldbooks', 'presets', 'workspace'] as const;
+export const ROOTS = ['characters', 'worldbooks', 'presets', 'chats', 'workspace'] as const;
+/** read-only: the saved chats of each character */
+export const CHATS = 'chats';
 /** the tools' own folder on this computer (scripts, notes): plain files, also where shell commands start */
 export const WORKSPACE = 'workspace';
 
 export type Kind = 'info' | 'text' | 'greeting' | 'regex' | 'script' | 'vars' | 'legacy' | 'entry' | 'prompt' | 'params';
 export interface FileRec {
-  /** path inside its card / book / preset */
+  /** path inside its character / book / preset */
   rel: string;
   text: string;
   kind: Kind;
@@ -28,12 +32,16 @@ export interface FileRec {
   size: number;
   raw?: unknown;
   readonly?: boolean;
+  /** the text is left out of the listing (large, or fetched on demand): read it with the container's read() */
+  lazy?: boolean;
 }
 export interface Container {
   scope: (typeof ROOTS)[number];
   name: string;
   files(): Promise<FileRec[]>;
   write(rel: string, text: string): Promise<{ rel: string; note?: string }>;
+  /** several files in one save (a worldbook is saved whole each time); a file that fails has `error` */
+  writeMany?(items: Array<{ rel: string; text: string }>): Promise<Array<{ rel: string; note?: string; error?: string }>>;
   remove(rel: string): Promise<string | void>;
   move(rel: string, to?: string, before?: string): Promise<string>;
   /** extra lines under a listing */
@@ -44,16 +52,16 @@ export interface Container {
   addImage?(rel: string, url: string): Promise<string>;
 }
 
-/** characters/<card>, worldbooks/<book>, presets/<preset>, or the workspace itself */
+/** characters/<name>, worldbooks/<book>, presets/<preset>, or the workspace itself */
 export const baseOf = (c: Container): string => (c.scope === WORKSPACE ? WORKSPACE : `${c.scope}/${c.name}`);
-/** whether `base` is one card, book, preset or the workspace (files are inside it), not a whole root */
+/** whether `base` is one character card, book, preset or the workspace (files are inside it), not a whole root */
 export const isContainerBase = (base: string): boolean => base === WORKSPACE || base.includes('/');
 
 export const splitPath = (path: string): string[] => String(path ?? '').replaceAll('\\', '/').split('/').map(s => s.trim()).filter(Boolean);
 const bodySize = (text: string) => F.splitFile(text).body.length;
 const clone = <T>(v: T): T => structuredClone(v);
 
-// ---- character cards ---------------------------------------------------------------------------
+// ---- characters ---------------------------------------------------------------------------
 
 interface CardRef { avatar: string; stem: string; name: string }
 
@@ -75,6 +83,17 @@ async function loadCard(ref: CardRef): Promise<Character['data']> {
   const res = await fetch(`/api/characters/${encodeURIComponent(ref.avatar)}`, { cache: 'no-cache' });
   if (!res.ok) throw new ToolError(`reading the character card failed: ${res.status}`);
   return ((await res.json()) as Character).data;
+}
+
+/**
+ * The open character's Tavern Helper script trees as saved on the character: the tools write them there, and Tavern
+ * Helper's own list is what it loaded with the chat.
+ */
+export async function openCardScripts(): Promise<TH['scripts'] | null> {
+  const c = ctx();
+  const open = c.characterId === undefined ? undefined : c.characters[Number(c.characterId)];
+  if (!open) return null;
+  return readTH(await loadCard({ avatar: open.avatar } as CardRef)).scripts;
 }
 
 interface TH { scripts: Array<F.ScriptItem | F.ScriptFolder>; variables: Record<string, unknown>; [key: string]: unknown }
@@ -114,7 +133,11 @@ function cardContainer(ref: CardRef): Container {
     if (i < 0) throw new ToolError(`character card ${ref.stem} does not exist`);
     await ctx().writeExtensionField(i, key, value);
   };
-  const patch = (fields: Record<string, unknown>) => g.replaceCharacter(ref.avatar, fields);
+  // Tavern Helper builds the saved character from the character's `characters` entry: load it in full first (ST's lazy-loaded entries)
+  const patch = async (fields: Record<string, unknown>) => {
+    await ctx().unshallowCharacter(index());
+    return g.replaceCharacter(ref.avatar, fields);
+  };
   const greetings = (d: Character['data']) => [d.first_mes ?? '', ...(d.alternate_greetings ?? [])];
   const regexStems = (list: RegexScript[]) => F.uniqueStems(list, r => r.scriptName, r => String(r.id).slice(0, 8));
   const greetingIndex = (rel: string) => {
@@ -170,13 +193,15 @@ function cardContainer(ref: CardRef): Container {
       switch (head) {
         case 'character.yaml': {
           const info = F.cardInfoFromText(text);
-          if (info.name !== undefined && info.name !== d.name) throw new ToolError('name cannot be changed here (the author renames a card in the app)');
+          if (info.name !== undefined && info.name !== d.name) throw new ToolError('name cannot be changed here (the user renames a character card in the app)');
           const fields: Record<string, unknown> = {};
           if (info.creator !== undefined) fields.creator = info.creator;
           if (info.version !== undefined) fields.version = info.version;
           let note: string | undefined;
           if (info.worldbook !== undefined) {
             fields.worldbook = info.worldbook || null;
+            // Tavern Helper sends the character's old extensions too, and ST merges them over the new binding: name it there as well
+            fields.extensions = { world: info.worldbook || '' };
             if (info.worldbook && !ctx().worldNames.includes(info.worldbook)) {
               await ctx().saveWorldInfo(info.worldbook, { entries: {} });
               note = `Created the empty worldbook worldbooks/${info.worldbook}/`;
@@ -240,7 +265,7 @@ function cardContainer(ref: CardRef): Container {
           await writeExtension('tavern_helper', th);
           return { rel };
         }
-        case 'legacy': throw new ToolError('legacy/ is read-only: Tavern Helper and current cards no longer use these fields; put the text in the worldbook or description.txt');
+        case 'legacy': throw new ToolError('legacy/ is read-only: Tavern Helper and current character cards no longer use these fields; put the text in the worldbook or description.txt');
       }
       throw new ToolError('a character card has no such file. Writable files: character.yaml, description.txt, creator_notes.txt, greetings/<number>.txt, regex/<name>.txt, scripts/<name>.js, variables.yaml');
     },
@@ -398,6 +423,24 @@ function worldContainer(name: string): Container {
     if (!book) throw new ToolError(`worldbook ${name} does not exist`);
     return book;
   };
+  /** The book's entries with `text` at `rel`: in place of the entry there, or a new one at the end of its folder. */
+  const put = (book: WorldBook, rel: string, text: string): WorldEntry[] => {
+    const { folder, name: stem } = entryPath(rel);
+    const places = entryPlaces(book);
+    const found = places.find(p => p.rel === rel);
+    const entries = places.map(p => p.entry);
+    if (found) {
+      const prev = found.entry;
+      const image = (prev.mytavern as { image?: string } | undefined)?.image;
+      entries[entries.indexOf(prev)] = F.entryFromText(prev.comment, text, { uid: prev.uid, displayIndex: prev.displayIndex, folder: found.folder, image });
+    } else {
+      if (places.some(p => p.rel.startsWith(`${rel}/`))) throw new ToolError(`${rel} is a folder`);
+      const uid = entries.reduce((m, e) => Math.max(m, e.uid), -1) + 1;
+      entries.splice(folderEnd(entries, folder), 0, F.entryFromText(stem, text, { uid, folder }));
+      entries.forEach((e, i) => (e.displayIndex = i));
+    }
+    return entries;
+  };
   const container: Container = {
     scope: 'worldbooks',
     name,
@@ -411,24 +454,32 @@ function worldContainer(name: string): Container {
       });
     },
     async write(rel, text) {
-      const { folder, name: stem } = entryPath(rel);
       const book = (await loadBook(name)) ?? { entries: {} };
-      const places = entryPlaces(book);
-      const found = places.find(p => p.rel === rel);
-      const entries = places.map(p => p.entry);
-      if (found) {
-        const prev = found.entry;
-        const image = (prev.mytavern as { image?: string } | undefined)?.image;
-        entries[entries.indexOf(prev)] = F.entryFromText(prev.comment, text, { uid: prev.uid, displayIndex: prev.displayIndex, folder: found.folder, image });
-      } else {
-        if (places.some(p => p.rel.startsWith(`${rel}/`))) throw new ToolError(`${rel} is a folder`);
-        const uid = entries.reduce((m, e) => Math.max(m, e.uid), -1) + 1;
-        entries.splice(folderEnd(entries, folder), 0, F.entryFromText(stem, text, { uid, folder }));
-        entries.forEach((e, i) => (e.displayIndex = i));
-      }
+      const entries = put(book, rel, text);
       const created = !ctx().worldNames.includes(name);
       await save(book, entries);
       return { rel, note: created ? `Created the worldbook worldbooks/${name}/` : undefined };
+    },
+    async writeMany(items) {
+      const book = (await loadBook(name)) ?? { entries: {} };
+      const created = !ctx().worldNames.includes(name);
+      const out: Array<{ rel: string; note?: string; error?: string }> = [];
+      let entries: WorldEntry[] | null = null;
+      for (const { rel, text } of items) {
+        try {
+          entries = put(book, rel, text);
+          book.entries = Object.fromEntries(entries.map(e => [String(e.uid), e]));
+          out.push({ rel });
+        } catch (err) {
+          out.push({ rel, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      if (entries) {
+        await save(book, entries);
+        const first = out.find(o => !o.error);
+        if (created && first) first.note = `Created the worldbook worldbooks/${name}/`;
+      }
+      return out;
     },
     async addImage(rel, url) {
       const { folder, name: title } = entryPath(rel);
@@ -532,7 +583,7 @@ const COPY_KEY = 'copy_from';
 function paramsText(p: PresetData): string {
   const shown: Record<string, unknown> = {};
   for (const k of Object.keys(PARAMS)) if (p[k] !== undefined) shown[k] = p[k];
-  return `# the preset's request parameters; what each one does: the knowledge base entry on preset parameters\n${F.dumpYaml(shown)}`;
+  return `# the preset's request parameters; what each one does: the docs page on preset parameters\n${F.dumpYaml(shown)}`;
 }
 
 /** The parameters of parameters.yaml's text, checked; copy_from names the preset a new one copies. */
@@ -683,19 +734,60 @@ async function workspaceRec(path: string, size: number): Promise<FileRec> {
   }
 }
 
-function workspaceContainer(): Container {
+/** folders a listing of the whole workspace leaves out: the working copies (thousands of files) and Lyra's bookkeeping */
+const HIDDEN = [TREE_DIR, STATE_DIR];
+const parentOf = (rel: string) => rel.split('/').slice(0, -1).join('/');
+
+export async function loadManifest(): Promise<Manifest> {
+  try {
+    const data = JSON.parse((await workspaceApi().read(MANIFEST_PATH)) || '{}');
+    return data && typeof data === 'object' && !Array.isArray(data) ? data as Manifest : {};
+  } catch {
+    return {};
+  }
+}
+export const saveManifest = (m: Manifest): Promise<void> => workspaceApi().write(MANIFEST_PATH, JSON.stringify(m));
+
+/**
+ * The workspace; `rel` is the path asked for. Under tree/ (the working copies) files are listed by name
+ * and size only, the folder asked for at a time: their texts are read one by one (Read) or in a
+ * shell command.
+ */
+function workspaceContainer(rel = ''): Container {
+  const inCopies = within(rel, TREE_DIR) || within(rel, STATE_DIR);
   return {
     scope: WORKSPACE,
     name: '',
     async files() {
-      const { files } = await workspaceApi().list();
+      if (inCopies) {
+        let { files } = await workspaceApi().list({ dir: rel });
+        // `rel` may be a file: it is found among the files of its folder
+        if (!files.length && rel.includes('/')) ({ files } = await workspaceApi().list({ dir: parentOf(rel) }));
+        return files.map(f => ({ rel: f.path, text: '', kind: 'text' as Kind, flags: [], size: f.size }));
+      }
+      const { files } = await workspaceApi().list({ skip: HIDDEN });
       return Promise.all(files.map(f => (f.size <= WORKSPACE_TEXT_MAX
         ? workspaceRec(f.path, f.size)
-        : { rel: f.path, text: '', kind: 'text' as Kind, flags: [`${f.size} bytes, too large to list: read it with read_file`], size: f.size })));
+        : { rel: f.path, text: '', kind: 'text' as Kind, flags: [`${f.size} bytes`], size: f.size, lazy: true })));
     },
-    async read(rel) {
-      const f = (await workspaceApi().list()).files.find(x => x.path === rel);
-      return f ? workspaceRec(f.path, f.size) : null;
+    async footer() {
+      const counts = new Map<string, number>();
+      for (const copy of Object.keys(await loadManifest())) {
+        const dir = copy.split('/').slice(0, 3).join('/');
+        counts.set(dir, (counts.get(dir) ?? 0) + 1);
+      }
+      return [...counts].map(([dir, n]) => `${dir}/ ${n} files (a working copy made by Export; list it with Glob ${WORKSPACE}/${dir}/**)`);
+    },
+    async read(path) {
+      try {
+        const text = await workspaceApi().read(path);
+        return text === null ? null : { rel: path, text, kind: 'text' as Kind, flags: [], size: text.length };
+      } catch {
+        // a binary file, or a directory
+        const dir = parentOf(path);
+        const f = (await workspaceApi().list(dir ? { dir } : { skip: HIDDEN })).files.find(x => x.path === path);
+        return f ? workspaceRec(f.path, f.size) : null;
+      }
     },
     async write(rel, text) {
       await workspaceApi().write(rel, text);
@@ -705,12 +797,90 @@ function workspaceContainer(): Container {
       if (!(await workspaceApi().remove(rel))) throw new ToolError(`no such file: ${WORKSPACE}/${rel}`);
     },
     async move(rel, to) {
-      if (!to) throw new ToolError('workspace files have no order: give move_file a `to`');
+      if (!to) throw new ToolError('workspace files have no order: give Move a destination');
       const parts = splitPath(to);
       const target = (parts[0] === WORKSPACE ? parts.slice(1) : parts).join('/');
       await workspaceApi().move(rel, target);
       return `Renamed to ${WORKSPACE}/${target}`;
     },
+  };
+}
+
+// ---- chats -------------------------------------------------------------------------------------
+
+const enc = encodeURIComponent;
+const VARIABLES_SUFFIX = '.variables.yaml';
+/** a message's text in a chat file is cut to this */
+const MESSAGE_MAX = 20_000;
+
+async function getJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) throw new ToolError(`reading ${url} failed: ${res.status}`);
+  return res.json() as Promise<T>;
+}
+
+interface ChatData { header?: { chat_metadata?: { variables?: unknown } }; messages: ChatMessage[] }
+
+/** A chat as text: each message under a "----- #n name (role) -----" line. */
+function chatText(messages: ChatMessage[]): string {
+  return messages.map((m, i) => {
+    const who = m.is_user ? 'user' : m.is_system ? 'system' : 'AI';
+    const tools = (m.extra as any)?.tool_invocations as Array<{ name: string }> | undefined;
+    const swipes = Array.isArray(m.swipes) && m.swipes.length > 1 ? `, swipe ${(m.swipe_id ?? 0) + 1} of ${m.swipes.length}` : '';
+    const called = tools?.length ? `, called ${tools.map(t => t.name).join(', ')}` : '';
+    const text = String(m.mes ?? '');
+    const body = text.length > MESSAGE_MAX ? `${text.slice(0, MESSAGE_MAX)}\n… (${text.length} characters; the rest is not shown)` : text;
+    return `----- #${i} ${m.name} (${who}${swipes}${called}) -----\n${body}`;
+  }).join('\n');
+}
+
+/** The chat's variables and the message variables of its latest message that has any. */
+function chatVariables(data: ChatData): string {
+  const msgs = data.messages ?? [];
+  let at = -1;
+  for (let i = msgs.length - 1; i >= 0 && at < 0; i--) if (Object.keys(getMessageVariables(msgs[i]) ?? {}).length) at = i;
+  const vars: Record<string, unknown> = { chat: data.header?.chat_metadata?.variables ?? {} };
+  if (at >= 0) vars[`message #${at}`] = getMessageVariables(msgs[at]);
+  return F.dumpYaml(vars);
+}
+
+/**
+ * chats/<character>/: the character's saved chats, read-only. Each chat is <chat>.txt (its messages) and
+ * <chat>.variables.yaml (the chat's variables and those of its latest message that has any). Their texts
+ * are fetched when read or searched; reading them is reading the character, which the user is asked for.
+ */
+function chatContainer(ref: CardRef): Container {
+  const readOnly = (): never => { throw new ToolError(`${CHATS}/ is read-only: chats change in the chat itself`); };
+  const summaries = async (): Promise<ChatSummary[]> => {
+    await getJson(`/api/characters/${enc(ref.avatar)}`);
+    return (await getJson<ChatSummary[]>(`/api/characters/${enc(ref.avatar)}/chats`)).sort((x, y) => y.lastDate - x.lastDate);
+  };
+  const stemOf = (rel: string) => (rel.endsWith(VARIABLES_SUFFIX) ? rel.slice(0, -VARIABLES_SUFFIX.length) : rel.replace(/\.txt$/, ''));
+  return {
+    scope: CHATS,
+    name: ref.stem,
+    async files() {
+      return (await summaries()).flatMap(c => {
+        const stem = c.file;
+        const when = new Date(c.lastDate).toLocaleString();
+        return [
+          { rel: `${stem}.txt`, text: '', kind: 'text' as Kind, flags: [`${c.messageCount} messages, last ${when}`], size: c.size, readonly: true, lazy: true },
+          { rel: `${stem}${VARIABLES_SUFFIX}`, text: '', kind: 'text' as Kind, flags: [], size: 0, readonly: true, lazy: true },
+        ];
+      });
+    },
+    async read(rel) {
+      if (!rel.endsWith('.txt') && !rel.endsWith(VARIABLES_SUFFIX)) return null;
+      // chat names come without .jsonl, as the server lists them
+      const file = stemOf(rel);
+      if (!(await summaries()).some(c => c.file === file)) return null;
+      const data = await getJson<ChatData>(`/api/chats/${enc(ref.avatar)}/${enc(file)}`);
+      const text = rel.endsWith(VARIABLES_SUFFIX) ? chatVariables(data) : chatText(data.messages ?? []);
+      return { rel, text, kind: 'text' as Kind, flags: [], size: text.length, readonly: true };
+    },
+    write: readOnly,
+    remove: readOnly,
+    move: readOnly,
   };
 }
 
@@ -728,13 +898,14 @@ export function resolve(path: string): Resolved {
   if (!parts.length) return { base: '', rel: '' };
   const [root, name, ...rest] = parts;
   if (!(ROOTS as readonly string[]).includes(root)) throw new ToolError(`a path starts with ${ROOTS.map(x => `${x}/`).join(', ')}`);
-  if (root === WORKSPACE) return { container: workspaceContainer(), base: WORKSPACE, rel: parts.slice(1).join('/') };
+  if (root === WORKSPACE) return { container: workspaceContainer(parts.slice(1).join('/')), base: WORKSPACE, rel: parts.slice(1).join('/') };
   if (!name) return { base: root, rel: '' };
   const base = `${root}/${name}`;
   const rel = rest.join('/');
-  if (root === 'characters') {
+  if (root === 'characters' || root === CHATS) {
     const ref = findCard(name);
-    return { container: ref ? cardContainer(ref) : undefined, base: ref ? `characters/${ref.stem}` : base, rel };
+    const make = root === CHATS ? chatContainer : cardContainer;
+    return { container: ref ? make(ref) : undefined, base: ref ? `${root}/${ref.stem}` : base, rel };
   }
   if (root === 'worldbooks') return { container: worldContainer(name), base, rel };
   return { container: presetContainer(name), base, rel };
@@ -747,13 +918,14 @@ export async function current(path: string): Promise<{ text: string; file: FileR
   const one = await r.container.read?.(r.rel);
   if (one) return { text: one.text, file: one, base: r.base };
   const files = await r.container.files();
-  const file = files.find(f => f.rel === r.rel);
+  // a lazy file's listing has no text: only its container's read gives it
+  const file = files.find(f => f.rel === r.rel && !f.lazy);
   if (file) return { text: file.text, file, base: r.base };
-  if (files.some(f => f.rel.startsWith(`${r.rel}/`))) throw new ToolError(`${path} is a directory: list it with list_files`);
+  if (files.some(f => f.rel.startsWith(`${r.rel}/`))) throw new ToolError(`${path} is a directory: list it with Glob`);
   return null;
 }
 
-/** New card from characters/<name>/character.yaml. */
+/** New character from characters/<name>/character.yaml. */
 export async function createCard(stem: string, text: string): Promise<string> {
   const info = F.cardInfoFromText(text);
   const name = info.name || stem;
@@ -766,9 +938,10 @@ export async function createCard(stem: string, text: string): Promise<string> {
   return `characters/${ref.stem}`;
 }
 
-/** Every card, book and preset under `root` (characters, worldbooks or presets), or the workspace. */
+/** Every character card, book and preset under `root` (character cards, worldbooks or presets), or the workspace. */
 export function containersOf(root: string): Container[] {
   if (root === 'characters') return cardRefs().map(cardContainer);
+  if (root === CHATS) return cardRefs().map(chatContainer);
   if (root === 'worldbooks') return [...ctx().worldNames].map(worldContainer);
   if (root === WORKSPACE) return ctx().workspace ? [workspaceContainer()] : [];
   return ctx().getPresetManager('openai').getAllPresets().map(presetContainer);
@@ -776,22 +949,23 @@ export function containersOf(root: string): Container[] {
 
 export async function rootListing(): Promise<string> {
   const pm = ctx().getPresetManager('openai');
-  const files = await ctx().workspace?.list().then(w => w.files.length).catch(() => null);
+  const files = await ctx().workspace?.list({ skip: HIDDEN }).then(w => w.files.length).catch(() => null);
   return [
-    `characters/ ${cardRefs().length} cards`, `worldbooks/ ${ctx().worldNames.length} books`, `presets/ ${pm.getAllPresets().length} presets`,
+    `characters/ ${cardRefs().length} character cards`, `worldbooks/ ${ctx().worldNames.length} books`, `presets/ ${pm.getAllPresets().length} presets`,
+    `chats/ the saved chats of each character (read-only)`,
     ...(files == null ? [] : [`workspace/ ${files} files (your own scripts and notes; shell commands start here)`]),
   ].join('\n');
 }
 
 export async function collectionListing(root: string): Promise<string[]> {
-  if (root === 'characters') {
+  if (root === 'characters' || root === CHATS) {
     const open = openAvatar();
     return cardRefs().map(r => `${r.stem}/${r.name !== r.stem ? ` (shown as ${r.name})` : ''}${r.avatar === open ? ' ← this chat' : ''}`);
   }
   if (root === 'worldbooks') {
     const open = openAvatar();
     const bound = open ? ((ctx().characters.find(c => c.avatar === open)?.data?.extensions as any)?.world as string | undefined) : undefined;
-    return [...ctx().worldNames].map(n => `${n}/${n === bound ? " ← this chat's card's worldbook" : ''}`);
+    return [...ctx().worldNames].map(n => `${n}/${n === bound ? " ← the worldbook of this chat's character card" : ''}`);
   }
   const pm = ctx().getPresetManager('openai');
   const selected = pm.getSelectedPresetName();

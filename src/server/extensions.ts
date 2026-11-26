@@ -110,7 +110,7 @@ export async function installExtension(root: string, url: string, branch = ''): 
   if (branch && (!/^[\w./-]+$/.test(branch) || branch.startsWith('-') || branch.includes('..'))) throw new ExtensionError(400, `Invalid branch or tag name: ${branch}`);
   return exclusive(folder, async () => {
     const dir = safeJoin(root, folder);
-    if (fs.existsSync(dir)) throw new ExtensionError(409, `An extension folder with this name exists: ${folder}`);
+    if (fs.existsSync(dir)) throw new ExtensionError(409, `An extension folder with this name exists: ${folder}. Delete it in "Manage extensions" first (the server must be running for that to take effect), or remove the folder manually and reload the page`);
     await fsp.mkdir(root, { recursive: true });
     const clone = (shallow: boolean) => git(['clone', ...(shallow ? ['--depth', '1'] : []), ...(branch ? ['--branch', branch] : []), '--', href, dir]);
     try {
@@ -146,6 +146,22 @@ async function version(dir: string, fetchRemote: boolean): Promise<ExtensionVers
 
 export async function extensionVersion(root: string, folder: string, fetchRemote = false): Promise<ExtensionVersion> {
   return version(extensionDir(root, folder), fetchRemote);
+}
+
+/** ST's `POST /api/extensions/version`: what an extension itself gets back when it checks for updates.
+ *  ST reports Git state (`currentBranchName`, `currentCommitHash`, `isUpToDate`, `remoteUrl`), and an
+ *  installed folder that is not a Git checkout answers `isUpToDate: true` — there is nothing to update. */
+export async function stExtensionVersion(root: string, folder: string): Promise<{ currentBranchName: string; currentCommitHash: string; isUpToDate: boolean; remoteUrl: string }> {
+  const dir = safeJoin(root, folder);
+  if (!fs.existsSync(path.join(dir, 'manifest.json'))) throw new ExtensionError(404, `Directory does not exist at ${dir}`);
+  if (!fs.existsSync(path.join(dir, '.git'))) return { currentBranchName: '', currentCommitHash: '', isUpToDate: true, remoteUrl: '' };
+  try {
+    const v = await version(dir, true);
+    return { currentBranchName: v.branch ?? '', currentCommitHash: v.commit ?? '', isUpToDate: !v.behind, remoteUrl: v.remoteUrl ?? '' };
+  } catch (err) {
+    // as in ST: a Git failure answering the check is a 500, the extension shows its own "unknown"
+    throw new ExtensionError(500, `Getting extension version failed: ${(err as Error).message}`);
+  }
 }
 
 /** Fetch and fast-forward to the remote branch (ST pulls). */

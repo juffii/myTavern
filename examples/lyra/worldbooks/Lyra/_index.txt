@@ -7,7 +7,7 @@ recursion:
   prevent_incoming: true
   prevent_outgoing: true
 ---
-<knowledge-base-index>
-Your knowledge base is worldbooks/Lyra/. Below is every entry by folder: its name and what it covers. Read one with read_file at worldbooks/Lyra/<folder>/<entry>.md, or search worldbooks/Lyra for a keyword.
+<docs-index>
+myTavern's docs are the worldbook worldbooks/Lyra/. Below is every page by folder, with what it covers. Read one with Read at worldbooks/Lyra/<folder>/…/<page>.md, or Grep worldbooks/Lyra for a keyword.
 <entry-list/>
-</knowledge-base-index>
+</docs-index>

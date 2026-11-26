@@ -79,6 +79,14 @@ describe('workspace', () => {
     fs.writeFileSync(path.join(root, 'node_modules', 'x', 'index.js'), '');
     fs.writeFileSync(path.join(root, 'shot.png'), Buffer.from([0x89, 0x50, 0x00, 0x01]));
     expect((await listWorkspace(root)).map(f => f.path)).toEqual(['notes.md', 'shot.png', 'tools/count.js']);
+    // one folder, and the whole without some folders; a folder that is not there is empty
+    await writeWorkspaceFile(root, 'tree/worldbooks/B/a.txt', 'A');
+    await writeWorkspaceFile(root, 'tree/worldbooks/B/dir/b.md', 'B');
+    expect((await listWorkspace(root, { dir: 'tree/worldbooks/B' })).map(f => f.path)).toEqual(['tree/worldbooks/B/a.txt', 'tree/worldbooks/B/dir/b.md']);
+    expect((await listWorkspace(root, { dir: 'tree/worldbooks/B/a.txt' }))).toEqual([]);
+    expect((await listWorkspace(root, { dir: 'tree/none' }))).toEqual([]);
+    expect((await listWorkspace(root, { skip: ['tree'] })).map(f => f.path)).toEqual(['notes.md', 'shot.png', 'tools/count.js']);
+    await expect(listWorkspace(root, { dir: '../x' })).rejects.toBeInstanceOf(PathError);
     expect(await readWorkspaceFile(root, 'notes.md')).toBe('计划');
     expect(await readWorkspaceFile(root, 'missing.md')).toBeNull();
     await expect(readWorkspaceFile(root, 'shot.png')).rejects.toBeInstanceOf(NotText);

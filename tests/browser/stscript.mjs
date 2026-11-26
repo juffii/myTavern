@@ -32,7 +32,7 @@ try {
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE'); browser = await chromium.launch({ executablePath, headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }); const errors = []; page.on('pageerror', e => errors.push(String(e)));
-  await page.goto(url); await page.waitForFunction(() => window.SillyTavern?.getContext().characters.length === 2);
+  await page.goto(url); await page.waitForFunction(() => ['ScriptTest', 'Guest'].every(n => window.SillyTavern?.getContext().characters.some(c => c.name === n)));
   const result = await page.evaluate(async ({ commandNames }) => {
     const c = window.SillyTavern.getContext();
     const run = async code => { const r = await c.executeSlashCommands(code); if (r.isError) throw new Error(`${code}: ${r.errorMessage}`); return r.pipe; };
@@ -106,7 +106,7 @@ try {
     await c.saveReply('normal', 'Saved reply', false, 'Title', ['Alternate'], 'Saved reasoning'); equal(c.chat.at(-1).mes, 'Saved reply', 'saveReply selected content'); equal(c.chat.at(-1).swipes, ['Saved reply', 'Alternate'], 'saveReply swipes');
     const params = []; const capture = payload => params.push(structuredClone(payload)); c.eventSource.on(c.event_types.CHAT_COMPLETION_SETTINGS_READY, capture);
     await run('/stop-strings ["{{char}}"]'); await run('/gen length=23 stop=["Extra"] Test prompt'); equal(params.at(-1).max_tokens, 23, 'quiet response length'); equal(params.at(-1).stop, ['ScriptTest', 'Extra'], 'quiet stops');
-    const rawResult = await run('/genraw length=31 system=System prefill=Prefix trim=false Test raw'); if (!rawResult.startsWith('Prefix')) throw new Error('raw prefill missing'); equal(params.at(-1).max_tokens, 31, 'raw length'); equal(params.at(-1).messages.at(-1).content, 'Prefix', 'raw prompt prefill');
+    const rawResult = await run('/genraw length=31 system=System prefill=Prefix trim=false Test raw'); if (rawResult.startsWith('Prefix')) throw new Error('ST generateRaw returns the reply without the prefill'); equal(params.at(-1).max_tokens, 31, 'raw length'); equal(params.at(-1).messages.at(-1).content, 'Prefix', 'raw prompt prefill');
     c.eventSource.removeListener(c.event_types.CHAT_COMPLETION_SETTINGS_READY, capture); await run('/stop-strings force=true');
     await run('/start-reply-with Prefix'); await run('/trigger await=true'); if (!window.SillyTavern.getContext().chat.at(-1).mes.startsWith('Prefix')) throw new Error('normal reply prefix'); await run('/start-reply-with force=true');
     await run('/css-var varname=--test value'); equal(document.getElementById('chat').style.getPropertyValue('--test'), 'value', 'CSS variable');

@@ -74,9 +74,6 @@ function build(chat: ChatMessage[], metadata: ChatMetadata, o: BuildOptions = {}
     chat: () => chat,
     metadata: () => metadata,
     globals: () => ({}),
-    characterVars: () => ({}),
-    presetVars: () => ({}),
-    scriptVars: () => ({}),
     changed: () => {},
   });
   const { plan } = assemble({

@@ -9,7 +9,7 @@ import type { Character, ChatMessage, ChatMetadata, HistoryEntry, Persona, Prese
 import { RegexPlacement } from '../st/types';
 import { substituteMacros, escapeRegexMacro, type MacroEnv, type MacroChatInfo } from '../macros/engine';
 import { applyRegexScripts, type RegexMacroHooks } from '../regex';
-import { checkWorldInfo, type LoreBookRef, type WIScanSettings, type WIScanResult } from '../worldinfo/scan';
+import { checkWorldInfo, type LoreBookRef, type WIScanSettings, type WIScanResult, type WIScanTrace } from '../worldinfo/scan';
 import { entryImage } from '../worldinfo/file-types';
 import { countTokens, getTokenizerModel } from '../tokens';
 import type { VariableStore } from '../vars';
@@ -53,6 +53,12 @@ export interface AssembleInput {
   persona: Persona | null;
   /** chat as it should be seen by the model (regenerate/swipe target already removed) */
   chat: ChatMessage[];
+  /**
+   * `chat` with each message the generation interceptors copied replaced by the stored one: ST's chat
+   * macros (`{{lastUserMessage}}`, `{{lastMessage}}`…) read the stored messages, not the interceptors'
+   * edits to their copies (messages an interceptor left out stay out).
+   */
+  macroChat?: ChatMessage[];
   metadata: ChatMetadata;
   chatId: string;
   preset: Preset;
@@ -78,7 +84,39 @@ export interface AssembleInput {
   preferCharacterPrompt?: boolean;
   /** hook to preprocess lore entries before the scan (EJS decorators etc.) */
   prepareBooks?: (books: LoreBookRef[]) => LoreBookRef[];
+  /** filled with why each world info entry was or was not activated */
+  loreTrace?: WIScanTrace;
+  /** right after the scan: ST WORLDINFO_SCAN_DONE, synchronous so listeners may edit the result */
+  onLoreScan?: (lore: WIScanResult) => void;
+  /**
+   * ST prepareOpenAIMessages's arguments (extensions that build a prompt themselves, such as Tavern Helper's
+   * generate): the card fields, persona, world info and examples are taken as given, `chat` is already
+   * regexed for the prompt, and the author's note, character note, persona and world info at a depth come
+   * from the extension prompts, as in ST.
+   */
+  prepared?: PreparedPrompt;
 }
+
+/** What ST's prepareOpenAIMessages takes besides the chat (already substituted, as ST's Generate passes them). */
+export interface PreparedPrompt {
+  charDescription: string;
+  charPersonality: string;
+  scenario: string;
+  personaDescription: string;
+  worldInfoBefore: string;
+  worldInfoAfter: string;
+  /** example blocks, each its messages (ST setOpenAIMessageExamples) */
+  messageExamples: PlanExample['messages'][];
+  /** the card's main prompt and post-history instructions, which replace the preset's unless it forbids overrides */
+  systemPromptOverride?: string;
+  jailbreakPromptOverride?: string;
+}
+
+/** A scan that found nothing: world info is given (`prepared`). */
+const noLore = (before: string, after: string): WIScanResult => ({
+  conditional: [], inChat: [], worldInfoBefore: before, worldInfoAfter: after, before: [], after: [], examples: [],
+  depthEntries: [], anTop: [], anBottom: [], outlets: {}, activated: [], budget: 0, overflowed: false,
+});
 
 export interface AssembleResult {
   plan: PromptPlan;
@@ -179,10 +217,11 @@ export function assemble(input: AssembleInput): AssembleResult {
 
   // ---- macro environment -------------------------------------------------
   const chatInfo = (): MacroChatInfo => {
-    const lastIdx = chat.length - 1;
-    const last = chat[lastIdx];
-    const lastUser = [...chat].reverse().find(m => m.is_user);
-    const lastChar = [...chat].reverse().find(m => !m.is_user && !m.is_system);
+    const source = input.macroChat ?? chat;
+    const lastIdx = source.length - 1;
+    const last = source[lastIdx];
+    const lastUser = [...source].reverse().find(m => m.is_user);
+    const lastChar = [...source].reverse().find(m => !m.is_user && !m.is_system);
     return {
       lastMessage: last?.mes ?? '',
       lastMessageId: lastIdx,
@@ -229,10 +268,11 @@ export function assemble(input: AssembleInput): AssembleResult {
   const hooks: RegexMacroHooks = { substitute: sub, substituteEscaped: subEscaped };
 
   // ---- card fields ------------------------------------------------------
-  const description = sub(card.description?.trim() ?? '');
-  const personality = sub(card.personality?.trim() ?? '');
-  const scenario = sub(card.scenario?.trim() ?? '');
-  const persona = sub(personaText.trim());
+  const prepared = input.prepared;
+  const description = prepared ? prepared.charDescription : sub(card.description?.trim() ?? '');
+  const personality = prepared ? prepared.charPersonality : sub(card.personality?.trim() ?? '');
+  const scenario = prepared ? prepared.scenario : sub(card.scenario?.trim() ?? '');
+  const persona = prepared ? prepared.personaDescription : sub(personaText.trim());
   const creatorNotes = card.creator_notes ?? '';
   const depthPrompt = card.extensions?.depth_prompt as { prompt?: string; depth?: number; role?: string } | undefined;
   const depthPromptText = depthPrompt?.prompt ? sub(depthPrompt.prompt.trim()) : '';
@@ -294,7 +334,8 @@ export function assemble(input: AssembleInput): AssembleResult {
     const placement = m.is_user ? RegexPlacement.USER_INPUT : RegexPlacement.AI_OUTPUT;
     const unit = unitOf.get(i)!;
     const regexDepth = depths.depthOf(i);
-    const regexed = applyRegexScripts(m.mes ?? '', regex, placement, { isPrompt: true, depth: regexDepth }, hooks);
+    // a prepared chat was regexed by whoever prepared it
+    const regexed = prepared ? m.mes ?? '' : applyRegexScripts(m.mes ?? '', regex, placement, { isPrompt: true, depth: regexDepth }, hooks);
     // ST appendFileContent: the texts of attached files go before the message
     const fileTexts = (Array.isArray(m.extra?.files) ? m.extra.files : []).map(f => (typeof f?.text === 'string' ? f.text : f?.url ? input.fileText?.(f.url) : undefined)).filter(Boolean);
     const content = ((reasoningPrefix.get(i) ?? '') + (fileTexts.length ? `${fileTexts.join('\n\n')}\n\n${regexed}` : regexed)).replace(/\r/g, '');
@@ -354,7 +395,7 @@ export function assemble(input: AssembleInput): AssembleResult {
   chatForWI.reverse();
   const injectionsForScan = (input.injections ?? []).filter(x => x.should_scan).map(x => x.content);
   const books = input.prepareBooks ? input.prepareBooks(input.books) : input.books;
-  const lore: WIScanResult = checkWorldInfo({
+  const lore: WIScanResult = prepared ? noLore(prepared.worldInfoBefore, prepared.worldInfoAfter) : checkWorldInfo({
     reuseConditional: input.reuseConditional,
     frozenConditional: Object.fromEntries(history.flatMap(h => [...(h.attachedLore ?? []), ...(h.injectedLore ?? [])]
       .filter(l => h.index === latestInput?.index || l.via === 'tool' || !l.lifecycle)).map(l => [l.id, l.content])),
@@ -384,20 +425,22 @@ export function assemble(input: AssembleInput): AssembleResult {
     formatContent: (content, depth) =>
       applyRegexScripts(content, regex, RegexPlacement.WORLD_INFO, { isPrompt: true, depth: depth ?? undefined }, hooks),
     random: input.random,
+    trace: input.loreTrace,
   });
+  input.onLoreScan?.(lore);
   env.outlets = Object.fromEntries(Object.entries(lore.outlets).map(([k, v]) => [k, v.join('\n')]));
 
   // ---- dialogue examples --------------------------------------------------
-  const exampleBlocks = parseMesExamples(sub(card.mes_example ?? ''));
+  const exampleBlocks = prepared ? [] : parseMesExamples(sub(card.mes_example ?? ''));
   for (const ex of lore.examples) {
     const cleaned = parseMesExamples(sub(ex.content));
     if (ex.position === 'before') exampleBlocks.unshift(...cleaned);
     else exampleBlocks.push(...cleaned);
   }
-  env.mesExamples = exampleBlocks.join('');
-  const examples: PlanExample[] = exampleBlocks
-    .map(b => ({ messages: parseExampleIntoIndividual(b, userName, charName) }))
-    .filter(e => e.messages.length);
+  if (!prepared) env.mesExamples = exampleBlocks.join('');
+  const examples: PlanExample[] = prepared
+    ? prepared.messageExamples.map(messages => ({ messages })).filter(e => e.messages.length)
+    : exampleBlocks.map(b => ({ messages: parseExampleIntoIndividual(b, userName, charName) })).filter(e => e.messages.length);
 
   // ---- extension prompts: author's note, depth prompt, WI@depth, persona, scripts
   const injections: PlanInjection[] = [];
@@ -416,7 +459,8 @@ export function assemble(input: AssembleInput): AssembleResult {
   const notePrompt = String(metadata.note_prompt ?? '');
   const noteInterval = Number(metadata.note_interval ?? 1);
   const userMessages = chat.filter(m => m.is_user).length;
-  const anActive = noteInterval > 0 && (noteInterval <= 1 || userMessages % noteInterval === 0);
+  // prepared: the author's note, notes and persona at a depth are extension prompts (input.injections)
+  const anActive = !prepared && noteInterval > 0 && (noteInterval <= 1 || userMessages % noteInterval === 0);
   const personaPosition = input.persona?.position ?? 0;
   if (anActive) {
     const top = [...lore.anTop];
@@ -435,10 +479,10 @@ export function assemble(input: AssembleInput): AssembleResult {
     }
   }
   const groupDepthPrompts = card.extensions?.__groupDepthPrompts;
-  if (Array.isArray(groupDepthPrompts)) for (const [index, note] of groupDepthPrompts.entries()) {
+  if (!prepared && Array.isArray(groupDepthPrompts)) for (const [index, note] of groupDepthPrompts.entries()) {
     if (note?.prompt) injections.push({ key: `DEPTH_PROMPT_${index}`, label: 'Character Note', role: roleFromString(note.role), depth: Number(note.depth ?? 4), order: 100, content: String(note.prompt), kind: 'note', extension: true });
   }
-  if (depthPromptText && !Array.isArray(groupDepthPrompts)) {
+  if (!prepared && depthPromptText && !Array.isArray(groupDepthPrompts)) {
     injections.push({
       key: 'DEPTH_PROMPT',
       label: 'Character Note',
@@ -450,7 +494,7 @@ export function assemble(input: AssembleInput): AssembleResult {
       extension: true,
     });
   }
-  if (persona && personaPosition === 4) {
+  if (!prepared && persona && personaPosition === 4) {
     injections.push({
       key: 'PERSONA_DESCRIPTION',
       label: 'Persona',
@@ -540,12 +584,14 @@ export function assemble(input: AssembleInput): AssembleResult {
     else if (isMarker) content = markerContent(id);
     else {
       content = sub(p.content ?? '');
-      if (id === 'main' && preferChar && card.system_prompt?.trim() && p.forbid_overrides !== true) {
-        content = substituteMacros(card.system_prompt, { ...env, original: content });
+      const systemOverride = prepared ? prepared.systemPromptOverride : card.system_prompt;
+      const jailbreakOverride = prepared ? prepared.jailbreakPromptOverride : card.post_history_instructions;
+      if (id === 'main' && preferChar && systemOverride?.trim() && p.forbid_overrides !== true) {
+        content = substituteMacros(systemOverride, { ...env, original: content });
         label = `${label} (card override)`;
       }
-      if (id === 'jailbreak' && preferChar && card.post_history_instructions?.trim() && p.forbid_overrides !== true) {
-        content = substituteMacros(card.post_history_instructions, { ...env, original: content });
+      if (id === 'jailbreak' && preferChar && jailbreakOverride?.trim() && p.forbid_overrides !== true) {
+        content = substituteMacros(jailbreakOverride, { ...env, original: content });
         label = `${label} (card override)`;
       }
     }

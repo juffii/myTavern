@@ -6,13 +6,13 @@
 import { st } from '../st/state';
 import { eventSource, event_types } from '../st/bus';
 import { chatRenderer } from '../st/chat-dom';
-import { runtime } from '../st/th/scripts';
-import { escapeHtml } from '../st/util';
 import { executeSlashCommands } from '../st/slash';
 import { addPendingAttachments, onPendingAttachments, pendingAttachments, pickFiles, renderPendingAttachments, takePendingAttachments } from '../st/message-media';
 import { useApp, generate, stopGeneration, newChat, closeChat, chatActions, openChat, openTemporaryChat, notify } from '../store';
 import { offerRollback } from '../st/changes';
 import { t } from '../i18n';
+import { Popup } from '../st/popup';
+import 'swiped-events';
 
 const $id = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
 
@@ -42,6 +42,31 @@ export function toggleDrawer(drawer: Element, open?: boolean): void {
   icon.classList.toggle('openIcon', next);
   icon.classList.toggle('closedIcon', !next);
   if (next) content.dispatchEvent(new CustomEvent('mt-drawer-open', { bubbles: true }));
+}
+
+/** Toggles handled by ST's doNavbarIconClick in the click under way (its own handler runs first). */
+const toggledByHandler = new Set<Element>();
+
+/**
+ * ST script.js doNavbarIconClick, called with `this` = a drawer's `.drawer-toggle` (extensions bind it to
+ * the drawers they add): opens its drawer, closing the other unpinned ones, or closes it.
+ */
+export async function doNavbarIconClick(this: Element | undefined): Promise<void> {
+  const toggle = this instanceof Element ? this : null;
+  const drawer = toggle?.closest('.drawer');
+  if (!toggle || !drawer) return;
+  toggledByHandler.add(toggle);
+  setTimeout(() => toggledByHandler.delete(toggle));
+  const content = drawer.querySelector('.drawer-content');
+  const icon = toggle.querySelector('.drawer-icon');
+  if (!content) return;
+  const open = !content.classList.contains('openDrawer');
+  if (open) closeDrawers(content);
+  content.classList.toggle('openDrawer', open);
+  content.classList.toggle('closedDrawer', !open);
+  icon?.classList.toggle('openIcon', open);
+  icon?.classList.toggle('closedIcon', !open);
+  if (open) content.dispatchEvent(new CustomEvent('mt-drawer-open', { bubbles: true }));
 }
 
 export function openDrawerById(contentId: string): void {
@@ -100,17 +125,21 @@ function initDrawers(): void {
   document.addEventListener('click', ev => {
     const toggle = (ev.target as HTMLElement).closest('.drawer-toggle');
     const drawer = toggle?.closest('#top-settings-holder > .drawer');
+    // an extension's drawer whose own click handler (doNavbarIconClick) already toggled it
+    if (toggle && toggledByHandler.has(toggle)) return;
     if (toggle && drawer) toggleDrawer(drawer);
   });
   // ST closes unpinned drawers on any press outside them
-  const forbidden = ['#character_cross', '#avatar-and-name-block', '.popup', 'dialog', '#world_popup', '.ui-widget', '.text_pole', '#toast-container', '.select2-results', '#options', '#extensionsMenu', '.mt-modal', '#completion_prompt_manager_popup', '.select2-container', '#character_popup', '.th-dialog', '.jse-modal', '.jse-absolute-popup', '.mt-wi-menu'];
-  document.documentElement.addEventListener('mousedown', ev => {
+  const forbidden = ['#character_cross', '#avatar-and-name-block', '.popup', 'dialog', '#world_popup', '.ui-widget', '.text_pole', '#toast-container', '.select2-results', '#options', '#extensionsMenu', '.mt-modal', '#completion_prompt_manager_popup', '.select2-container', '#character_popup', '.mt-dialog', '.jse-modal', '.jse-absolute-popup', '.mt-wi-menu'];
+  const onPress = (ev: Event) => {
     const t = ev.target as HTMLElement;
     if (forbidden.some(sel => t.closest(sel))) return;
     if (t.classList.contains('drawer-icon') || t.closest('.drawer-toggle')) return;
     if (t.closest('.openDrawer')) return;
     if (document.querySelector('.openDrawer:not(.pinnedOpen)')) closeDrawers();
-  });
+  };
+  document.documentElement.addEventListener('mousedown', onPress);
+  document.documentElement.addEventListener('touchstart', onPress, { passive: true });
   initPins();
 }
 
@@ -128,6 +157,11 @@ function autoFit(): void {
 }
 
 async function sendFromInput(): Promise<void> {
+  // the chat shows before the card's scripts are up: say why nothing is sent (the text stays in the box)
+  if (useApp.getState().opening && st.session) {
+    notify('info', t('The card\'s scripts are still loading. Send again in a moment.'));
+    return;
+  }
   if (!useApp.getState().ready || useApp.getState().opening || st.session?.generating || st.session?.groupBusy) return;
   const ta = textarea();
   const text = ta.value;
@@ -203,7 +237,7 @@ function initAttachments(): void {
       hideMenus();
       add(await pickFiles());
     });
-    wand.prepend(item);
+    ($id('attach_file_wand_container') ?? wand).append(item);
   }
 }
 
@@ -327,28 +361,6 @@ function initOptions(): void {
   $id('dialogue_del_mes_cancel')!.addEventListener('click', () => chatRenderer.setDeleteMode(false));
 }
 
-// ---- script buttons ------------------------------------------------------------------------------------
-
-function renderScriptButtons(): void {
-  const bar = $id('TH-script-buttons');
-  if (!bar) return;
-  const buttons = runtime.buttons();
-  bar.innerHTML = buttons
-    .map(b => `<div class="qr--button menu_button interactable" tabindex="0" data-event="${escapeHtml(b.id)}" title="${escapeHtml(b.name)}"><div class="qr--button-label">${escapeHtml(b.name)}</div></div>`)
-    .join('');
-  bar.style.display = buttons.length ? '' : 'none';
-}
-
-function initScriptButtons(): void {
-  const bar = $id('TH-script-buttons')!;
-  bar.addEventListener('click', ev => {
-    const btn = (ev.target as HTMLElement).closest<HTMLElement>('[data-event]');
-    if (btn?.dataset.event) void eventSource.emit(btn.dataset.event);
-  });
-  runtime.subscribe(renderScriptButtons);
-  renderScriptButtons();
-}
-
 // ---- misc -------------------------------------------------------------------------------------------------
 
 function initChat(): void {
@@ -359,14 +371,40 @@ function initChat(): void {
   eventSource.on(event_types.GENERATION_STOPPED, () => useApp.setState({ generating: false }));
 }
 
+// ---- swipe gestures (ST's RossAscends-mods.js, with its swiped-events library) ---------------------------------
+
+function initGestures(): void {
+  const swipe = (button: string) => (ev: Event) => {
+    if (st.settings?.powerUser.gestures === false) return;
+    if (Popup.util.isPopupOpen()) return;
+    if (!(ev.target as HTMLElement).closest?.('#sheld')) return;
+    // the iOS selection gestures in an edited message read as swipes
+    if (document.getElementById('curEditTextarea')) return;
+    const buttons = document.querySelectorAll<HTMLElement>(`#chat .${button}`);
+    const last = buttons[buttons.length - 1];
+    if (last && last.offsetParent !== null) last.click();
+  };
+  document.addEventListener('swiped-left', swipe('swipe_right'));
+  document.addEventListener('swiped-right', swipe('swipe_left'));
+}
+
 let installed = false;
+/** ST browser-fixes.js addSafariPatch: ST's popup and chat list styles for iOS and Safari depend on this class. */
+function markSafari(): void {
+  const ua = navigator.userAgent;
+  const ios = /iPad|iPhone|iPod/.test(ua) || /iPad|iPhone|iPod/.test(navigator.platform) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const desktopSafari = /Safari\//.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|Edg|OPR|Android/.test(ua);
+  if (ios || desktopSafari) document.body.classList.add('safari');
+}
+
 export function initShell(): void {
   if (installed) return;
   installed = true;
+  markSafari();
+  initGestures();
   initDrawers();
   initSendForm();
   initAttachments();
   initOptions();
-  initScriptButtons();
   initChat();
 }

@@ -3,6 +3,7 @@
  * recent chats of all characters (pin / rename / delete, collapsed list, settings), the welcome
  * assistant's greeting and the WELCOME_PROMPT shortcuts.
  */
+import { accountStorage } from '../st/account-storage';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatSummary } from '@core/st/types';
@@ -21,11 +22,11 @@ interface RecentSettings {
 }
 
 /** ST welcome-screen.js: the welcome page assistant (accountStorage `assistant`). */
-export const ASSISTANT_KEY = 'mytavern:assistant';
+export const ASSISTANT_KEY = 'assistant';
 export const DEFAULT_ASSISTANT = 'default_Assistant.png';
 export function welcomeAssistant(): string {
   try {
-    return localStorage.getItem(ASSISTANT_KEY) ?? DEFAULT_ASSISTANT;
+    return accountStorage.getItem(ASSISTANT_KEY) ?? DEFAULT_ASSISTANT;
   } catch {
     return DEFAULT_ASSISTANT;
   }
@@ -341,7 +342,7 @@ export function Welcome() {
     el.id = 'mt-welcome-host';
     return el;
   }, []);
-  const show = !session && !opening;
+  const show = !session;
   useLayoutEffect(() => {
     const chat = document.getElementById('chat');
     if (show && chat && host.parentElement !== chat) chat.appendChild(host);
@@ -349,10 +350,13 @@ export function Welcome() {
   });
   if (!show) return null;
   return createPortal(
-    <>
-      <WelcomePanel />
-      <AssistantMessages />
-    </>,
+    // a large card takes a while over a remote link: the empty chat must not look frozen
+    opening ? <div className="mt-chat-opening" role="status"><i className="fa-solid fa-spinner fa-spin" />{t('Opening the chat…')}</div> : (
+      <>
+        <WelcomePanel />
+        <AssistantMessages />
+      </>
+    ),
     host,
   );
 }

@@ -45,6 +45,11 @@ describe('planExtensions', () => {
       ['Old', 'blocked', expect.stringContaining('1.20.0')],
     ]);
     expect(plan([ext('Off'), ext('On')], { disabled: ['third-party/Off'], safeMode: true }).map(p => p[1])).toEqual(['disabled', 'safe-mode']);
+    // what safe mode is told to keep still loads, by folder or homePage repository; disabled stays disabled
+    const kept = plan([ext('Kept'), ext('renamed', { homePage: 'https://github.com/someone/Repo.git' }), ext('Other'), ext('Off')], {
+      disabled: ['Off'], safeMode: true, safeModeKeeps: ['kept', 'Repo', 'Off'],
+    });
+    expect(Object.fromEntries(kept.map(p => [p[0], p[1]]))).toEqual({ Kept: 'load', renamed: 'load', Other: 'safe-mode', Off: 'disabled' });
   });
 
   it('resolves dependencies against built-ins and loadable extensions, transitively', () => {

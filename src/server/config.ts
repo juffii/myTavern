@@ -26,6 +26,13 @@ export interface ServerConfig {
    * dataDir/logs/generations; full = the prompt and response in the terminal too; off = nothing
    */
   logGenerations: 'summary' | 'full' | 'off';
+  /**
+   * load SillyTavern server plugins from dataDir/plugins (ST's config.yaml key, off by default as there):
+   * a plugin is any Node code, run with this server's rights
+   */
+  enableServerPlugins: boolean;
+  /** pull Git-cloned server plugins before loading them (ST's key, on by default) */
+  enableServerPluginsAutoUpdate: boolean;
 }
 
 const ROOT = process.cwd();
@@ -68,6 +75,9 @@ export function loadConfig(): ServerConfig {
     stDataDir,
     dataDir: path.resolve(ROOT, process.env.MYTAVERN_DATA_DIR || file.dataDir || 'data'),
     logGenerations: (['summary', 'full', 'off'] as const).find(v => v === (process.env.MYTAVERN_LOG ?? file.logGenerations)) ?? 'summary',
+    // MYTAVERN_SERVER_PLUGINS=1: the browser tests turn plugins on for their own server
+    enableServerPlugins: process.env.MYTAVERN_SERVER_PLUGINS === '1' || file.enableServerPlugins === true,
+    enableServerPluginsAutoUpdate: file.enableServerPluginsAutoUpdate !== false,
   };
   if (!fs.existsSync(CONFIG_PATH) && !process.env.ST_DATA_DIR) {
     fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...cfg, dataDir: 'data' }, null, 2));

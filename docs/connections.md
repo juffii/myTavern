@@ -2,11 +2,13 @@
 
 ## 服务商
 
-OpenAI、自定义（OpenAI 兼容）、Claude、DeepSeek、Google AI Studio、Moonshot AI、OpenRouter、SiliconFlow、xAI、Z.AI，以及不消耗额度的「模拟」连接（离线试用界面和流程，不产生真实回复）。只支持 Chat Completion，没有 Text Completion。
+OpenAI、自定义（OpenAI 兼容）、Claude、DeepSeek、Google AI Studio、Moonshot AI、OpenCode Go、OpenRouter、SiliconFlow、xAI、Z.AI，以及不消耗额度的「模拟」连接（离线试用界面和流程，不产生真实回复）。只支持 Chat Completion，没有 Text Completion。
 
 服务端按协议分三个适配器：OpenAI 兼容（`src/server/llm/openai.ts`）、Anthropic（`anthropic.ts`）、Gemini（`gemini.ts`）。Google AI Studio 走 Gemini 自己的 API，支持思考、带 thought signature 的工具调用、Google 搜索和图片输出。
 
 各服务商的设置参照 ST：OpenRouter 有带名称、排序和厂商分组的模型列表、备用模型、上游顺序与回退、量化、OAuth 登录、剩余额度、middle-out 以及 Min P／Top A／重复惩罚、最大提示词花费；SiliconFlow 和 Z.AI 可选接入点。预设里的设置按来源显示，与 ST 相同。
+
+OpenCode Go 是订阅制网关，所有模型都走它的 OpenAI 兼容地址 `https://opencode.ai/inference/go/openai/v1`（原生接口是 Anthropic 或 Responses 的模型由网关转换）。它要求客户端报出自己的名字，并为每段对话带一个固定的会话 ID，否则拒绝请求（400 MissingSessionID）。发往 `opencode.ai` 的请求（包括指向该地址的自定义连接）自动带上 `User-Agent: myTavern/<版本>` 和 `x-opencode-session`。会话 ID 由模型名加提示词中不变的前缀（到最后一个缓存断点为止）算出，前缀不变就落到同一个上游，提示词缓存也能命中。额外参数里填写的同名请求头优先。
 
 ## 连接配置
 
@@ -20,7 +22,7 @@ API 面板沿用 ST 的连接配置流程：`<None>` 表示当前连接未绑定
 - 输入的 API Key 在点「连接」后保存；钥匙按钮用于添加、选择、重命名和删除密钥。
 - 各服务商分别记忆地址、模型和凭据。
 - 反向代理支持密码与命名预设，代理密码同样只存在服务端。
-- `config.json` 的 `allowKeysExposure: true` 允许 STscript 的密钥命令读出已保存密钥的内容（与 ST 同名设置相同），默认关闭，此时读取只返回空值。
+- `config.json` 的 `allowKeysExposure: true` 允许 STscript 的密钥命令和扩展的 `findSecret` 读出已保存密钥的内容（与 ST 同名设置相同），默认关闭，此时读取只返回空值。扩展按 ST 的密钥名保存的密钥（如图像生成的 `api_key_stability`）见 [图像生成](image-generation.md#密钥接口)。
 
 ## 模型、参数与后处理
 
@@ -47,11 +49,11 @@ API 面板沿用 ST 的连接配置流程：`<None>` 表示当前连接未绑定
 | Groq | `reasoning` |
 | Mistral | content 里的 `thinking` 块 |
 | xAI | 不发回：Chat Completions 没有这个字段 |
-| 其他（DeepSeek、Moonshot、智谱、SiliconFlow、阿里云、MiniMax、自定义） | `reasoning_content` |
+| 其他（DeepSeek、Moonshot、OpenCode Go、智谱、SiliconFlow、阿里云、MiniMax、自定义） | `reasoning_content` |
 
 有的接口另有要求，由适配器自动处理：
 
-- DeepSeek、Kimi K2.7 和 K3 在带工具的请求里读取之前所有轮次的思考，所以不受上面只发本轮的限制，消息里存有的思考都会发回（Disabled 除外）；工具调用回合没有思考时发空的 `reasoning_content`。
+- DeepSeek、Kimi K2.7 和 K3（直连或经 OpenCode Go）在带工具的请求里读取之前所有轮次的思考，所以不受上面只发本轮的限制，消息里存有的思考都会发回（Disabled 除外）；工具调用回合没有思考时发空的 `reasoning_content`。
 - 阿里云的 Qwen 3.6 及以上和 Kimi 模型，发回思考时自动带上 `preserve_thinking`。
 
 Google 以及 OpenRouter 上的 Gemini 会把普通回复的 thought signature 一并发回。签名只发给生成它的同一模型和接口。

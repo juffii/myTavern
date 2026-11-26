@@ -1,8 +1,8 @@
 /**
- * check / try_run: whether files will work, without opening the card. Syntax checks use acorn
- * (loaded from the CDN on first use); MVU checks load the card's schema script in this iframe.
+ * Checks run on every file the file tools save: whether it will work, without opening the character.
+ * Syntax checks use acorn (loaded from the CDN on first use).
  */
-import { regexFromString, runRegexScript } from '@core/regex';
+import { regexFromString } from '@core/regex';
 import type { PresetPrompt, RegexScript, WorldEntry } from '@core/st/types';
 import { entryImage, entryType, isImageType } from '@core/worldinfo/file-types';
 import { g } from './env';
@@ -87,9 +87,6 @@ async function htmlScriptIssues(html: string, firstLine: number): Promise<Array<
   return out;
 }
 
-/** `<initvar>` blocks outside `<UpdateVariable>`: the regexes that fold and hide update blocks miss them. */
-const bareInitvar = (text: string) => /<initvar>/i.test(text.replace(/<update(?:variable)?>(?:[\s\S]*?<\/update(?:variable)?>|[\s\S]*$)/gi, ''));
-
 /** ST regexFromString with the reason it fails. */
 function regexError(find: string): string | null {
   if (regexFromString(find)) return null;
@@ -103,16 +100,31 @@ function regexError(find: string): string | null {
   return 'it cannot be parsed';
 }
 
-async function ejsError(content: string): Promise<string | null | undefined> {
+/**
+ * Why `content`'s EJS does not compile, or null; undefined when Prompt Template is off, false when it did
+ * not answer (versions whose compileTemplate waits on a worker file they do not ship).
+ */
+async function ejsError(content: string): Promise<string | null | undefined | false> {
   if (!content.includes('<%')) return null;
   const ejs = g.EjsTemplate;
   if (!ejs) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const noAnswer = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 10000); });
   try {
-    await ejs.compileTemplate(content);
-    return null;
+    return await Promise.race([ejs.compileTemplate(content).then(() => null), noAnswer]);
   } catch (err) {
     return String((err as Error).message ?? err);
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** The issue an EJS check reports, if any. */
+function ejsIssue(err: string | null | undefined | false): [Issue['level'], string] | null {
+  if (err) return ['error', `EJS does not compile: ${err}`];
+  if (err === undefined) return ['warning', 'the Prompt Template extension is off: the EJS check was skipped'];
+  if (err === false) return ['warning', 'Prompt Template did not answer the EJS check (updating it may help): the check was skipped'];
+  return null;
 }
 
 export async function checkFile({ path, file }: Target): Promise<Issue[]> {
@@ -127,8 +139,6 @@ export async function checkFile({ path, file }: Target): Promise<Issue[]> {
         if (err) add('error', `find_regex does not compile: ${err}`);
       }
       if (!r.placement?.length) add('warning', 'source is empty: this regex applies to nothing');
-      if (/<update\(\?:variable\)\?>/i.test(r.findRegex) && r.findRegex.includes('.*'))
-        add('warning', 'the update-block regex uses .*: when a preset\'s chain of thought mentions <UpdateVariable>, it matches from there to the real update block, folding the story away or hiding it from the AI. Use the pattern in the knowledge base [MVU] Overview and setup');
       const replace = r.replaceString ?? '';
       if (isFrontend(replace)) {
         if (!replace.includes('```')) add('warning', 'the replacement is a web page but is not wrapped in a ``` code block: Tavern Helper will not render it as a UI');
@@ -142,13 +152,11 @@ export async function checkFile({ path, file }: Target): Promise<Issue[]> {
       break;
     case 'greeting':
       for (const [level, e] of await htmlScriptIssues(file.text, 1)) add(level, e);
-      if (bareInitvar(file.text)) add('error', '<initvar> is not inside <UpdateVariable>: the variable regexes miss it, so the whole YAML block is shown to the player and sent to the AI. Write <UpdateVariable><initvar>…</initvar></UpdateVariable>');
       break;
     case 'entry': {
       const e = file.raw as WorldEntry;
-      const err = await ejsError(e.content ?? '');
-      if (err) add('error', `EJS does not compile: ${err}`);
-      else if (err === undefined) add('warning', 'the Prompt Template extension is off: the EJS check was skipped');
+      const ejs = ejsIssue(await ejsError(e.content ?? ''));
+      if (ejs) add(...ejs);
       if (!e.disable && !e.constant && !e.vectorized && !e.key?.length) add('warning', 'selective with no keys: only recursion, scripts or the like can activate it');
       if (!e.disable && !(e.content ?? '').trim()) add('warning', 'the content is empty');
       if (isImageType(entryType(e.comment ?? '')) && !entryImage(e)) add('warning', 'an image entry with no picture: only its caption is sent');
@@ -166,214 +174,12 @@ export async function checkFile({ path, file }: Target): Promise<Issue[]> {
       break;
     }
     case 'prompt': {
+      // a preset prompt says nothing when Prompt Template is off
       const err = await ejsError((file.raw as PresetPrompt).content ?? '');
-      if (err) add('error', `EJS does not compile: ${err}`);
+      const ejs = err === undefined ? null : ejsIssue(err);
+      if (ejs) add(...ejs);
       break;
     }
   }
   return issues;
-}
-
-// ---- MVU ---------------------------------------------------------------------------------------
-
-/**
- * Run a schema script here and take its Schema: either `export const Schema` or what it passes to
- * registerMvuSchema (imports of mvu_zod.js are replaced so nothing is registered).
- */
-export async function loadSchema(code: string): Promise<any> {
-  const holder = globalThis as any;
-  let registered: unknown;
-  holder.__cardWriterRegister = (schema: unknown) => void (registered = schema);
-  const source = code.replace(/import\s*\{([^}]*)\}\s*from\s*['"][^'"]*mvu_zod[^'"]*['"]\s*;?/g, (_m, names: string) =>
-    names.split(',').map(n => n.trim()).filter(Boolean).map(n => {
-      const [orig, alias] = n.split(/\s+as\s+/).map(s => s.trim());
-      return `const ${alias || orig} = globalThis.__cardWriterRegister;`;
-    }).join('\n'));
-  const url = URL.createObjectURL(new Blob([`${source}\n;export const __cardWriterSchema = typeof Schema === 'undefined' ? undefined : Schema;`], { type: 'text/javascript' }));
-  try {
-    const mod = await import(/* @vite-ignore */ url);
-    // registerMvuSchema usually runs in $(() => …), which jQuery defers
-    for (let i = 0; i < 3 && !registered && !mod.__cardWriterSchema; i++) await new Promise(r => setTimeout(r, 0));
-    const schema = mod.__cardWriterSchema ?? registered;
-    if (!schema || typeof schema.safeParse !== 'function') throw new Error('the script has no schema: it should export const Schema = z.object(...), or call registerMvuSchema(Schema)');
-    return schema;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-function firstDifference(a: unknown, b: unknown, path = ''): string | null {
-  if (F.same(a, b)) return null;
-  if (a && b && typeof a === 'object' && typeof b === 'object') {
-    for (const k of new Set([...Object.keys(a as object), ...Object.keys(b as object)])) {
-      const d = firstDifference((a as any)[k], (b as any)[k], path ? `${path}.${k}` : k);
-      if (d) return d;
-    }
-  }
-  return path || '(root)';
-}
-
-const prettify = (error: any): string => (typeof g.z?.prettifyError === 'function' ? g.z.prettifyError(error) : String(error?.message ?? error));
-
-/** Parse with the schema and check that parsing the result again changes nothing. */
-export function parseWith(schema: any, data: unknown): { ok: true; data: unknown; note?: string } | { ok: false; error: string } {
-  const first = schema.safeParse(data);
-  if (!first.success) return { ok: false, error: prettify(first.error) };
-  const second = schema.safeParse(first.data);
-  if (!second.success) return { ok: false, error: `parsing the parsed data again fails (the schema is not idempotent):\n${prettify(second.error)}` };
-  const diff = firstDifference(first.data, second.data);
-  return diff ? { ok: true, data: first.data, note: `parsing the parsed data again changes ${diff}: the schema is not idempotent, which breaks incremental updates` } : { ok: true, data: first.data };
-}
-
-/**
- * Where a variable path leaves the schema (zod 4), or null when it stays inside. Record keys and
- * array indexes are free; past a primitive, union or the like there is nothing more to tell.
- */
-export function schemaPathError(schema: any, parts: string[]): string | null {
-  let cur = schema;
-  for (let i = 0; i < parts.length; i++) {
-    for (let unwrap = 0; cur?._zod && unwrap < 20; unwrap++) {
-      const def = cur._zod.def;
-      if (def.type === 'pipe') cur = def.in.type === 'transform' ? def.out : def.in;
-      else if (def.innerType) cur = def.innerType;
-      else if (def.type === 'lazy') cur = def.getter();
-      else break;
-    }
-    const def = cur?._zod?.def;
-    if (!def) return null;
-    if (def.type === 'object') {
-      if (!(parts[i] in def.shape)) return `${parts.slice(0, i).join('.') || '(root)'} has no ${parts[i]}; it has: ${Object.keys(def.shape).join(', ')}`;
-      cur = def.shape[parts[i]];
-    } else if (def.type === 'record') cur = def.valueType;
-    else if (def.type === 'array') cur = def.element;
-    else return null;
-  }
-  return null;
-}
-
-/** `stat_data.…` paths that EJS (getvar and friends) or variable macros read with a literal path. */
-function statPaths(content: string): string[] {
-  const found = [
-    ...content.matchAll(/\b(?:getvar|getMessageVar|getLocalVar|getChatVar)\s*\(\s*(['"`])stat_data\.(?<path>[^'"`$]+)\1/g),
-    ...content.matchAll(/\{\{(?:format_message_variable|get_message_variable|getvar)::stat_data\.(?<path>[^}]+)\}\}/g),
-  ].map(m => m.groups!.path.trim());
-  return [...new Set(found)];
-}
-
-export async function checkMvu(scripts: Target[], entries: Target[], greetings: Target[] = []): Promise<Issue[]> {
-  const enabled = scripts.filter(s => (s.file.raw as F.ScriptItem).enabled !== false);
-  const content = (t: Target) => (t.file.raw as F.ScriptItem).content ?? '';
-  const schemaScript = enabled.find(s => content(s).includes('registerMvuSchema'));
-  if (!schemaScript && !enabled.some(s => /MagVarUpdate/i.test(content(s)))) return [];
-  const issues: Issue[] = [];
-  const entry = (t: Target) => t.file.raw as WorldEntry;
-  const where = scripts[0]?.path.replace(/\/scripts\/.*$/, '') ?? '';
-  const init = entries.filter(t => /initvar/i.test(entry(t).comment));
-  if (!init.length) issues.push({ level: 'warning', path: where, message: 'an MVU card needs a worldbook entry whose name contains [initvar], holding the initial variables' });
-  for (const t of init) if (!entry(t).disable) issues.push({ level: 'warning', path: t.path, message: 'keep the [initvar] entry disabled: it only initializes variables and should not be sent to the AI' });
-  if (!entries.some(t => /\[mvu_update\]/i.test(entry(t).comment))) issues.push({ level: 'warning', path: where, message: 'no entry starts with [mvu_update] (the update rules, the output format)' });
-  if (!entries.some(t => !entry(t).disable && entry(t).content?.includes('stat_data'))) issues.push({ level: 'warning', path: where, message: 'no entry shows the AI the current variables (such as a variable list with {{format_message_variable::stat_data}})' });
-  if (!schemaScript) {
-    issues.push({ level: 'warning', path: where, message: 'no script registers a schema (registerMvuSchema): variable updates are not validated' });
-    return issues;
-  }
-  let schema: any;
-  try {
-    schema = await loadSchema(content(schemaScript));
-  } catch (err) {
-    issues.push({ level: 'error', path: schemaScript.path, message: `the schema failed to load: ${(err as Error).message}` });
-    return issues;
-  }
-  const blocks = [
-    ...init.map(t => ({ path: t.path, yaml: entry(t).content ?? '' })),
-    ...greetings.flatMap(t => [...t.file.text.matchAll(/<initvar>([\s\S]*?)<\/initvar>/gi)].map(m => ({ path: t.path, yaml: m[1] }))),
-  ];
-  for (const t of blocks) {
-    let data: unknown;
-    try {
-      data = g.YAML.parse(t.yaml) ?? {};
-    } catch (err) {
-      issues.push({ level: 'error', path: t.path, message: `the initial variables are not valid YAML: ${(err as Error).message}` });
-      continue;
-    }
-    const r = parseWith(schema, data);
-    if (!r.ok) issues.push({ level: 'error', path: t.path, message: `the initial variables do not fit the schema:\n${r.error}` });
-    else if (r.note) issues.push({ level: 'error', path: schemaScript.path, message: r.note });
-  }
-  for (const t of entries) {
-    if (entry(t).disable) continue;
-    for (const path of statPaths(entry(t).content ?? '')) {
-      const err = schemaPathError(schema, path.split('.'));
-      if (err) issues.push({ level: 'error', path: t.path, message: `it reads stat_data.${path}, which is not in the schema (${err}): it always gets the default` });
-    }
-  }
-  return issues;
-}
-
-// ---- try_run -----------------------------------------------------------------------------------
-
-const MAX_OUTPUT = 20000;
-const clip = (text: string) => (text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n… (the result has ${text.length} characters; the first ${MAX_OUTPUT} are shown)` : text);
-
-function getPath(data: unknown, path: string): unknown {
-  let cur: any = data;
-  for (const part of path.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean)) {
-    if (cur == null) return undefined;
-    cur = cur[part];
-  }
-  return cur;
-}
-
-function parseInput(input: string): unknown {
-  try {
-    return input.trim() ? g.YAML.parse(input) : {};
-  } catch (err) {
-    throw new Error(`input is not valid YAML: ${(err as Error).message}`);
-  }
-}
-
-async function render(content: string, input: string): Promise<string> {
-  if (!content.includes('<%') && !content.includes('{{')) return 'This text has no EJS or macros: it is sent as it is';
-  const data = parseInput(input) ?? {};
-  let out = content;
-  if (content.includes('<%')) {
-    const ejs = g.EjsTemplate;
-    if (!ejs) throw new Error('the Prompt Template extension is off: EJS cannot run');
-    const env = await ejs.prepareContext();
-    const read = (key: string, opts: any = {}) => getPath(data, key) ?? opts?.defaults;
-    Object.defineProperty(env, 'variables', { value: data, configurable: true });
-    for (const name of ['getvar', 'getLocalVar', 'getGlobalVar', 'getMessageVar']) env[name] = read;
-    out = await ejs.evalTemplate(content, env);
-  }
-  out = out.replace(/\{\{(format_message_variable|get_message_variable|getvar|get_chat_variable|format_chat_variable)::([^}]+)\}\}/g, (_m, _name: string, key: string) => {
-    const v = getPath(data, key.trim());
-    return v == null ? '' : typeof v === 'object' ? F.dumpYaml(v).trimEnd() : String(v);
-  });
-  return out;
-}
-
-export async function tryRun(file: FileRec, input: string): Promise<string> {
-  switch (file.kind) {
-    case 'regex': {
-      const r = file.raw as RegexScript;
-      if (!regexFromString(r.findRegex)) throw new Error(`find_regex does not compile: ${regexError(r.findRegex)}`);
-      const substitute = (t: string) => (typeof g.substitudeMacros === 'function' ? g.substitudeMacros(t) : t);
-      const out = runRegexScript({ ...r, disabled: false }, input, { substitute, substituteEscaped: substitute });
-      const scope = F.regexScope(r);
-      const where = scope === 'the message text' ? 'it rewrites the saved message itself' : scope === 'display' ? 'only what is shown changes' : scope === 'prompt' ? 'only what is sent to the AI changes' : 'what is shown and what is sent to the AI change';
-      return out === input ? 'No match: the text is unchanged' : `Destination: ${scope} (${where}). The result:\n${clip(out)}`;
-    }
-    case 'entry':
-    case 'prompt':
-      return clip(await render((file.raw as WorldEntry | PresetPrompt).content ?? '', input));
-    case 'script': {
-      const code = (file.raw as F.ScriptItem).content ?? '';
-      if (!code.includes('registerMvuSchema') && !/export\s+const\s+Schema\b/.test(code)) throw new Error('only MVU schema scripts can be run (with registerMvuSchema or export const Schema)');
-      const schema = await loadSchema(code);
-      const r = parseWith(schema, parseInput(input));
-      if (!r.ok) return `Parsing failed:\n${r.error}`;
-      return clip(`Parsed:\n${F.dumpYaml(r.data)}${r.note ? `\nNote: ${r.note}` : ''}`);
-    }
-  }
-  throw new Error('this kind of file cannot be run. try_run takes regexes, entries and preset prompts with EJS or macros, and MVU schema scripts');
 }

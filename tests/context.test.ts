@@ -487,7 +487,7 @@ describe('compression in a generation', () => {
     };
     return { requests, stream };
   };
-  const deps = { persist: async () => {}, globals: () => ({}), characterVars: () => ({}), presetVars: () => ({}), scriptVars: () => ({}) };
+  const deps = { persist: async () => {}, globals: () => ({}) };
 
   it('sends the summary in place of the covered messages without changing the chat', async () => {
     const { requests, stream } = recorder();

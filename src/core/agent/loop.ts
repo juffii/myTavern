@@ -217,6 +217,34 @@ export function stepRequest(base: Omit<LLMRequest, 'messages' | 'tools'>, messag
   return req;
 }
 
+function isReadOnly(tool: AgentTool, args: unknown): boolean {
+  try {
+    return typeof tool.readOnly === 'function' ? !!tool.readOnly(args) : tool.readOnly === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Run one call, filling in its record (result, status, error); never throws. */
+async function executeTool(tool: AgentTool | undefined, rec: AgentToolCall, opts: AgentRunOptions): Promise<void> {
+  try {
+    if (!tool) throw new Error(`unknown tool "${rec.name}"`);
+    if (tool.formatMessage) await tool.formatMessage(rec.args);
+    if (opts.signal?.aborted) { rec.status = 'cancelled'; throw new Error('Cancelled before execution'); }
+    const value = await tool.run(rec.args, { ...opts.host, signal: opts.signal });
+    const { text: resultText, images } = toolResultOf(value);
+    rec.result = resultText;
+    if (images.length) rec.images = images;
+    rec.status = 'completed';
+  } catch (err) {
+    if (rec.status !== 'cancelled') rec.status = 'failed';
+    rec.error = err instanceof Error ? err.message : String(err);
+    rec.result = `Error: ${rec.error}`;
+  }
+  // what the app noted while it ran (a write the user applied only in part)
+  if (rec.notes?.length) rec.result = `${rec.result ?? ''}\n\n${rec.notes.join('\n')}`;
+}
+
 export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
   // 0 (or less): no limit, the run ends when the model stops calling tools or is stopped
   const maxSteps = (opts.maxSteps ?? 6) > 0 ? opts.maxSteps ?? 6 : Infinity;
@@ -354,34 +382,37 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
       break;
     }
 
-    // execute tools
+    // execute tools: in the order written, a run of read-only calls at the same time
     const records: AgentToolCall[] = [];
-    for (const call of calls) {
+    const queued = calls.map(call => {
       const tool = toolsByName.get(call.name);
       const rec: AgentToolCall = { id: call.id, name: call.name, args: safeParseArgs(call.arguments), stealth: tool?.stealth, status: 'running' };
-      if (opts.signal?.aborted || isLast) {
-        rec.status = 'cancelled'; rec.error = isLast ? 'Tool step limit reached' : 'Cancelled before execution'; rec.result = `Error: ${rec.error}`;
-        records.push(rec); continue;
+      return { tool, rec, readOnly: !!tool && isReadOnly(tool, rec.args) };
+    });
+    for (let i = 0; i < queued.length;) {
+      let j = i + 1;
+      if (queued[i].readOnly) while (j < queued.length && queued[j].readOnly) j++;
+      const batch = queued.slice(i, j);
+      i = j;
+      const started: Array<{ tool?: AgentTool; rec: AgentToolCall }> = [];
+      for (const { tool, rec } of batch) {
+        if (opts.signal?.aborted || isLast) {
+          rec.status = 'cancelled'; rec.error = isLast ? 'Tool step limit reached' : 'Cancelled before execution'; rec.result = `Error: ${rec.error}`;
+          continue;
+        }
+        emit({ type: 'tool_start', call: rec });
+        await opts.onTool?.(rec);
+        started.push({ tool, rec });
       }
-      emit({ type: 'tool_start', call: rec });
-      await opts.onTool?.(rec);
-      try {
-        if (!tool) throw new Error(`unknown tool "${call.name}"`);
-        if (tool.formatMessage) await tool.formatMessage(rec.args);
-        if (opts.signal?.aborted) { rec.status = 'cancelled'; throw new Error('Cancelled before execution'); }
-        const value = await tool.run(rec.args, { ...opts.host, signal: opts.signal });
-        const { text: resultText, images } = toolResultOf(value);
-        rec.result = resultText;
-        if (images.length) rec.images = images;
-        rec.status = 'completed';
-      } catch (err) {
-        if (rec.status !== 'cancelled') rec.status = 'failed';
-        rec.error = err instanceof Error ? err.message : String(err);
-        rec.result = `Error: ${rec.error}`;
+      const running = started.map(({ tool, rec }) => executeTool(tool, rec, opts));
+      // results come back in the order the calls were written, whichever finishes first
+      for (let k = 0; k < started.length; k++) {
+        await running[k];
+        const rec = started[k].rec;
+        emit({ type: 'tool_end', call: rec });
+        await opts.onTool?.(rec);
       }
-      emit({ type: 'tool_end', call: rec });
-      await opts.onTool?.(rec);
-      records.push(rec);
+      records.push(...batch.map(b => b.rec));
     }
     step.toolCalls = records;
     steps.push(step);

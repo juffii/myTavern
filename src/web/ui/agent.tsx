@@ -4,9 +4,9 @@
  * open chat allows them), whether the process is shown in chat, and the tools scripts and
  * extensions have registered.
  */
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { postProcessingAllowsTools, type PostProcessing } from '@core/prompt/postprocess';
-import type { AppSettings } from '../api';
+import { api, type AppSettings } from '../api';
 import { functionTools } from '../st/context';
 import { st } from '../st/state';
 import { chatRenderer, TOOL_CALL_RENDERS } from '../st/chat-dom';
@@ -81,6 +81,59 @@ function ToolRow({ tool }: { tool: (typeof functionTools.tools)[number] }) {
   );
 }
 
+type SearchProvider = NonNullable<NonNullable<AppSettings['webSearch']>['provider']>;
+const SEARCH_PROVIDERS: Array<[SearchProvider, string, string?]> = [
+  ['duckduckgo', 'DuckDuckGo (no key; may refuse many searches in a row)'],
+  ['searxng', 'SearXNG (your own instance)'],
+  ['tavily', 'Tavily', 'api_key_tavily'],
+  ['serper', 'Serper (Google)', 'api_key_serper'],
+  ['serpapi', 'SerpApi (Google)', 'api_key_serpapi'],
+  ['zai', 'Z.AI', 'api_key_zai'],
+];
+
+/** Where AI tools search the web: the provider, and its key (kept with ST's secrets) or address. */
+function WebSearch() {
+  const web = st.settings?.webSearch ?? {};
+  const provider = web.provider ?? 'duckduckgo';
+  const secret = SEARCH_PROVIDERS.find(p => p[0] === provider)?.[2];
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [key, setKey] = useState('');
+  const [url, setUrl] = useState(web.searxngUrl ?? '');
+  useEffect(() => {
+    setHasKey(null);
+    if (secret) void api.scriptSecret({ key: secret, action: 'id' }).then(r => setHasKey(!!r.value)).catch(() => setHasKey(false));
+  }, [secret]);
+  const saveKey = async () => {
+    if (!secret || !key.trim()) return;
+    await api.scriptSecret({ key: secret, action: 'write', value: key.trim(), label: 'Web search' });
+    setKey('');
+    setHasKey(true);
+  };
+  return (
+    <div className="flex-container flexFlowColumn">
+      <label className="flex-container flexFlowColumn flexNoGap">
+        <small>{t('Web search')}</small>
+        <select className="text_pole" aria-label={t('Web search')} value={provider} onChange={e => void saveSettings({ webSearch: { ...web, provider: e.target.value as SearchProvider } })}>
+          {SEARCH_PROVIDERS.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
+        </select>
+      </label>
+      {provider === 'searxng' ? (
+        <input className="text_pole" placeholder="https://searx.example.org" aria-label={t('SearXNG address')} value={url}
+          onChange={e => setUrl(e.target.value)} onBlur={() => void saveSettings({ webSearch: { ...web, searxngUrl: url.trim() } })} />
+      ) : null}
+      {secret ? (
+        <div className="flex-container alignItemsCenter">
+          <input className="text_pole flex1" type="password" autoComplete="off" aria-label={t('API key')}
+            placeholder={hasKey ? t('A key is saved; enter a new one to replace it') : t('API key')} value={key}
+            onChange={e => setKey(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void saveKey(); }} />
+          <div className="menu_button" role="button" tabIndex={0} onClick={() => void saveKey()}>{t('Save')}</div>
+        </div>
+      ) : null}
+      <small className="mt-hint">{t('For tools that search and read the web, such as Lyra\'s. Reading a site, and searching, ask for permission like other tool access; pages on your own computer or network cannot be read.')}</small>
+    </div>
+  );
+}
+
 export function AgentPanel() {
   useVersion();
   const tools = useExternal(functionTools.subscribe, () => functionTools.tools);
@@ -127,6 +180,7 @@ export function AgentPanel() {
           )) : <small className="mt-faint">{t('Nothing yet')}</small>}
         </div>
       ) : null}
+      <WebSearch />
       <StepLimit
         label={t('Tool Call Recurse Limit')}
         title={t('The most requests to the model per generation (including the final answer). At the limit, the last step is sent without tools. The same setting as Tool Call Recurse Limit in AI Response Configuration.')}

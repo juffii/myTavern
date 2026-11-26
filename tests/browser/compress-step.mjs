@@ -46,7 +46,9 @@ try {
     for (const t of [...manager.tools]) manager.unregisterFunctionTool?.(t.name);
     ctx.registerFunctionTool({ name: 'read_long', description: 'Read a long file', parameters: { type: 'object', properties: {} }, action: () => `LONG_RESULT ${words}` });
   });
-  const long = Array.from({ length: 700 }, (_, i) => `第${i}句：设定细节 ${(i * 104729 % 997).toString(36)}`).join('，');
+  // the fixture preset's tail quotes the last user message, so the request carries this twice: with the tool
+  // result it must still fit the 15k budget (exact counts), while passing the 1500-token threshold
+  const long = Array.from({ length: 300 }, (_, i) => `第${i}句：设定细节 ${(i * 104729 % 997).toString(36)}`).join('，');
   await page.locator('#send_textarea').fill(`OLD_REQUEST ${long}`);
   await page.locator('#send_but').click();
   await page.waitForFunction(() => window.SillyTavern.getContext().chat.some(m => m.mes.includes('模拟回复')) && !document.body.classList.contains('mt-generating'), null, { timeout: 60000 });
@@ -70,7 +72,7 @@ try {
   assert.equal(result.replied, true);
   const text = r => JSON.stringify(r);
   // a summarizing request ends with the summary instruction
-  const summarizes = r => String(r.request.messages.at(-1)?.content ?? '').includes('暂停当前任务');
+  const summarizes = r => String((r.mytavern?.request ?? r.request ?? r).messages.at(-1)?.content ?? '').includes('暂停当前任务');
   const chatRequests = requests.filter(r => !summarizes(r));
   const summarizing = requests.filter(summarizes);
   assert.equal(chatRequests.length, 2, 'the tool step and the answer');

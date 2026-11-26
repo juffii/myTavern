@@ -3,6 +3,7 @@
  * Supports quoting, `{: closures :}`, scoped variables (/let /var, {{var::x}}), control flow
  * (/if /while /times /run /return /abort) and the commands cards commonly use.
  */
+import type { CustomMacro } from '@core/macros/engine';
 import { get as lodashGet } from 'lodash-es';
 import DOMPurify from 'dompurify';
 import { entityTags } from './tags';
@@ -18,6 +19,7 @@ import { SlashCommand, SlashCommandArgument, SlashCommandNamedArgument } from '@
 import { nativeCommandMetadata } from '@core/stscript-native-metadata';
 import { parseNumericSeries, scriptRegex, arrayWrap, arrayUnwrap, trimToStartSentence, trimToEndSentence } from '@core/stscript-values';
 import { encodeTextAsync, decodeTextAsync } from './tokenizers';
+import { countTokensAsync } from './token-counts';
 import { getPromptOrder } from '@core/prompt/assemble';
 import { slashCommandReturnHelper } from './slash-return';
 import { installAppSlashCommands } from './slash-app';
@@ -30,8 +32,15 @@ import { checkAccess } from '../api';
 
 // ---- parsing -------------------------------------------------------------------------------
 
+/** ST SlashCommandBreakController: a closure's /break, as its caller sees it. */
+export class SlashCommandBreakController {
+  isBreak = false;
+  break(): void { this.isBreak = true; }
+}
+
 export class Closure {
   syntax?: SyntaxClosure;
+  breakController?: SlashCommandBreakController;
   executeNow = false;
   argumentList: Array<{ name: string; value: Value }> = [];
   providedArgumentList: Array<{ name: string; value: Value }> = [];
@@ -53,12 +62,13 @@ export class Closure {
     const copy = new Closure(this.source, undefined, this.location);
     copy.scope = this.scope.getCopy(); copy.syntax = this.syntax; copy.executeNow = this.executeNow;
     copy.argumentList = this.argumentList.map(arg => ({ ...arg })); copy.providedArgumentList = this.providedArgumentList.map(arg => ({ ...arg }));
-    copy.abortController = this.abortController; copy.onProgress = this.onProgress;
+    copy.abortController = this.abortController; copy.onProgress = this.onProgress; copy.breakController = this.breakController;
     return copy;
   }
   async execute(): Promise<ExecResult> {
     const result = await executeSlashCommands(this.source, { scope: this.scope.parent, pipe: this.scope.pipe, closure: this, abortController: this.abortController, onProgress: this.onProgress });
     if (result.isError) throw new Error(result.errorMessage);
+    if (result.isBreak) this.breakController?.break();
     return result;
   }
 }
@@ -352,7 +362,7 @@ function makeCtx(scope: Scope, pipe: Value): Ctx {
     sub: (v: string) => {
       if (ctx.resolved) return v;
       const s = st.session;
-      const custom = new Map<string, (args: string[], raw: string) => string>([...(s?.macroEnv().custom ?? new Map())]);
+      const custom = new Map<string, CustomMacro>([...(s?.macroEnv().custom ?? new Map())]);
       custom.set('pipe', () => encode(ctx.pipe));
       custom.set('var', args => encode(scope.has(args[0] ?? '') ? scope.getVariable(args[0], args[1]) : ''));
       const macroList = scope.macroList;
@@ -526,16 +536,20 @@ export async function executeSlashCommands(text: string, opts: ScriptExecutionOp
   const ownsController = !!controller && !inherited;
   const finish = (result: ExecResult): ExecResult => {
     if (ownsController) {
+      if ((globalThis as any).__mtScriptAbort === abortForScope) delete (globalThis as any).__mtScriptAbort;
       if (result.isAborted) controller!.stop();
       controller!.finish(toStr(result.pipe), result.errorMessage);
     }
     return Object.assign(new SlashCommandClosureResult(), result);
   };
+  let abortForScope: ScriptAbortController | undefined;
   try {
     let scope = new Scope(opts.scope ?? globalScope);
     scope.parserFlags = opts.parserFlags ?? opts.scope?.parserFlags;
     if (opts.abortController) scope.abortController = opts.abortController;
     else scope.abortController ??= scope.parent?.getAbortController() ?? new SlashCommandAbortController();
+    abortForScope = scope.getAbortController();
+    if (ownsController && abortForScope) (globalThis as any).__mtScriptAbort = abortForScope;
     if (opts.onProgress) scope.onProgress = opts.onProgress;
     if (opts.args) { scope = new Scope(scope); scope.quickReplyArgs = opts.args; }
     if (controller) {
@@ -694,7 +708,7 @@ register(['impersonate', 'imp'], async (ctx, cmd) => {
   return runGenerationCommand(s, isTrue(ctx.arg(cmd, 'await')), async () => { setInput(''); const text = await s.generate('impersonate', { quietPrompt: cmd.unnamedRaw ? ctx.text(cmd) : undefined, quietToLoud: !!ctx.text(cmd) }); setInput(text); });
 });
 register('gen', async (ctx, cmd) => {
-  const { generateQuietPrompt } = await import('./th/generate');
+  const { generateQuietPrompt } = await import('./quiet-prompt');
   setInput(''); const locks = /^(true|on|yes|1)$/i.test(ctx.arg(cmd, 'lock')) ? Array.from(document.querySelectorAll<HTMLInputElement | HTMLButtonElement>('#send_textarea, #send_but')).map(el => ({ el, disabled: el.disabled })) : [];
   for (const { el } of locks) el.disabled = true;
   try {
@@ -706,16 +720,20 @@ register('gen', async (ctx, cmd) => {
   } finally { for (const { el, disabled } of locks) el.disabled = disabled; }
 });
 register('genraw', async (ctx, cmd) => {
-  const { generateRaw } = await import('./th/generate');
+  const { generateRaw } = await import('./context');
   const text = ctx.text(cmd); if (!text) return ''; setInput('');
   const resolve = (key: string) => { const raw = ctx.arg(cmd, key); return String(ctx.scope.has(raw) ? ctx.scope.getVariable(raw) : st.session?.vars.macroVariables().getLocal(raw) ?? st.session?.vars.macroVariables().getGlobal(raw) ?? raw); };
   const system = resolve('system'), raw = resolve('stop'), parsed = raw ? parseMaybeJson(raw) : [], prefill = resolve('prefill');
   const locks = /^(true|on|yes|1)$/i.test(ctx.arg(cmd, 'lock')) ? Array.from(document.querySelectorAll<HTMLInputElement | HTMLButtonElement>('#send_textarea, #send_but')).map(el => ({ el, disabled: el.disabled })) : [];
   for (const { el } of locks) el.disabled = true;
   try {
-    let result = prefill + await generateRaw({ user_input: text, ordered_prompts: [...(system ? [{ role: 'system', content: system }] : []), 'user_input'], response_length: Number(resolve('length')), stop: Array.isArray(parsed) ? parsed.map(String) : [], prefill });
+    let result: string = await generateRaw({ prompt: text, systemPrompt: system, prefill, responseLength: Number(resolve('length')) || null, stop: Array.isArray(parsed) ? parsed.map(String) : [] });
+    // ST trimNames
     if (!/^(false|off|no|0)$/i.test(ctx.arg(cmd, 'trim'))) { const esc = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); result = result.replace(new RegExp(`^\\s*(?:${esc(session().charName)}|${esc(session().config.userName)}):\\s*`, 'i'), ''); }
-    if (ctx.arg(cmd, 'as') === 'char') await session().addMessage({ name: session().charName, is_user: false, is_system: false, mes: result }); return result;
+    return result;
+  } catch (error) {
+    toast('error', String((error as Error)?.message ?? error), t('API Error'));
+    return '';
   } finally { for (const { el, disabled } of locks) el.disabled = disabled; }
 });
 register(['stop', 'generate-stop'], () => {
@@ -1056,7 +1074,7 @@ register('match', (ctx, cmd) => {
 });
 register(['array-wrap', 'list-wrap'], (ctx, cmd) => arrayWrap(plainText(ctx, cmd), !isFalse(ctx.arg(cmd, 'stringify', 'true'))));
 register(['array-unwrap', 'list-unwrap'], (ctx, cmd) => arrayUnwrap(plainText(ctx, cmd)));
-register('tokens', async (ctx, cmd) => String((await encodeTextAsync(plainText(ctx, cmd))).length));
+register('tokens', async (ctx, cmd) => String(await countTokensAsync(plainText(ctx, cmd))));
 register('trimtokens', async (ctx, cmd) => {
   const text = plainText(ctx, cmd), rawLimit = ctx.arg(cmd, 'limit'), limit = Number(lookupVar(ctx.scope, rawLimit) ?? rawLimit);
   if (Number.isNaN(limit)) return text;
@@ -1191,7 +1209,6 @@ register('getchatname', () => session().file);
 register(['go', 'char'], async (ctx, cmd) => {
   const name = plainText(ctx, cmd).trim();
   if (!name) return st.character?.name ?? '';
-  const { findCharacter } = await import('./th/character');
   const character = findCharacter(name);
   if (!character) throw new Error(t`The character card '${name}' doesn't exist`);
   await st.openChat(character.avatar, character.chat || undefined);
@@ -1208,7 +1225,7 @@ register(['char-find', 'findchar'], (ctx, cmd) => {
   return (selected ?? candidates[0])?.avatar ?? '';
 }, { namedArgumentList: [{ name: 'tag', acceptsMultiple: true }] as any });
 register(['char-get', 'char-data'], async (ctx, cmd) => {
-  const { findCharacter } = await import('./th/character'), character = findCharacter(ctx.arg(cmd, 'char', 'current'));
+  const character = findCharacter(ctx.arg(cmd, 'char', 'current'));
   if (!character) return '';
   const { getCharacterFull } = await import('./data'), full = await getCharacterFull(character.avatar), data = full.data;
   const info = { ...data, avatar: full.avatar, talkativeness: data.extensions?.talkativeness ?? 0.5,
@@ -1283,7 +1300,7 @@ register('clipboard-set', async (ctx, cmd) => { await navigator.clipboard.writeT
 
 // world info
 register('getchatbook', async (ctx, cmd) => {
-  const { getChatLorebook, getOrCreateChatLorebook } = await import('./th/worldbook');
+  const { getChatLorebook, getOrCreateChatLorebook } = await import('./lorebook-binding');
   if (!st.session) { toast('warning', t('Open a chat to get its chat lorebook')); return ''; }
   // ST: the bound book; otherwise create one (named by `name`, which must be free) unless create=false
   const bound = getChatLorebook();
@@ -1441,4 +1458,11 @@ export class SlashCommandParser {
     const syntax = createSyntaxParser(scope).parse(text, verifyCommandNames, flags);
     return closureFromSyntax(syntax, scope, { source: 'STscript', text, offset: 0 });
   }
+}
+
+/** A character by name or avatar file (`current`, or empty, is the open one). */
+function findCharacter(name: string) {
+  if (!name || name === 'current') return st.characters[st.thisChid ?? -1] ?? null;
+  const lower = name.toLowerCase();
+  return st.characters.find(c => c.name.toLowerCase() === lower || c.avatar.toLowerCase() === lower || c.avatar.toLowerCase() === `${lower}.png`) ?? null;
 }

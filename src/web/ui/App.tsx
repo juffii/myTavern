@@ -9,21 +9,30 @@ import { AgentPanel } from './agent';
 import { WorldInfoPanel } from './worldinfo';
 import { UserSettingsPanel } from './user-settings';
 import { BackgroundsPanel } from './backgrounds';
-import { ExtensionsHeader, ExtensionsLeft, ExtensionsRight } from './extensions';
+import { ExtensionsHeader, ExtensionsRight } from './extensions';
 import { RegexSettings } from './regex';
 import { PersonaPanel } from './persona';
 import { CharactersPanel } from './characters';
 import { Dialogs } from './dialogs';
-import { ThToolWindows } from './th-tools';
 import { restorePins } from './shell';
 import { Welcome, TemporaryChatStatus } from './welcome';
 import { ScriptAutocomplete } from './script-autocomplete';
 import { ExpressionStage } from './expressions';
+import { PanelBoundary } from './error-boundary';
 import { t } from '../i18n';
 
 function Portal({ target, children }: { target: string; children: ReactNode }) {
   const el = document.getElementById(target);
   return el ? createPortal(children, el) : null;
+}
+
+/** A panel in its place on the page; a render error stays inside it instead of blanking the whole app. */
+function Panel({ target, name, children }: { target: string; name: string; children: ReactNode }) {
+  return (
+    <Portal target={target}>
+      <PanelBoundary name={name}>{children}</PanelBoundary>
+    </Portal>
+  );
 }
 
 export function App() {
@@ -51,49 +60,47 @@ export function App() {
   if (!ready) return null;
   return (
     <>
-      <Portal target="mt-ai-config">
+      <Panel target="mt-ai-config" name={t('Chat Completion settings')}>
         <AIConfigPanel />
-      </Portal>
-      <Portal target="mt-api">
+      </Panel>
+      <Panel target="mt-api" name={t('API Connections')}>
         <ApiPanel />
-      </Portal>
-      <Portal target="mt-formatting">
+      </Panel>
+      <Panel target="mt-formatting" name={t('Formatting')}>
         <FormattingPanel />
-      </Portal>
-      <Portal target="mt-agent">
+      </Panel>
+      <Panel target="mt-agent" name={t('Agent')}>
         <AgentPanel />
-      </Portal>
-      <Portal target="mt-worldinfo">
+      </Panel>
+      <Panel target="mt-worldinfo" name={t('World Info')}>
         <WorldInfoPanel />
-      </Portal>
-      <Portal target="mt-user-settings">
+      </Panel>
+      <Panel target="mt-user-settings" name={t('User Settings')}>
         <UserSettingsPanel />
-      </Portal>
-      <Portal target="mt-backgrounds">
+      </Panel>
+      <Panel target="mt-backgrounds" name={t('Backgrounds')}>
         <BackgroundsPanel />
-      </Portal>
-      <Portal target="mt-extensions-header">
+      </Panel>
+      <Panel target="mt-extensions-header" name={t('Extensions')}>
         <ExtensionsHeader />
-      </Portal>
-      <Portal target="mt-extensions-left">
-        <ExtensionsLeft />
-      </Portal>
-      <Portal target="mt-extensions-right">
+      </Panel>
+      <Panel target="mt-extensions-right" name={t('Extensions')}>
         <ExtensionsRight />
-      </Portal>
-      <Portal target="regex_container">
+      </Panel>
+      <Panel target="regex_container" name={t('Regex')}>
         <RegexSettings />
-      </Portal>
-      <Portal target="mt-persona">
+      </Panel>
+      <Panel target="mt-persona" name={t('Persona Management')}>
         <PersonaPanel />
-      </Portal>
-      <Portal target="mt-characters">
+      </Panel>
+      <Panel target="mt-characters" name={t('Character Management')}>
         <CharactersPanel />
-      </Portal>
-      <Welcome />
+      </Panel>
+      <PanelBoundary name={t('Welcome')}>
+        <Welcome />
+      </PanelBoundary>
       <TemporaryChatStatus />
       <Dialogs />
-      <ThToolWindows />
       <ScriptAutocomplete />
       <ExpressionStage />
     </>

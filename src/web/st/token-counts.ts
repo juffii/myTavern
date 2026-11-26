@@ -1,15 +1,16 @@
 /**
- * Counting without blocking the page. The tokenizer is synchronous and a long chat takes seconds to
- * count, so views that only show counts (the context preview, compression's regions) count in a worker:
+ * Counting without blocking the page. The page runs no tokenizer: counts come from a worker that loads
+ * them, kept in core's count cache (and per chat in IndexedDB, token-store.ts), where countTokens finds them.
  *
  * - settle(run): runs `run` with estimates for the texts not counted yet, counts those in the worker,
- *   and runs it again, until a pass needs no new count; core's count cache then answers every count.
+ *   and runs it again, until a pass needs no new count. Prompt building does the same (countMissing).
  * - countSoon(): a count for a render; an estimate until the worker has it, then `onReady`.
+ * - countTokensAsync(): ST getTokenCountAsync.
  *
- * Models the worker cannot load count through the server; without workers the page counts itself.
+ * Models the worker cannot load, or no worker at all, count on the server.
  */
-import { countTokens, estimateMisses, getTokenizerModel, peekTokenCount, primeTokenCount, type TokenMisses } from '@core/tokens';
-import { encodeTextAsync } from './tokenizers';
+import { countTokens, estimateMisses, getTokenizerModel, hasLocalTokenizer, peekTokenCount, primeTokenCount, type TokenMisses } from '@core/tokens';
+import { activeTokenizerModel, encodeTextAsync } from './tokenizers';
 import type { CountReply, CountRequest } from './tokenizer-worker';
 
 let worker: Worker | null | undefined;
@@ -49,17 +50,39 @@ function countInWorker(model: string, texts: string[]): Promise<Array<number | n
   });
 }
 
+/** Has the worker load `model`'s tokenizer now, so the first counts do not wait for it. */
+export async function warmCounter(model: string): Promise<void> {
+  await countInWorker(getTokenizerModel(model), []);
+}
+
+/**
+ * Counts of `texts` without the main thread: kept counts, then the worker, then the server for what the worker
+ * cannot count (ST counts on the server). Each is kept where countTokens finds it; null where nothing could count.
+ */
+async function countMany(model: string, texts: string[]): Promise<Array<number | null>> {
+  const out: Array<number | null> = texts.map(t => peekTokenCount(t, model) ?? null);
+  const todo = texts.map((t, i) => [t, i] as const).filter(([, i]) => out[i] === null);
+  if (!todo.length) return out;
+  const counts = await countInWorker(model, todo.map(([t]) => t));
+  await Promise.all(todo.map(async ([text, i], k) => {
+    const n = counts[k] ?? (await encodeTextAsync(text, model).catch(() => null))?.length ?? null;
+    if (n !== null) primeTokenCount(text, model, n);
+    out[i] = n;
+  }));
+  return out;
+}
+
 /** Counts the texts of `misses` off the main thread and keeps the counts, where core's countTokens finds them. */
 export async function countOffThread(misses: TokenMisses): Promise<void> {
-  await Promise.all([...misses].map(async ([model, set]) => {
-    const texts = [...set].filter(t => peekTokenCount(t, model) === undefined);
-    if (!texts.length) return;
-    const counts = await countInWorker(model, texts);
-    await Promise.all(texts.map(async (text, i) => {
-      const n = counts[i] ?? (await encodeTextAsync(text, model).catch(() => null))?.length;
-      if (n !== undefined && n !== null) primeTokenCount(text, model, n);
-    }));
-  }));
+  await Promise.all([...misses].map(([model, set]) => countMany(model, [...set])));
+}
+
+/** ST getTokenCountAsync: a count that never runs a tokenizer on the main thread. */
+export async function countTokensAsync(text: string, model = activeTokenizerModel()): Promise<number> {
+  if (!text) return 0;
+  const [n] = await countMany(getTokenizerModel(model), [text]);
+  if (n === null) throw new Error(`Tokenizer ${getTokenizerModel(model)} could not count`);
+  return n;
 }
 
 /**
@@ -109,8 +132,9 @@ function flush(): void {
 export function countSoon(text: string, model: string, onReady: () => void): number | undefined {
   const known = peekTokenCount(text, model);
   if (known !== undefined) return known;
-  if (text.length < 64) return countTokens(text, model);
   const selected = getTokenizerModel(model);
+  // a short text counts at once where the tokenizer is here; elsewhere it would wait on the server
+  if (text.length < 64 && hasLocalTokenizer(selected)) return countTokens(text, model);
   let set = queued.get(selected);
   if (!set) queued.set(selected, set = new Set());
   set.add(text);

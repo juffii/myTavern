@@ -25,6 +25,7 @@ import { t } from '../i18n';
 import { notify, saveSettings, refreshSession } from '../store';
 import { useLocalStorage, useVersion } from './kit';
 import { activeTokenizerModel, encodeTextAsync } from '../st/tokenizers';
+import { LastScanCell, LastScanDot, lastTrace, traceTone } from './worldinfo-trace';
 import { EntryPage, readDataUrl, inChatOf, inHistoryOf, lifecycleLabel, positionLabel, roleLabel, statusIcon, strategyLabel } from './worldinfo-entry';
 
 // ---- places and items -----------------------------------------------------------------------------------------
@@ -90,7 +91,7 @@ const typeLabel = (type: EntryType) => (type === 'txt' ? t('Text') : type === 'm
 
 // ---- columns --------------------------------------------------------------------------------------------------
 
-type ColumnId = 'name' | 'type' | 'enabled' | 'strategy' | 'position' | 'depth' | 'role' | 'lifecycle' | 'order' | 'probability' | 'tokens';
+type ColumnId = 'name' | 'type' | 'enabled' | 'strategy' | 'position' | 'depth' | 'role' | 'lifecycle' | 'order' | 'probability' | 'tokens' | 'scan';
 const COLUMNS: Array<{ id: ColumnId; label: string }> = [
   { id: 'name', label: 'Name' },
   { id: 'type', label: 'Type' },
@@ -103,6 +104,7 @@ const COLUMNS: Array<{ id: ColumnId; label: string }> = [
   { id: 'order', label: 'Order' },
   { id: 'probability', label: 'Trigger %' },
   { id: 'tokens', label: 'Tokens' },
+  { id: 'scan', label: 'Last scan' },
 ];
 /** A column clicked once sorts up, twice down, a third time not at all: the book's own order. */
 interface Sort {
@@ -111,7 +113,7 @@ interface Sort {
 }
 
 /** Entries by a column, then (as ST sorts) order descending and UID ascending. */
-function comparator(sort: Sort, tokens: Map<number, number | undefined>): (a: WorldEntry, b: WorldEntry) => number {
+function comparator(sort: Sort, tokens: Map<number, number | undefined>, book: string): (a: WorldEntry, b: WorldEntry) => number {
   if (!sort.col) return (a, b) => (a.displayIndex ?? a.uid) - (b.displayIndex ?? b.uid) || a.uid - b.uid;
   const value: Record<ColumnId, (e: WorldEntry) => number | string> = {
     name: e => e.comment ?? '',
@@ -125,6 +127,10 @@ function comparator(sort: Sort, tokens: Map<number, number | undefined>): (a: Wo
     order: e => Number(e.order ?? 100),
     probability: e => Number(e.probability ?? 100),
     tokens: e => tokens.get(e.uid) ?? 0,
+    scan: e => {
+      const trace = lastTrace(book, e.uid);
+      return trace ? ['on', 'near', 'off'].indexOf(traceTone(trace)) : 3;
+    },
   };
   const get = value[sort.col];
   return (a, b) => {
@@ -242,6 +248,52 @@ const halfOf = (e: React.DragEvent, el: HTMLElement): DropPos => {
 // ---- context menu ---------------------------------------------------------------------------------------------
 
 type MenuItem = { label: string; onClick: () => void; disabled?: boolean; danger?: boolean; hint?: string } | 'separator';
+/** Where a menu opens: a mouse event, or a point (a long press) */
+type MenuAt = { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void };
+
+// ---- touch ----------------------------------------------------------------------------------------------------
+
+const LONG_PRESS_MS = 500;
+/** A finger held still this long is a long press; one that moves farther is scrolling. */
+const LONG_PRESS_SLOP = 10;
+/** Without hover and right-click, a touch screen can't drag rows (the long press is taken). */
+const coarsePointer = () => window.matchMedia('(pointer: coarse)').matches;
+
+/**
+ * Touch presses on a row: a long press stands in for right-click, and the click that follows a press tells
+ * whether a finger made it. Mouse and pen presses pass through untouched.
+ */
+function useTouchPress(onLongPress: (at: MenuAt) => void) {
+  const state = useRef({ timer: 0, x: 0, y: 0, touch: false, fired: false });
+  const cancel = () => clearTimeout(state.current.timer);
+  useEffect(() => cancel, []);
+  return {
+    /** the press that ends in this click was a finger's */
+    touched: () => state.current.touch,
+    /** the press was long: its click is spent */
+    held: () => state.current.fired,
+    handlers: {
+      onPointerDown: (e: React.PointerEvent) => {
+        const s = state.current;
+        cancel();
+        s.touch = e.pointerType === 'touch';
+        s.fired = false;
+        s.x = e.clientX;
+        s.y = e.clientY;
+        if (s.touch) s.timer = window.setTimeout(() => {
+          s.fired = true;
+          onLongPress({ clientX: s.x, clientY: s.y });
+        }, LONG_PRESS_MS);
+      },
+      onPointerMove: (e: React.PointerEvent) => {
+        const s = state.current;
+        if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > LONG_PRESS_SLOP) cancel();
+      },
+      onPointerUp: cancel,
+      onPointerCancel: cancel,
+    },
+  };
+}
 
 function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -431,13 +483,14 @@ function TreeRow({ depth, glyph, label, title, current, expanded, expandable, on
   expandable: boolean;
   onToggle: () => void;
   onOpen: () => void;
-  onMenu: (e: React.MouseEvent) => void;
+  onMenu: (at: MenuAt) => void;
   where: Where;
   onDrop: (copy: boolean) => void;
   onFiles?: (files: File[]) => void;
   badge?: ReactNode;
 }) {
   const drop = useDrop(where, (_pos, copy) => onDrop(copy), onFiles);
+  const press = useTouchPress(onMenu);
   // a closed node opens while something is held over it
   useEffect(() => {
     if (!drop.pos || expanded || !expandable) return;
@@ -452,8 +505,9 @@ function TreeRow({ depth, glyph, label, title, current, expanded, expandable, on
       aria-expanded={expandable ? expanded : undefined}
       aria-selected={current}
       title={title ?? label}
-      onClick={onOpen}
-      onContextMenu={onMenu}
+      onClick={() => !press.held() && onOpen()}
+      onContextMenu={e => (press.touched() ? e.preventDefault() : onMenu(e))}
+      {...press.handlers}
       {...drop.handlers}
     >
       <span
@@ -488,7 +542,11 @@ interface RowContext {
   tokens: Map<number, number | undefined>;
   select: (key: string, e: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) => void;
   open: (item: Item) => void;
-  showMenu: (e: React.MouseEvent, items: MenuItem[]) => void;
+  /** a finger's tap: opens the row, or while picking, selects or unselects it */
+  tap: (item: Item) => void;
+  /** a finger's long press: starts picking (or goes on), with the row selected; the keys picked */
+  pick: (key: string) => string[];
+  showMenu: (at: MenuAt, items: MenuItem[]) => void;
   itemsMenu: (keys: string[]) => MenuItem[];
   patchEntry: (uid: number, patch: Partial<WorldEntry>) => void;
   transfer: (from: string, items: TreeItem[], to: string, into: string, copy: boolean, before?: TreeItem | 'stay' | null) => Promise<void>;
@@ -502,7 +560,7 @@ interface RowContext {
 }
 
 function Row({ item, ctx }: { item: Item; ctx: RowContext }) {
-  const { bookName, folder, sort, searching, keys, pinned, selected, selectedKeys, cursor, cutKeys, globalBooks, tokens, select, open, showMenu, itemsMenu, patchEntry, transfer, current, setEntries, accepts, alreadyIn, intoWhere, importFiles, rerender } = ctx;
+  const { bookName, folder, sort, searching, keys, pinned, selected, selectedKeys, cursor, cutKeys, globalBooks, tokens, select, open, tap, pick, showMenu, itemsMenu, patchEntry, transfer, current, setEntries, accepts, alreadyIn, intoWhere, importFiles, rerender } = ctx;
   const entry = item.kind === 'entry' ? item.entry : null;
   const reorder = !sort.col && !searching;
   const drop = useDrop(
@@ -529,6 +587,7 @@ function Row({ item, ctx }: { item: Item; ctx: RowContext }) {
     },
     item.kind === 'entry' ? undefined : files => void importFiles(files, item.kind === 'book' ? item.name : bookName, item.kind === 'folder' ? item.path : ''),
   );
+  const press = useTouchPress(at => showMenu(at, itemsMenu(pick(item.key))));
   const isSelected = selected.has(item.key);
   const cells: ReactNode[] = [];
   if (item.kind === 'book') {
@@ -557,6 +616,7 @@ function Row({ item, ctx }: { item: Item; ctx: RowContext }) {
       <span key="name" className="mt-wi-c-name">
         <GlyphMark glyph={isImageType(entryType(entry.comment ?? '')) ? 'image' : 'entry'} />
         <span className="mt-wi-name-text">{entry.comment || <em className="mt-wi-untitled">{t('(untitled)')}</em>}</span>
+        <LastScanDot book={bookName} uid={entry.uid} />
         {searching && item.folder !== folder ? <small className="mt-wi-where">{item.folder || '/'}</small> : null}
       </span>,
       <span key="type" className="mt-wi-c-type">{typeLabel(entryType(entry.comment ?? ''))}</span>,
@@ -582,6 +642,7 @@ function Row({ item, ctx }: { item: Item; ctx: RowContext }) {
       <span key="order" className="mt-wi-c-order">{entry.order}</span>,
       <span key="probability" className="mt-wi-c-probability">{entry.useProbability === false ? '' : entry.probability}</span>,
       <span key="tokens" className="mt-wi-c-tokens">{tokens.get(entry.uid) ?? ''}</span>,
+      <LastScanCell key="scan" book={bookName} uid={entry.uid} />,
     );
   }
   return (
@@ -590,10 +651,15 @@ function Row({ item, ctx }: { item: Item; ctx: RowContext }) {
       data-key={item.key}
       role="row"
       aria-selected={isSelected}
-      draggable={item.kind !== 'book'}
-      onClick={e => select(item.key, e)}
-      onDoubleClick={() => open(item)}
+      draggable={item.kind !== 'book' && !coarsePointer()}
+      onClick={e => {
+        if (press.held()) return;
+        if (press.touched()) tap(item);
+        else select(item.key, e);
+      }}
+      onDoubleClick={() => !press.touched() && open(item)}
       onContextMenu={e => {
+        if (press.touched()) return e.preventDefault();
         if (!selected.has(item.key)) select(item.key, {});
         showMenu(e, itemsMenu(selected.has(item.key) ? selectedKeys : [item.key]));
       }}
@@ -609,6 +675,7 @@ function Row({ item, ctx }: { item: Item; ctx: RowContext }) {
         dragging = null;
         rerender(x => x + 1);
       }}
+      {...press.handlers}
       {...drop.handlers}
     >
       {cells}
@@ -631,9 +698,25 @@ function storedBook(): string {
   }
 }
 
+/** Whether the World Info drawer is on screen (opened or pinned). */
+function drawerShown(): boolean {
+  const drawer = document.getElementById('WorldInfo');
+  return !drawer || drawer.classList.contains('openDrawer') || drawer.classList.contains('pinnedOpen');
+}
+
 export function WorldExplorer() {
   useVersion();
   const [, rerender] = useState(0);
+  // no book loads before the drawer first shows: they run to many MB, and a remote link would wait for them at startup
+  const [shown, setShown] = useState(drawerShown);
+  useEffect(() => {
+    if (shown) return;
+    const check = () => { if (drawerShown()) setShown(true); };
+    const watcher = new MutationObserver(check);
+    watcher.observe(document.getElementById('WorldInfo')!, { attributes: true, attributeFilter: ['class'] });
+    check();
+    return () => watcher.disconnect();
+  }, [shown]);
   // ---- books: loaded when opened or expanded; each saved shortly after a change
   const [books, setBooks] = useState<Record<string, WorldBook>>({});
   const booksRef = useRef(books);
@@ -693,17 +776,18 @@ export function WorldExplorer() {
   const forward = () => (setQuery(''), setHistory(h => ({ ...h, at: Math.min(h.list.length - 1, h.at + 1) })));
   const up = () => (opened ? go({ book: bookName, folder }) : folder ? go({ book: bookName, folder: parentFolder(folder) }) : bookName ? go({ book: '', folder: '' }) : undefined);
   useEffect(() => {
-    if (bookName) void loadBook(bookName);
+    if (bookName && shown) void loadBook(bookName);
     try {
       localStorage.setItem(PLACE_KEY, JSON.stringify(bookName));
     } catch {
       /* storage unavailable */
     }
-  }, [bookName]);
+  }, [bookName, shown]);
   // ST openWorldInfoEditor(name) (st-compat.ts)
   useEffect(() => {
     const onSelect = (e: Event) => {
       const name = String((e as CustomEvent).detail ?? '');
+      setShown(true);
       go({ book: worldNames.includes(name) ? name : '', folder: '' });
     };
     window.addEventListener('mt-world-select', onSelect);
@@ -723,6 +807,7 @@ export function WorldExplorer() {
   }, [bookName, folder]);
   // every book, a few at a time: the tree shows which have folders
   useEffect(() => {
+    if (!shown) return;
     let alive = true;
     const queue = [...worldNames];
     const next = (): Promise<void> => (alive && queue.length ? loadBook(queue.shift()!).then(next, next) : Promise.resolve());
@@ -730,13 +815,14 @@ export function WorldExplorer() {
     return () => {
       alive = false;
     };
-  }, [worldNames.join('\u0000')]);
+  }, [worldNames.join('\u0000'), shown]);
   useEffect(() => {
+    if (!shown) return;
     for (const k of expanded) {
       const [b] = k.split('\u0000');
       if (b && worldNames.includes(b)) void loadBook(b);
     }
-  }, [expanded]);
+  }, [expanded, shown]);
   const [treeWidth, setTreeWidth] = useLocalStorage('mytavern:wiTreeWidth', 220);
   const [treeShown, setTreeShown] = useState(false);
 
@@ -770,9 +856,11 @@ export function WorldExplorer() {
   const counted = sort.col === 'tokens' ? listEntries : listEntries.filter(e => selected.has(`e${e.uid}`) || shownKeys.includes(`e${e.uid}`));
   const tokens = useEntryTokens(bookName, counted);
   const tokenKey = sort.col === 'tokens' ? JSON.stringify([...tokens]) : '';
+  // the Last scan column sorts by the open chat's latest scan
+  const scanKey = sort.col === 'scan' ? st.session?.loreTraces.at(-1)?.at ?? 0 : 0;
   const rows = useMemo((): Item[] => {
     if (!bookName) return worldNames.map(name => ({ kind: 'book', key: `b${name}`, name }));
-    const compare = comparator(sort, tokens);
+    const compare = comparator(sort, tokens, bookName);
     if (searching) {
       const q = query.trim().toLowerCase();
       const matchedFolders = folders.filter(f => isWithin(f, folder) && f !== folder && folderName(f).toLowerCase().includes(q));
@@ -789,7 +877,7 @@ export function WorldExplorer() {
     // folders first, by name, like Explorer
     const subfolders = node.children.flatMap(c => ('folder' in c ? [c.folder] : [])).sort((a, b) => a.name.localeCompare(b.name) * (sort.col === 'name' && sort.desc ? -1 : 1));
     return [...subfolders.map(folderItem), ...[...listEntries].sort(compare).map(entryItem)];
-  }, [bookName, folder, ordered, listEntries, sort, tokenKey, searching, query, worldNames.length, worldNames.join('\u0000')]);
+  }, [bookName, folder, ordered, listEntries, sort, tokenKey, scanKey, searching, query, worldNames.length, worldNames.join('\u0000')]);
 
   // ---- selection
   const [cursor, setCursor] = useState<string | null>(null);
@@ -810,6 +898,7 @@ export function WorldExplorer() {
     if (raw.uid !== undefined) return;
     const fromEntry = was.uid !== undefined && was.book === raw.book ? `e${was.uid}` : null;
     setSelected(new Set(fromEntry ? [fromEntry] : []));
+    setPicking(false);
     setCursor(fromEntry);
     anchor.current = fromEntry;
     if (fromEntry) setRevealKey(fromEntry);
@@ -834,6 +923,22 @@ export function WorldExplorer() {
     setCursor(key);
   };
   const selectedKeys = keys.filter(k => selected.has(k));
+  // touch: a long press starts picking rows, like a phone's file manager; taps then select or unselect
+  const [pickingState, setPicking] = useState(false);
+  const picking = pickingState && selectedKeys.length > 0;
+  const pick = (key: string) => {
+    const next = new Set(picking ? selected : []);
+    next.add(key);
+    setSelected(next);
+    setPicking(true);
+    setCursor(key);
+    anchor.current = key;
+    return keys.filter(k => next.has(k));
+  };
+  const stopPicking = () => {
+    setSelected(new Set());
+    setPicking(false);
+  };
 
   // ---- commands on the open book
   const current = () => entryList(booksRef.current[bookName]);
@@ -841,6 +946,14 @@ export function WorldExplorer() {
     if (item.kind === 'book') go({ book: item.name, folder: '' });
     else if (item.kind === 'folder') go({ book: bookName, folder: item.path });
     else go({ book: bookName, folder: item.folder, uid: item.entry.uid });
+  };
+  const tap = (item: Item) => {
+    if (!picking) return open(item);
+    const next = new Set(selected);
+    if (next.has(item.key)) next.delete(item.key);
+    else next.add(item.key);
+    setSelected(next);
+    setCursor(item.key);
   };
   const patchEntry = (uid: number, patch: Partial<WorldEntry>) => {
     const b = booksRef.current[bookName];
@@ -1038,7 +1151,7 @@ export function WorldExplorer() {
     const start = Number(result);
     if (!Number.isFinite(start) || start < 0) return;
     if (start < list.length) notify('warning', t('A number lower than the entry count has been chosen. All entries below that will default to 0.'));
-    const sorted = [...list].sort(comparator(sort, tokens));
+    const sorted = [...list].sort(comparator(sort, tokens, bookName));
     const order = new Map(sorted.map((e, i) => [e.uid, Math.max(start - i, 0)]));
     setEntries(bookName, list.map(e => ({ ...e, order: order.get(e.uid)! })));
   };
@@ -1115,9 +1228,9 @@ export function WorldExplorer() {
 
   // ---- menus
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
-  const showMenu = (e: React.MouseEvent, items: MenuItem[]) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const showMenu = (e: MenuAt, items: MenuItem[]) => {
+    e.preventDefault?.();
+    e.stopPropagation?.();
     setMenu({ x: e.clientX, y: e.clientY, items });
   };
   const bookMenu = (name: string): MenuItem[] => [
@@ -1224,7 +1337,7 @@ export function WorldExplorer() {
   // ---- rendering
   const pinned = new Set(dragging && dragging.book === bookName ? dragging.items.map(keyOf) : []);
   const cutKeys = new Set(clipboard?.mode === 'cut' && clipboard.book === bookName ? clipboard.items.map(keyOf) : []);
-  const rowContext: RowContext = { bookName, folder, sort, searching, keys, pinned, selected, selectedKeys, cursor, cutKeys, globalBooks, tokens, select, open, showMenu, itemsMenu, patchEntry, transfer, current, setEntries, accepts, alreadyIn, intoWhere, importFiles, rerender };
+  const rowContext: RowContext = { bookName, folder, sort, searching, keys, pinned, selected, selectedKeys, cursor, cutKeys, globalBooks, tokens, select, open, tap, pick, showMenu, itemsMenu, patchEntry, transfer, current, setEntries, accepts, alreadyIn, intoWhere, importFiles, rerender };
   const renderRow = (item: Item) => <Row key={item.key} item={item} ctx={rowContext} />;
 
   // the tree's nodes
@@ -1341,7 +1454,7 @@ export function WorldExplorer() {
   };
 
   return (
-    <div className={`mt-wi-explorer${treeShown ? ' tree-shown' : ''}`} onContextMenu={e => e.target === e.currentTarget && e.preventDefault()}>
+    <div className={`mt-wi-explorer${treeShown ? ' tree-shown' : ''}${opened ? ' entry-open' : ''}${picking ? ' picking' : ''}`} onContextMenu={e => e.target === e.currentTarget && e.preventDefault()}>
       <div className="mt-wi-addressbar">
         {nav(<span className="mt-wi-chev left" />, t('Back'), back, history.at === 0)}
         {nav(<span className="mt-wi-chev right" />, t('Forward'), forward, history.at >= history.list.length - 1)}
@@ -1383,6 +1496,13 @@ export function WorldExplorer() {
         />
       </div>
       <div className="mt-wi-toolbar">
+        {picking && !opened ? (
+          <>
+            {tool(t('Done'), stopPicking)}
+            {tool(t('Select all'), () => setSelected(new Set(keys)), selectedKeys.length === keys.length)}
+            <span className="mt-wi-toolbar-gap" />
+          </>
+        ) : null}
         {opened ? (
           <>
             {nav(<span className="mt-wi-chev up" />, t('Previous entry'), () => openSibling(-1), entryAt <= 0)}
@@ -1462,6 +1582,7 @@ export function WorldExplorer() {
             <div className="mt-wi-pagewrap">
               <EntryPage
                 key={opened.uid}
+                book={bookName}
                 entry={opened}
                 folders={folders}
                 onChange={p => patchEntry(opened.uid, p)}

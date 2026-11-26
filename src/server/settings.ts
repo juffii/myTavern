@@ -65,6 +65,8 @@ export interface AppSettings {
   rollback: 'ask' | 'always' | 'never';
   /** ask before tool calls read or change books, presets and cards, run commands or change messages the chat does not allow yet; or allow it all */
   permissionMode: 'ask' | 'allow';
+  /** where AI tools search the web (server/search.ts); keys are secrets under ST's names, such as api_key_tavily */
+  webSearch?: { provider?: string; searxngUrl?: string };
   /** character avatars whose embedded scripts may run */
   trustedScripts: string[];
   /** preset names whose embedded scripts may run */
@@ -81,6 +83,8 @@ export interface AppSettings {
   extensionSettings: Record<string, any>;
   /** SillyTavern `power_user` subset: theme colors and chat display options */
   powerUser: Record<string, any>;
+  /** SillyTavern's AccountStorage: per-account string values (welcome assistant, list page sizes, …) */
+  accountStorage?: Record<string, string>;
   personas: Persona[];
   worldInfo: WorldInfoSettings;
   /** globally active world books */
@@ -508,6 +512,41 @@ export class SettingsStore {
       if (key) return { key, from: 'connection' };
     }
     return { key: null, from: null };
+  }
+
+  /** The secrets kept under ST's names (script-secrets.json, ST's secrets.json format). */
+  stSecrets(): Record<string, Array<{ id: string; label: string; value: string; active: boolean }>> {
+    const file = path.join(path.dirname(this.secretsFile), 'script-secrets.json');
+    try {
+      return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * The key a connection profile keeps for `completionSource` (the active profile first), read at once:
+   * ST keeps the keys of its chat connections and of its extensions in one secrets file.
+   */
+  connectionKeySync(completionSource: string): { value: string; profileId: string; profileName: string } | null {
+    const profiles = [...this.data.profiles].sort((a, b) => Number(b.id === this.data.activeProfile) - Number(a.id === this.data.activeProfile));
+    for (const p of profiles) {
+      const ref = p.sourceKeyRefs?.[completionSource] ?? (sourceOf(p).id === completionSource ? p.keyRef : undefined);
+      let value: string | null = null;
+      if (ref?.startsWith('local:')) value = this.readSecrets()[ref.slice(6)] ?? null;
+      else if (ref?.startsWith('script:')) { const [, key, id] = ref.split(':'); value = this.stSecrets()[key]?.find(s => s.id === id)?.value ?? null; }
+      if (value) return { value, profileId: p.id, profileName: p.name ?? p.id };
+    }
+    return null;
+  }
+
+  /** A saved key by its id (ST's secret_id: the ids /api/secrets hands out are these), whichever connection holds it. */
+  async keyById(id: string): Promise<string | null> {
+    for (const p of this.data.profiles) {
+      const key = [...this.keyList(p), ...Object.values(p.keyChoices ?? {}).flat()].find(k => k.id === id);
+      if (key) return this.resolveKey({ id: p.id, keyRef: key.ref });
+    }
+    return null;
   }
 
   async resolveKey(profile: { id: string; keyRef?: string }): Promise<string | null> {

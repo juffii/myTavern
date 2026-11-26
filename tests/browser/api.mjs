@@ -72,7 +72,7 @@ try {
   await page.locator('#api_key_custom').fill('fixture-key-one');
   await page.locator('#custom_model_id').fill('model-b');
   assert.equal(await page.locator('#api_key_custom').inputValue(), 'fixture-key-one', 'Blur keeps the draft key until Connect');
-  await page.locator('.manage-api-keys').click();
+  await page.locator('.manage-api-keys:not([data-key])').click();
   await page.locator('dialog[open] .secretKeyManager').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.secretKeyManagerItem').count(), 0, 'Opening the key manager never saves or deletes keys');
   await closePopup();
@@ -150,7 +150,7 @@ try {
   const draftId = (await settings()).activeProfile;
   const staleKey = await fetch(`${url}/api/profiles/${draftId}/key`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'wrong-source-key', source: 'openai' }) });
   assert.equal(staleKey.status, 409, 'A key submitted for a previous source cannot change the current source credential');
-  await page.locator('.manage-api-keys').click();
+  await page.locator('.manage-api-keys:not([data-key])').click();
   await page.locator('dialog[open] .secretKeyManager').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.secretKeyManagerItem').count(), 1);
   await page.locator('.secretKeyManagerItem button[title="Delete"]').click();
@@ -190,7 +190,7 @@ try {
   assert.equal(await page.locator('#custom_model_id').inputValue(), 'model-a', 'Deleting a profile preserves current connection settings');
   assert(!(await settings()).profiles.some(p => p.id === copyId));
   await page.locator('#connection_profiles').selectOption(originalId); await idle(); await connected();
-  await page.locator('.manage-api-keys').click(); await page.locator('dialog[open] .secretKeyManager').waitFor({ state: 'visible' });
+  await page.locator('.manage-api-keys:not([data-key])').click(); await page.locator('dialog[open] .secretKeyManager').waitFor({ state: 'visible' });
   await page.locator('.secretKeyManagerActions button').click();
   await page.locator('dialog[open] .popup-input').last().fill('fixture-second-key');
   await page.locator('dialog[open] #newSecretLabel').fill('Second Key'); await closePopup();
@@ -239,12 +239,12 @@ try {
   let releaseTokens;
   const tokenGate = new Promise(resolve => { releaseTokens = resolve; });
   let tokenRequests = 0;
-  // Gemini's tokenizer runs in the page; failing its download leaves counting to the (held) server requests
+  // Gemini's tokenizer runs in the counting worker; failing its download leaves counting to the (held) server requests
   await page.route('**/api/tokenizers/gemma/model', route => route.fulfill({ status: 503, body: 'unavailable' }));
   await page.route('**/api/tokenizers/gemma/encode', async route => {
     ++tokenRequests;
     await tokenGate;
-    await route.fulfill({ json: { ids: Array(route.request().postDataJSON().text.length).fill(1) } });
+    await route.continue();
   });
   await page.reload();
   await page.waitForFunction(() => window.SillyTavern?.getContext().characters.length > 0);
@@ -260,7 +260,9 @@ try {
     await page.locator('#ai-config-button .drawer-toggle').click({ timeout: 5000 });
     assert.deepEqual(await page.evaluate(() => window.__syncTokenizerRequests), [], 'UI token counts never issue synchronous network requests');
   } finally { releaseTokens(); }
-  await page.waitForFunction(() => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === '17');
+  // ST's SentencePiece message count: role and content joined, less 3; it must match the server's tokenizer exactly
+  const gemmaTokens = await fetch(`${url}/api/tokenizers/gemma/encode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'system\n\nPhone prompt' }) }).then(r => r.json());
+  await page.waitForFunction(expected => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === String(expected), gemmaTokens.ids.length - 3);
   let claudeServerCounts = 0;
   await page.route('**/api/tokenizers/claude/encode', async route => { ++claudeServerCounts; await route.continue(); });
   const browserTokenizerLoad = page.waitForResponse(r => r.url().endsWith('/api/tokenizers/claude/json') && r.ok());
@@ -269,20 +271,16 @@ try {
   await browserTokenizerLoad;
   const claudeTokens = await fetch(`${url}/api/tokenizers/claude/encode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '\n\nHuman: Phone prompt' }) }).then(r => r.json());
   await page.waitForFunction(expected => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === String(expected), Math.max(0, claudeTokens.ids.length - 1));
-  assert.equal(claudeServerCounts, 0, 'Switching to Claude loads its browser tokenizer before counting, without server encode requests');
-  // Gemini's SentencePiece tokenizer loads in the page too once its file can be downloaded
+  assert.equal(claudeServerCounts, 0, 'Switching to Claude loads its tokenizer in the counting worker, without server encode requests');
+  // back to Gemini: the counts made once are kept (ST's token cache), no request again
   await page.unroute('**/api/tokenizers/gemma/model');
   await page.unroute('**/api/tokenizers/gemma/encode');
   let gemmaServerCounts = 0;
   await page.route('**/api/tokenizers/gemma/encode', async route => { ++gemmaServerCounts; await route.continue(); });
-  const gemmaLoad = page.waitForResponse(r => r.url().endsWith('/api/tokenizers/gemma/model') && r.ok());
   await page.locator('#API-status-top').click();
   await page.locator('#connection_profiles').selectOption('phone-gemini');
-  await gemmaLoad;
-  // ST's SentencePiece message count: role and content joined, less 3; it must match the server's tokenizer exactly
-  const gemmaTokens = await fetch(`${url}/api/tokenizers/gemma/encode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'system\n\nPhone prompt' }) }).then(r => r.json());
   await page.waitForFunction(expected => document.querySelector('[data-pm-identifier="phone-prompt"] .prompt_manager_prompt_tokens')?.textContent.trim() === String(expected), gemmaTokens.ids.length - 3);
-  assert.equal(gemmaServerCounts, 0, 'Switching to Gemini loads its SentencePiece tokenizer in the page, without server encode requests');
+  assert.equal(gemmaServerCounts, 0, 'Counts made once are kept, not asked for again');
   assert.deepEqual(await page.evaluate(() => window.__syncTokenizerRequests), []);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ checks: 'profiles, keys, source isolation, proxy, models, extra parameters, test failure, cancellation, auto-connect, mobile, cold tokenizer responsiveness', requests: requests.length, screenshots: root, errors }));

@@ -4,6 +4,7 @@
  * character create/edit form with ST's More... menu, tags, creator's notes, description and first
  * message, plus the Advanced Definitions panel, alternate greetings and the lorebook link popup.
  */
+import { accountStorage } from '../st/account-storage';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { TokenCount, useTokenCounts } from './token-count';
@@ -14,14 +15,15 @@ import { st, powerUser, chatMetadata } from '../st/state';
 import { saveCharacterDebounced, worldNames } from '../st/data';
 import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { escapeHtml, pickFile, download } from '../st/util';
-import { setCurrentCharLorebooks } from '../st/th/worldbook';
+import { setCurrentCharLorebooks } from '../st/lorebook-binding';
 import { importEmbeddedWorld, offerEmbeddedImports } from '../st/embedded';
-import { createPersona } from '../st/th/character';
+import { createPersona } from '../st/personas';
 import { useApp, selectCharacter, refreshCharacters, closeChat, notify, saveSettings, refreshSession } from '../store';
 import { Modal, Select2, useLocalStorage, useVersion } from './kit';
 import { openDrawerById } from './shell';
 import { ASSISTANT_KEY, DEFAULT_ASSISTANT, welcomeAssistant } from './welcome';
 import { GroupList, GroupEditor, createGroup } from './groups';
+import { eventSource, event_types } from '../st/bus';
 import { entityTags, setEntityTags } from '../st/tags';
 
 const NEW = '__new__';
@@ -608,7 +610,8 @@ function CharacterEditor({ avatar }: { avatar: string }) {
   const duplicate = async () => {
     const html = `<div><h3>${escapeHtml(t('Are you sure you want to duplicate this character?'))}</h3><span>${escapeHtml(t('If you just want to start a new chat with the same character...', 'If you just want to start a new chat with the same character, use "Start new chat" option in the bottom-left options menu.'))}</span><br></div>`;
     if (!(await callGenericPopup(html, POPUP_TYPE.CONFIRM))) return;
-    await api.duplicateCharacter(avatar);
+    const { avatar: created } = await api.duplicateCharacter(avatar);
+    await eventSource.emit(event_types.CHARACTER_DUPLICATED, { oldAvatar: avatar, newAvatar: created });
     await refreshCharacters();
     notify('success', t('Character Duplicated'));
   };
@@ -633,8 +636,8 @@ function CharacterEditor({ avatar }: { avatar: string }) {
   };
   const toggleAssistant = () => {
     try {
-      if (welcomeAssistant() === avatar) localStorage.setItem(ASSISTANT_KEY, DEFAULT_ASSISTANT);
-      else localStorage.setItem(ASSISTANT_KEY, avatar);
+      if (welcomeAssistant() === avatar) accountStorage.setItem(ASSISTANT_KEY, DEFAULT_ASSISTANT);
+      else accountStorage.setItem(ASSISTANT_KEY, avatar);
     } catch {
       /* storage unavailable */
     }

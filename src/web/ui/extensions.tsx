@@ -1,23 +1,21 @@
 /**
  * Extension settings shown in #extensions_settings / #extensions_settings2, next to the containers
- * third-party extensions inject into: Tavern Helper (render options + script library), Prompt
- * Template and Quick Reply. Also the extension manager (ST "Manage extensions").
+ * third-party extensions inject into: the built-in extensions' panels. Also the extension manager
+ * (ST "Manage extensions").
  */
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import type { ExtensionVersion } from '@core/st/extensions';
-import { persist } from '../st/th/scripts';
+import type { ExtensionVersion, PluginsState } from '@core/st/extensions';
 import { QuickReplySettingsPanel } from './quick-reply';
-import { PromptTemplateSettings } from './prompt-template';
 import { t } from '../i18n';
 import { notify } from '../store';
 import { confirmPopup } from '../st/popup';
 import { escapeHtml } from '../st/util';
 import { Modal, useVersion } from './kit';
-import { TavernHelperPanel } from './tavern-helper';
 import { ContextManagerRoot } from './context-manager';
 import { VectorsSettings } from './vectors';
 import { ExpressionSettingsPanel } from './expressions';
 import { openDrawerById } from './shell';
+import { api } from '../api';
 import {
   BUILTIN_EXTENSIONS, deleteExtension, extensionConfigured, extensionEnabled, extensionRecords, extensionVersion, installExtension, onExtensionsChanged, safeMode, setExtensionEnabled, updateExtension,
   type BuiltinExtension, type ExtensionRecord,
@@ -73,6 +71,33 @@ function ExtensionRow({ name, title, version, author, description, status, sourc
         {onToggle ? <label className="checkbox_label" title={t('Enabling takes effect after reloading the page')}><input type="checkbox" aria-label={t`Enable ${title}`} checked={!!enabled} onChange={e => onToggle(e.target.checked)} />{t('Enable')}</label> : null}
         {actions}
       </div>
+    </div>
+  );
+}
+
+/**
+ * SillyTavern server plugins (data/plugins), read-only: what loaded and why the rest did not. ST shows
+ * this only in its console; plugins are added by putting their folder there, as in ST.
+ */
+function ServerPluginsSection({ matches, problemsOnly }: { matches: (...values: unknown[]) => boolean; problemsOnly: boolean }) {
+  const [state, setState] = useState<PluginsState | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => { void api.serverPlugins().then(setState, err => setError((err as Error).message)); }, []);
+  const plugins = (state?.plugins ?? []).filter(p => (!problemsOnly || !p.loaded) && matches(p.file, p.id, p.name, p.description));
+  return (
+    <div className="flex-container flexFlowColumn" data-group="server-plugins">
+      <h4 className="margin0">{t`Server plugins (${plugins.length})`}</h4>
+      {error ? <div className="mt-err">{error}</div> : null}
+      {state && !state.enabled ? (
+        <div className="mt-empty">{t('Server plugins are off. Set')} <code>"enableServerPlugins": true</code> {t('in config.json and restart myTavern to load the plugins in')} <code>data/plugins</code>{t('. A plugin runs any code on this computer; only use plugins from sources you trust.')}</div>
+      ) : state && !plugins.length ? (
+        <div className="mt-empty">{state.plugins.length ? t('No matching server plugins') : <>{t("No server plugins yet; put a plugin's folder in")} <code>data/plugins</code> {t('and restart myTavern.')}</>}</div>
+      ) : null}
+      {plugins.map(p => (
+        <ExtensionRow key={p.file} name={p.id ?? p.file} title={p.name ?? p.file} description={p.description}
+          status={p.loaded ? { text: p.routes ? t`Loaded, routes at /api/plugins/${p.id}` : t('Loaded'), tone: 'mt-ok' } : { text: p.error ?? t('Not loaded'), tone: 'mt-err' }}
+          source={p.file} />
+      ))}
     </div>
   );
 }
@@ -139,7 +164,7 @@ function ExtensionManager({ onClose }: { onClose: () => void }) {
   const matches = (...values: unknown[]) => !q || values.some(v => String(v ?? '').toLowerCase().includes(q));
   const problem = (r: ExtensionRecord) => ['failed', 'blocked'].includes(r.status) || !!r.warning;
   const builtins = filter === 'all' || filter === 'builtin' ? BUILTIN_EXTENSIONS.filter(b => matches(t(b.displayName), b.name, t(b.description))) : [];
-  const installed = filter === 'builtin' ? [] : thirdParty.filter(r => (filter !== 'problem' || problem(r)) && matches(r.folder, r.manifest.display_name, r.manifest.author));
+  const installed = filter === 'builtin' || filter === 'server' ? [] : thirdParty.filter(r => (filter !== 'problem' || problem(r)) && matches(r.folder, r.manifest.display_name, r.manifest.author));
   const toggle = (name: string, enabled: boolean) => void setExtensionEnabled(name, enabled, false);
   const loadedEnabled = (r: ExtensionRecord) => r.status !== 'disabled';
   // ST reloads the page after the manager closes when something was switched on or off, updated or deleted
@@ -218,6 +243,7 @@ function ExtensionManager({ onClose }: { onClose: () => void }) {
             <option value="all">{t('All')}</option>
             <option value="builtin">{t('Built-in extensions')}</option>
             <option value="third-party">{t('Third-party extensions')}</option>
+            <option value="server">{t('Server plugins')}</option>
             <option value="problem">{t('Extensions with problems')}</option>
           </select>
           <button type="button" className="menu_button menu_button_icon" onClick={() => setInstalling(x => !x)} aria-expanded={installing}><i className="fa-solid fa-cloud-arrow-down"></i><span>{t('Install extension')}</span></button>
@@ -236,14 +262,14 @@ function ExtensionManager({ onClose }: { onClose: () => void }) {
                   source={replaced ? t`The installed "${titleOf(replaced)}" won't load` : undefined}
                   enabled={extensionConfigured(b.name)} onToggle={enabled => toggle(b.name, enabled)}
                   actions={<>
-                    <button type="button" className="menu_button fa-solid fa-gear" title={t('Open settings')} aria-label={t`Open ${t(b.displayName)} settings`} onClick={() => openSettings(b)} />
+                    {b.target ? <button type="button" className="menu_button fa-solid fa-gear" title={t('Open settings')} aria-label={t`Open ${t(b.displayName)} settings`} onClick={() => openSettings(b)} /> : null}
                     {url ? <a className="menu_button fa-solid fa-house" title={t('Original project homepage')} aria-label={t`${t(b.displayName)} homepage`} href={url} target="_blank" rel="noopener noreferrer" /> : null}
                   </>} />
               );
             })}
           </div>
         ) : null}
-        {filter !== 'builtin' ? (
+        {filter !== 'builtin' && filter !== 'server' ? (
           <div className="flex-container flexFlowColumn" data-group="third-party">
             <h4 className="margin0">{t`Third-party extensions (${installed.length})`}</h4>
             {!installed.length ? <div className="mt-empty">{thirdParty.length ? t('No matching extensions') : t('No third-party extensions installed yet; click "Install extension" to install one from a Git URL')}</div> : null}
@@ -264,6 +290,7 @@ function ExtensionManager({ onClose }: { onClose: () => void }) {
             })}
           </div>
         ) : null}
+        {filter === 'all' || filter === 'server' || filter === 'problem' ? <ServerPluginsSection matches={matches} problemsOnly={filter === 'problem'} /> : null}
       </div>
     </Modal>
   );
@@ -283,23 +310,12 @@ export function ExtensionsHeader() {
   );
 }
 
-export function ExtensionsLeft() {
-  useVersion(); if (!extensionEnabled('JS-Slash-Runner')) return null;
-  return (
-    <div className="extension_container" id="mt_tavern_helper_container">
-      <TavernHelperPanel />
-    </div>
-  );
-}
 
 export function ExtensionsRight() {
   useVersion();
   return (
     <>
       {extensionEnabled('expressions') ? <div className="extension_container" id="mt_expressions_container"><ExpressionSettingsPanel /></div> : null}
-      {extensionEnabled('ST-Prompt-Template') ? <div className="extension_container" id="mt_prompt_template_container">
-        <PromptTemplateSettings />
-      </div> : null}
       {extensionEnabled('quick-reply') ? <div className="extension_container" id="mt_quick_reply_container">
         <QuickReplySettingsPanel />
       </div> : null}
@@ -313,4 +329,3 @@ export function ExtensionsRight() {
   );
 }
 
-export { persist };

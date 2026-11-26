@@ -1,0 +1,3 @@
+Entries and activation.md
+Folders, entry types and images.md
+Activation log.md

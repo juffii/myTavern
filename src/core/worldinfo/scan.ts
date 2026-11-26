@@ -104,6 +104,103 @@ export interface WIScanInput {
   random?: () => number;
   /** called for each loop for observability */
   onLoop?: (info: { loop: number; activated: ScannedEntry[] }) => void;
+  /** filled with why each entry was or was not activated (worldinfo/trace) */
+  trace?: WIScanTrace;
+}
+
+// ---- activation trace -------------------------------------------------------------------------------
+
+/** How an activated entry got in. */
+export type WITraceVia = 'constant' | 'decorator' | 'forced' | 'sticky' | 'keyword' | 'reused' | 'extension';
+/** Why an entry stayed out. */
+export type WITraceReason =
+  | 'disabled' | 'trigger' | 'character_filter' | 'delay' | 'cooldown' | 'delay_recursion' | 'exclude_recursion'
+  | 'dont_activate' | 'no_keys' | 'vector' | 'no_match' | 'secondary' | 'group' | 'group_score' | 'probability'
+  | 'budget' | 'not_reused' | 'removed';
+
+/** Where a key matched: a message of the scanned chat (0 the newest), a card or persona field, an injection or recursion. */
+export interface WITraceMatch {
+  key: string;
+  where: string;
+  snippet: string;
+}
+
+export interface WITraceEntry {
+  world: string;
+  uid: number;
+  comment: string;
+  activated: boolean;
+  via?: WITraceVia;
+  reason?: WITraceReason;
+  /** the reason's particulars: the losing group and its winner, the probability, the triggers, … */
+  detail?: string;
+  /** the scan loop that decided it (1 the first; higher ones are recursion or min activations) */
+  loop: number;
+  /** messages scanned for the entry */
+  scanDepth?: number;
+  matches?: WITraceMatch[];
+}
+
+export interface WIScanTrace {
+  /** by `${world}#${uid}` */
+  entries: Record<string, WITraceEntry>;
+  loops: number;
+  budget: number;
+  overflowed: boolean;
+  /** keyword activations were carried over from the turn's first scan */
+  reused: boolean;
+}
+
+export const newScanTrace = (): WIScanTrace => ({ entries: {}, loops: 0, budget: 0, overflowed: false, reused: false });
+
+const traceKey = (e: { world: string; uid: number }) => `${e.world}#${e.uid}`;
+
+/**
+ * ST WORLDINFO_SCAN_DONE lets listeners add or remove activated entries and have the prompt follow.
+ * myTavern rebuilds the position buckets from the edited list; entries without a position go before
+ * the prompt and are treated as constant, as an extension's synthetic entry expects.
+ */
+export function applyActivatedEdits(lore: WIScanResult, entries: ScannedEntry[]): void {
+  if (!Array.isArray(entries)) return;
+  // Listeners usually edit the list in place, so there is no identity change to detect: rebuild always.
+  const before: ScannedEntry[] = [], after: ScannedEntry[] = [], inChat: ScannedEntry[] = [], conditional: ScannedEntry[] = [];
+  const examples: WIScanResult['examples'] = [], anTop: string[] = [], anBottom: string[] = [];
+  const outlets: Record<string, string[]> = {};
+  const beforeText: string[] = [], afterText: string[] = [];
+  for (const entry of [...entries].reverse()) {
+    if (!entry || typeof entry !== 'object' || entry.disable) continue;
+    const content = String(entry.promptContent ?? entry.content ?? '');
+    const position = Number.isFinite(Number(entry.position)) ? Number(entry.position) : WIPosition.before;
+    const constant = entry.constant !== false;
+    const image = !!entryImage(entry as any);
+    if (constant && (position === WIPosition.atDepth || image)) { inChat.unshift(entry); continue; }
+    if (!content) continue;
+    if (!constant && position !== WIPosition.outlet) { conditional.unshift(entry); continue; }
+    switch (position) {
+      case WIPosition.before: beforeText.unshift(content); before.unshift(entry); break;
+      case WIPosition.after: afterText.unshift(content); after.unshift(entry); break;
+      case WIPosition.EMTop: examples.unshift({ position: 'before', content }); break;
+      case WIPosition.EMBottom: examples.unshift({ position: 'after', content }); break;
+      case WIPosition.ANTop: anTop.unshift(content); break;
+      case WIPosition.ANBottom: anBottom.unshift(content); break;
+      case WIPosition.outlet: {
+        const name = String(entry.outletName ?? '');
+        if (name) (outlets[name] ??= []).push(content);
+        break;
+      }
+    }
+  }
+  lore.before = before;
+  lore.after = after;
+  lore.inChat = inChat;
+  lore.conditional = conditional;
+  lore.examples = examples;
+  lore.anTop = anTop;
+  lore.anBottom = anBottom;
+  lore.outlets = outlets;
+  lore.worldInfoBefore = beforeText.join('\n');
+  lore.worldInfoAfter = afterText.join('\n');
+  lore.activated = entries;
 }
 
 export interface WIScanResult {
@@ -125,19 +222,8 @@ export interface WIScanResult {
   overflowed: boolean;
 }
 
-/** cyrb53 — ST's getStringHash */
-export function getStringHash(str: string, seed = 0): number {
-  let h1 = 0xdeadbeef ^ seed;
-  let h2 = 0x41c6ce57 ^ seed;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
-}
+import { getStringHash } from '../hash';
+export { getStringHash };
 
 const KNOWN_DECORATORS = ['@@activate', '@@dont_activate'];
 
@@ -245,20 +331,60 @@ class Buffer {
   }
 
   matchKeys(haystack: string, needle: string, entry: ScannedEntry): boolean {
+    return this.findKey(haystack, needle, entry) >= 0;
+  }
+
+  /** Where `needle` matches in `haystack` as matchKeys tests it, -1 if not. */
+  findKey(haystack: string, needle: string, entry: ScannedEntry): number {
     const keyRegex = parseRegexFromString(needle);
     if (keyRegex) {
       keyRegex.lastIndex = 0;
-      return keyRegex.test(haystack);
+      return keyRegex.exec(haystack)?.index ?? -1;
     }
     const cs = entry.caseSensitive ?? this.settings.caseSensitive;
     const h = cs ? haystack : haystack.toLowerCase();
     const n = cs ? needle : needle.toLowerCase();
     const whole = entry.matchWholeWords ?? this.settings.matchWholeWords;
     if (whole) {
-      if (n.split(/\s+/).length > 1) return h.includes(n);
-      return new RegExp(`(?:^|\\W)(${escapeRegex(n)})(?:$|\\W)`).test(h);
+      if (n.split(/\s+/).length > 1) return h.indexOf(n);
+      const m = new RegExp(`(?:^|\\W)(${escapeRegex(n)})(?:$|\\W)`).exec(h);
+      return m ? m.index + m[0].indexOf(m[1]) : -1;
     }
-    return h.includes(n);
+    return h.indexOf(n);
+  }
+
+  /** The parts of what get() scans, each with where it comes from (for the trace). */
+  parts(entry: ScannedEntry, state: ScanState): Array<{ where: string; text: string }> {
+    let depth = entry.scanDepth ?? this.getDepth();
+    if (depth <= 0) return [];
+    if (depth > 1000) depth = 1000;
+    const out: Array<{ where: string; text: string }> = [];
+    this.depthBuffer.slice(0, depth).forEach((text, i) => text && out.push({ where: `message:${i}`, text }));
+    const g = this.global;
+    if (entry.matchPersonaDescription && g.personaDescription) out.push({ where: 'persona', text: g.personaDescription });
+    if (entry.matchCharacterDescription && g.characterDescription) out.push({ where: 'description', text: g.characterDescription });
+    if (entry.matchCharacterPersonality && g.characterPersonality) out.push({ where: 'personality', text: g.characterPersonality });
+    if (entry.matchCharacterDepthPrompt && g.characterDepthPrompt) out.push({ where: 'depth_prompt', text: g.characterDepthPrompt });
+    if (entry.matchScenario && g.scenario) out.push({ where: 'scenario', text: g.scenario });
+    if (entry.matchCreatorNotes && g.creatorNotes) out.push({ where: 'creator_notes', text: g.creatorNotes });
+    for (const text of this.injectBuffer) out.push({ where: 'injection', text });
+    if (state !== ScanState.MIN_ACTIVATIONS) for (const text of this.recurseBuffer) out.push({ where: 'recursion', text });
+    return out;
+  }
+
+  /** Where a key that matched get()'s text matches, with the text around it. */
+  locate(entry: ScannedEntry, state: ScanState, key: string): WITraceMatch {
+    const snippet = (text: string, at: number) => {
+      const start = Math.max(0, at - 30);
+      return (start > 0 ? '…' : '') + text.slice(start, at + key.length + 30).replace(/\s+/g, ' ') + (at + key.length + 30 < text.length ? '…' : '');
+    };
+    for (const part of this.parts(entry, state)) {
+      const at = this.findKey(part.text, key, entry);
+      if (at >= 0) return { key, where: part.where, snippet: snippet(part.text, at) };
+    }
+    // a regex across the parts' joins
+    const text = this.get(entry, state).replace(/\x01/g, '');
+    return { key, where: 'scan', snippet: snippet(text, Math.max(0, this.findKey(text, key, entry))) };
   }
 
   getScore(entry: ScannedEntry, state: ScanState, substitute: (s: string) => string): number {
@@ -397,6 +523,22 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
   const timed = new TimedEffects(input.chatLength ?? input.chat.length, sortedEntries, timedStore, !!input.isDryRun);
   timed.check();
 
+  const trace = input.trace;
+  let loop = 0;
+  /** what the trace says about an entry, overwritten by later loops until it is activated */
+  const note = (entry: ScannedEntry, patch: Partial<WITraceEntry>) => {
+    if (!trace) return;
+    const k = traceKey(entry);
+    const prev = trace.entries[k];
+    if (prev?.activated && !patch.activated) return;
+    trace.entries[k] = { world: entry.world, uid: entry.uid, comment: entry.comment ?? '', activated: false, loop, ...patch };
+  };
+  const via = new Map<ScannedEntry, Pick<WITraceEntry, 'via' | 'matches' | 'scanDepth'>>();
+  if (trace) {
+    trace.budget = budget;
+    trace.reused = !!input.reuseConditional;
+  }
+
   const empty: WIScanResult = {
     conditional: [], inChat: [],
     worldInfoBefore: '',
@@ -434,90 +576,143 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
   while (scanState) {
     if (settings.maxRecursionSteps && settings.maxRecursionSteps <= count) break;
     count++;
+    loop = count;
     let nextState: ScanState = ScanState.NONE;
     const activatedNow = new Set<ScannedEntry>();
+    const activate = (entry: ScannedEntry, how: WITraceVia, extra?: Pick<WITraceEntry, 'matches' | 'scanDepth'>) => {
+      activatedNow.add(entry);
+      if (trace) via.set(entry, { via: how, ...extra });
+    };
+    const reusedKey = (entry: ScannedEntry) => input.reuseConditional!.includes(traceKey(entry));
 
     for (const entry of sortedEntries) {
       if (failedProbability.has(entry) || allActivated.has(`${entry.world}.${entry.uid}`)) continue;
-      if (entry.disable) continue;
-      if (input.reuseConditional && !entry.constant && entry.position !== WIPosition.outlet && !forcedKeys.has(`${entry.world}.${entry.uid}`) && !entry.decorators.includes('@@activate')) {
-        if (input.reuseConditional.includes(`${entry.world}#${entry.uid}`)) activatedNow.add(entry);
+      if (entry.disable) {
+        note(entry, { reason: 'disabled' });
         continue;
       }
-      if (Array.isArray(entry.triggers) && entry.triggers.length && !entry.triggers.includes(input.globalScanData.trigger)) continue;
+      if (input.reuseConditional && !entry.constant && entry.position !== WIPosition.outlet && !forcedKeys.has(`${entry.world}.${entry.uid}`) && !entry.decorators.includes('@@activate')) {
+        if (reusedKey(entry)) activate(entry, 'reused');
+        else note(entry, { reason: 'not_reused' });
+        continue;
+      }
+      if (Array.isArray(entry.triggers) && entry.triggers.length && !entry.triggers.includes(input.globalScanData.trigger)) {
+        note(entry, { reason: 'trigger', detail: `${input.globalScanData.trigger} ∉ ${entry.triggers.join(', ')}` });
+        continue;
+      }
 
       const cf = entry.characterFilter;
       if (cf?.names?.length) {
         const included = cf.names.includes(input.characterFileName ?? '');
-        if (cf.isExclude ? included : !included) continue;
+        if (cf.isExclude ? included : !included) {
+          note(entry, { reason: 'character_filter', detail: input.characterFileName ?? '' });
+          continue;
+        }
       }
       if (cf?.tags?.length && input.characterTags) {
         const includes = input.characterTags.some(t => cf.tags.includes(t));
-        if (cf.isExclude ? includes : !includes) continue;
+        if (cf.isExclude ? includes : !includes) {
+          note(entry, { reason: 'character_filter', detail: cf.tags.join(', ') });
+          continue;
+        }
       }
 
       const isSticky = timed.isActive('sticky', entry);
       const isCooldown = timed.isActive('cooldown', entry);
       const isDelay = timed.isActive('delay', entry);
-      if (isDelay) continue;
-      if (isCooldown && !isSticky) continue;
-      if (scanState !== ScanState.RECURSION && entry.delayUntilRecursion && !isSticky) continue;
+      if (isDelay) {
+        note(entry, { reason: 'delay', detail: `${input.chatLength ?? input.chat.length} < ${entry.delay}` });
+        continue;
+      }
+      if (isCooldown && !isSticky) {
+        const end = timedStore.cooldown[`${entry.world}.${entry.uid}`]?.end;
+        note(entry, { reason: 'cooldown', ...(end != null ? { detail: `${input.chatLength ?? input.chat.length} → ${end}` } : {}) });
+        continue;
+      }
+      if (scanState !== ScanState.RECURSION && entry.delayUntilRecursion && !isSticky) {
+        note(entry, { reason: 'delay_recursion' });
+        continue;
+      }
       if (
         scanState === ScanState.RECURSION &&
         entry.delayUntilRecursion &&
         Number(entry.delayUntilRecursion === true ? 1 : entry.delayUntilRecursion) > currentDelayLevel &&
         !isSticky
-      )
-        continue;
-      if (scanState === ScanState.RECURSION && settings.recursive && entry.excludeRecursion && !isSticky) continue;
-
-      if (entry.decorators.includes('@@activate')) {
-        activatedNow.add(entry);
+      ) {
+        note(entry, { reason: 'delay_recursion', detail: String(entry.delayUntilRecursion === true ? 1 : entry.delayUntilRecursion) });
         continue;
       }
-      if (entry.decorators.includes('@@dont_activate')) continue;
+      if (scanState === ScanState.RECURSION && settings.recursive && entry.excludeRecursion && !isSticky) {
+        // keeps what the first loop found
+        if (!trace?.entries[traceKey(entry)]) note(entry, { reason: 'exclude_recursion' });
+        continue;
+      }
+
+      if (entry.decorators.includes('@@activate')) {
+        activate(entry, 'decorator');
+        continue;
+      }
+      if (entry.decorators.includes('@@dont_activate')) {
+        note(entry, { reason: 'dont_activate' });
+        continue;
+      }
 
       const forced = forcedKeys.get(`${entry.world}.${entry.uid}`);
       if (forced) {
         if (forced.content !== undefined) entry.content = forced.content;
-        activatedNow.add(entry);
+        activate(entry, 'forced');
         continue;
       }
       if (entry.constant) {
-        activatedNow.add(entry);
+        activate(entry, 'constant');
         continue;
       }
       if (input.reuseConditional && entry.position !== WIPosition.outlet) {
-        if (input.reuseConditional.includes(`${entry.world}#${entry.uid}`)) activatedNow.add(entry);
+        if (reusedKey(entry)) activate(entry, 'reused');
+        else note(entry, { reason: 'not_reused' });
         continue;
       }
       if (isSticky) {
-        activatedNow.add(entry);
+        activate(entry, 'sticky');
         continue;
       }
-      if (!Array.isArray(entry.key) || !entry.key.length) continue;
+      if (!Array.isArray(entry.key) || !entry.key.length) {
+        note(entry, { reason: entry.vectorized ? 'vector' : 'no_keys' });
+        continue;
+      }
 
       const textToScan = buffer.get(entry, scanState);
+      const scanDepth = Math.min(entry.scanDepth ?? buffer.getDepth(), 1000);
+      let primaryKey = '';
       const primary = entry.key.find(k => {
         const s = substitute(k);
-        return s && buffer.matchKeys(textToScan, s.trim(), entry);
+        const hit = !!s && buffer.matchKeys(textToScan, s.trim(), entry);
+        if (hit) primaryKey = s.trim();
+        return hit;
       });
-      if (!primary) continue;
+      if (!primary) {
+        note(entry, { reason: entry.vectorized ? 'vector' : 'no_match', scanDepth });
+        continue;
+      }
 
       const hasSecondary = entry.selective && Array.isArray(entry.keysecondary) && entry.keysecondary.length;
+      const matches = () => trace ? [buffer.locate(entry, scanState, primaryKey)] : undefined;
       if (!hasSecondary) {
-        activatedNow.add(entry);
+        activate(entry, 'keyword', { matches: matches(), scanDepth });
         continue;
       }
       const logic = entry.selectiveLogic ?? 0;
       let hasAny = false;
       let hasAll = true;
       let matched = false;
+      const secondaryHits: string[] = [];
       for (const k of entry.keysecondary) {
         const s = substitute(k);
         const m = !!s && buffer.matchKeys(textToScan, s.trim(), entry);
-        if (m) hasAny = true;
-        else hasAll = false;
+        if (m) {
+          hasAny = true;
+          secondaryHits.push(s.trim());
+        } else hasAll = false;
         if (logic === WILogic.AND_ANY && m) {
           matched = true;
           break;
@@ -531,7 +726,13 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
         if (logic === WILogic.NOT_ANY && !hasAny) matched = true;
         if (logic === WILogic.AND_ALL && hasAll) matched = true;
       }
-      if (matched) activatedNow.add(entry);
+      const logicName = logic === WILogic.AND_ALL ? 'AND ALL' : logic === WILogic.NOT_ALL ? 'NOT ALL' : logic === WILogic.NOT_ANY ? 'NOT ANY' : 'AND ANY';
+      const secondaryMatches = () => trace ? [...matches()!, ...secondaryHits.map(k => buffer.locate(entry, scanState, k))] : undefined;
+      if (matched) {
+        activate(entry, 'keyword', { matches: logic === WILogic.AND_ANY || logic === WILogic.AND_ALL ? secondaryMatches() : matches(), scanDepth });
+      } else {
+        note(entry, { reason: 'secondary', detail: secondaryHits.length ? `${logicName}: ${secondaryHits.join(', ')}` : logicName, matches: secondaryMatches(), scanDepth });
+      }
     }
 
     const newEntries = [...activatedNow].sort((a, b) => {
@@ -547,20 +748,27 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
     let textTokens: number | undefined;
     const reused = newEntries.filter(e => !e.constant && input.reuseConditional?.includes(`${e.world}#${e.uid}`));
     const fresh = newEntries.filter(e => !reused.includes(e));
-    filterByInclusionGroups(fresh, allActivated, buffer, scanState, timed, settings, substitute, random);
+    filterByInclusionGroups(fresh, allActivated, buffer, scanState, timed, settings, substitute, random, trace ? (entry, reason, detail) => {
+      note(entry, { reason, detail, ...via.get(entry), via: undefined });
+    } : undefined);
     newEntries.splice(0, newEntries.length, ...reused, ...fresh);
 
     let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;
-    for (const entry of newEntries) {
+    for (const [i, entry] of newEntries.entries()) {
       ignoresBudget -= entry.ignoreBudget ? 1 : 0;
       if (overflowed && !entry.ignoreBudget) {
-        if (ignoresBudget > 0) continue;
+        if (ignoresBudget > 0) {
+          note(entry, { reason: 'budget', ...via.get(entry), via: undefined });
+          continue;
+        }
+        if (trace) for (const rest of newEntries.slice(i)) if (!rest.ignoreBudget) note(rest, { reason: 'budget', ...via.get(rest), via: undefined });
         break;
       }
       const passes =
         reused.includes(entry) || !entry.useProbability || entry.probability === 100 || timed.isActive('sticky', entry) || random() * 100 <= entry.probability;
       if (!passes) {
         failedProbability.add(entry);
+        note(entry, { reason: 'probability', detail: `${entry.probability}%`, ...via.get(entry), via: undefined });
         continue;
       }
       const frozen = !entry.constant ? input.frozenConditional?.[`${entry.world}#${entry.uid}`]
@@ -570,9 +778,11 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
       newBound += tokensAtMost(`${entry.content}\n`);
       if (!entry.ignoreBudget && textBound + newBound >= budget && (textTokens ??= countTokens(allActivatedText)) + countTokens(newContent) >= budget) {
         overflowed = true;
+        note(entry, { reason: 'budget', detail: String(budget), ...via.get(entry), via: undefined });
         continue;
       }
       allActivated.set(`${entry.world}.${entry.uid}`, entry);
+      note(entry, { activated: true, ...via.get(entry) });
     }
 
     const successful = newEntries.filter(x => !failedProbability.has(x));
@@ -664,6 +874,10 @@ export function checkWorldInfo(input: WIScanInput): WIScanResult {
   result.worldInfoAfter = afterContents.join('\n');
   result.activated = [...ordered].reverse();
 
+  if (trace) {
+    trace.loops = count;
+    trace.overflowed = overflowed;
+  }
   timed.set([...allActivated.values()].filter(e => e.constant || !input.reuseConditional?.includes(`${e.world}#${e.uid}`)));
   if (input.timed && !input.isDryRun) Object.assign(input.timed, timedStore);
   return result;
@@ -678,6 +892,7 @@ function filterByInclusionGroups(
   settings: WIScanSettings,
   substitute: (s: string) => string,
   random: () => number,
+  onRemove?: (entry: ScannedEntry, reason: 'group' | 'group_score' | 'cooldown' | 'delay', detail: string) => void,
 ) {
   const grouped: Record<string, ScannedEntry[]> = {};
   for (const item of newEntries.filter(x => x.group)) {
@@ -685,12 +900,15 @@ function filterByInclusionGroups(
   }
   if (!Object.keys(grouped).length) return;
 
-  const removeEntry = (entry: ScannedEntry) => {
+  const name = (e: ScannedEntry) => e.comment || `#${e.uid}`;
+  const removeEntry = (entry: ScannedEntry, reason?: 'group' | 'group_score' | 'cooldown' | 'delay', detail = '') => {
     const i = newEntries.indexOf(entry);
-    if (i !== -1) newEntries.splice(i, 1);
+    if (i === -1) return;
+    newEntries.splice(i, 1);
+    if (reason) onRemove?.(entry, reason, detail);
   };
-  const removeAllBut = (group: ScannedEntry[], chosen: ScannedEntry | null) => {
-    for (const e of group) if (e !== chosen) removeEntry(e);
+  const removeAllBut = (group: ScannedEntry[], chosen: ScannedEntry | null, key: string, winner = chosen) => {
+    for (const e of group) if (e !== chosen) removeEntry(e, 'group', winner ? `${key} → ${name(winner)}` : key);
   };
 
   // timed effects: sticky entries win; cooldown/delay entries drop out
@@ -699,10 +917,10 @@ function filterByInclusionGroups(
     hasSticky.set(key, false);
     const sticky = group.filter(x => timed.isActive('sticky', x));
     if (sticky.length) {
-      for (const e of group) if (!sticky.includes(e)) removeEntry(e);
+      for (const e of group) if (!sticky.includes(e)) removeEntry(e, 'group', `${key} → ${name(sticky[0])} (sticky)`);
       hasSticky.set(key, true);
     }
-    for (const e of group.filter(x => timed.isActive('cooldown', x) || timed.isActive('delay', x))) removeEntry(e);
+    for (const e of group.filter(x => timed.isActive('cooldown', x) || timed.isActive('delay', x))) removeEntry(e, timed.isActive('delay', e) ? 'delay' : 'cooldown', key);
   }
 
   // group scoring
@@ -715,7 +933,7 @@ function filterByInclusionGroups(
       const scored = group[i].useGroupScoring ?? settings.useGroupScoring;
       if (!scored) continue;
       if (scores[i] < max) {
-        removeEntry(group[i]);
+        removeEntry(group[i], 'group_score', `${key}: ${scores[i]} < ${max}`);
         group.splice(i, 1);
         scores.splice(i, 1);
         i--;
@@ -725,14 +943,15 @@ function filterByInclusionGroups(
 
   for (const [key, group] of Object.entries(grouped)) {
     if (hasSticky.get(key)) continue;
-    if ([...allActivated.values()].some(x => x.group === key)) {
-      removeAllBut(group, null);
+    const earlier = [...allActivated.values()].find(x => x.group === key);
+    if (earlier) {
+      removeAllBut(group, null, key, earlier);
       continue;
     }
     if (group.length <= 1) continue;
     const prios = group.filter(x => x.groupOverride).sort(sortFn);
     if (prios.length) {
-      removeAllBut(group, prios[0]);
+      removeAllBut(group, prios[0], key);
       continue;
     }
     const total = group.reduce((acc, e) => acc + (e.groupWeight ?? DEFAULT_WEIGHT), 0);
@@ -746,6 +965,6 @@ function filterByInclusionGroups(
         break;
       }
     }
-    removeAllBut(group, winner);
+    removeAllBut(group, winner, key);
   }
 }

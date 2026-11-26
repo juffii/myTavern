@@ -77,19 +77,25 @@ function repository(homePage: unknown): string {
   }
 }
 
-export function replacingBuiltin(entry: ExtensionEntry, builtins: BuiltinRef[]): BuiltinRef | undefined {
+/** Whether an installed extension is the one called `name`, by its folder or its manifest's homePage repository. */
+export function isExtension(entry: ExtensionEntry, name: string): boolean {
   const repo = repository(entry.manifest.homePage);
-  return builtins.find(b => b.replaces.some(r => sameExtension(r, entry.folder) || (!!repo && sameExtension(r, repo))));
+  return sameExtension(name, entry.folder) || (!!repo && sameExtension(name, repo));
 }
 
-export function planExtensions(entries: ExtensionEntry[], opts: { builtins: BuiltinRef[]; disabled: string[]; clientVersion: string; safeMode?: boolean; extrasModules?: string[] }): PlannedExtension[] {
+export function replacingBuiltin(entry: ExtensionEntry, builtins: BuiltinRef[]): BuiltinRef | undefined {
+  return builtins.find(b => b.replaces.some(r => isExtension(entry, r)));
+}
+
+export function planExtensions(entries: ExtensionEntry[], opts: { builtins: BuiltinRef[]; disabled: string[]; clientVersion: string; safeMode?: boolean; safeModeKeeps?: string[]; extrasModules?: string[] }): PlannedExtension[] {
   const isDisabled = (name: string) => opts.disabled.some(d => sameExtension(d, name));
   const modules = opts.extrasModules ?? [];
   const planned: PlannedExtension[] = [...entries].sort(byLoadingOrder).map(entry => {
     const builtin = replacingBuiltin(entry, opts.builtins);
     if (builtin) return { ...entry, state: 'replaced', replacedBy: builtin.name };
     if (isDisabled(entry.name)) return { ...entry, state: 'disabled' };
-    if (opts.safeMode) return { ...entry, state: 'safe-mode' };
+    // safe mode skips every third-party extension but those it is told to keep (by folder or repository)
+    if (opts.safeMode && !opts.safeModeKeeps?.some(name => isExtension(entry, name))) return { ...entry, state: 'safe-mode' };
     const m = entry.manifest;
     if (m.minimum_client_version && !versionAtLeast(opts.clientVersion, String(m.minimum_client_version))) {
       return { ...entry, state: 'blocked', reason: `Needs SillyTavern ${m.minimum_client_version} or later (compatible with ${opts.clientVersion} now)` };
@@ -117,4 +123,23 @@ export function planExtensions(entries: ExtensionEntry[], opts: { builtins: Buil
     }
   }
   return planned;
+}
+
+/** A SillyTavern server plugin (data/plugins), as the server tried to load it. */
+export interface PluginStatus {
+  /** the file or folder in the plugins directory */
+  file: string;
+  id?: string;
+  name?: string;
+  description?: string;
+  loaded: boolean;
+  error?: string;
+  /** whether it registered routes under /api/plugins/<id> */
+  routes?: boolean;
+}
+
+export interface PluginsState {
+  enabled: boolean;
+  dir: string;
+  plugins: PluginStatus[];
 }

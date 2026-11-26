@@ -93,27 +93,15 @@ try {
   });
   assert.equal(slash.invoke.pipe, 'SLASH_OK');
   assert.equal(slash.invoke.isError, false);
+  // a raw generation (ST generateRaw) leaves the chat and its variables alone
   const background = await page.evaluate(async () => {
     const ctx = window.SillyTavern.getContext();
     const before = JSON.stringify({ chat: ctx.chat, metadata: ctx.chatMetadata });
-    const result = await window.TavernHelper.generateRaw({ ordered_prompts: [{ role: 'user', content: '{{setvar::background_only::yes}}<% setvar("background_ejs", "yes", {scope:"local"}) %>Background input' }] });
+    const result = await ctx.generateRaw({ prompt: 'Background input' });
     return { unchanged: before === JSON.stringify({ chat: ctx.chat, metadata: ctx.chatMetadata }), result };
   });
   assert.equal(background.unchanged, true);
   assert(background.result.includes('模拟回复'));
-  await page.evaluate(() => {
-    const frame = document.createElement('iframe'); frame.id = 'TH-script--test--owned';
-    frame.srcdoc = '<script src="/th/predefine.js"></script><script>SillyTavern.getContext().registerFunctionTool({name:"owned_test",description:"",parameters:{},action:()=>"owned"});</script>';
-    document.body.appendChild(frame);
-  });
-  await page.waitForFunction(() => window.SillyTavern.getContext().ToolManager.tools.some(t => t.name === 'owned_test'));
-  const released = await page.evaluate(() => {
-    const manager = window.SillyTavern.getContext().ToolManager;
-    manager.releaseOwner('TH-script--test--owned');
-    document.getElementById('TH-script--test--owned').remove();
-    return !manager.tools.some(t => t.name === 'owned_test');
-  });
-  assert(released);
   await page.locator('#WIDrawerIcon').click();
   await page.locator('.mt-wi-tree-row[title="TestWorld"]').click();
   await page.locator('.mt-wi-item[data-key="e0"]').dblclick();

@@ -55,6 +55,10 @@ export const SOURCE_LABELS: Record<string, string> = {
   vectors: 'Vector Storage summary',
   keepalive: 'Cache renewal',
   test: 'Connection test',
+  tab: 'Tool tab',
+  // older records
+  play: 'Tool tab',
+  playtest: 'Tool tab',
   'st-api': 'ST API',
 };
 

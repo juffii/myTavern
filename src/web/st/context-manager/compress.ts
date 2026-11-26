@@ -16,8 +16,8 @@ import type { ChatMessage } from '@core/st/types';
 import type { LLMRequest } from '@core/llm/types';
 import type { GenerationType } from '@core/prompt/plan';
 import { depthUnits, isDepthMessage, messageContext } from '@core/st/history';
-import { countMessagesTokens, countTokens, getTokenizerModel, isEstimating, peekTokenCount, roughTokens as estimateText } from '@core/tokens';
-import { countSoon } from '../token-counts';
+import { countMessagesTokens, countsAreRough, countTokens, getTokenizerModel, isEstimating, peekTokenCount, roughTokens as estimateText } from '@core/tokens';
+import { countSoon, estimating, settle } from '../token-counts';
 import { postProcess, type PostProcessing } from '@core/prompt/postprocess';
 import { sourceOf, type InlineConnection } from '@core/llm/connections';
 import type { Threshold } from '@core/context/settings';
@@ -27,7 +27,7 @@ import {
 } from '@core/context/compress';
 import { changed, cmSettings, live, toast } from './core';
 import { scheduleMark } from './marks';
-import { promptTokens, refreshPreview, schedulePreview } from './preview';
+import { previewBehind, promptTokens, refreshPreview, schedulePreview } from './preview';
 import { t } from '../../i18n';
 
 /** extension prompt key of the summary when it is injected outside the history */
@@ -70,7 +70,7 @@ function messageTokens(session: ChatSession, display = false): (m: ChatMessage) 
     const thinking = first?.signature && first.reasoningTokens ? first.reasoningTokens : 0;
     const exact = display ? countSoon(text, model, changed) : isEstimating() ? peekTokenCount(text, model) : countTokens(text, model);
     if (exact === undefined) return (isEstimating() ? countTokens(text, model) : estimateText(text)) + thinking;
-    tokenMemo.set(m, { text, model, n: exact + thinking });
+    if (!countsAreRough(model)) tokenMemo.set(m, { text, model, n: exact + thinking });
     return exact + thinking;
   };
 }
@@ -555,9 +555,9 @@ const OVERFLOW_ROUNDS = 3;
 async function compactOverflow(session: ChatSession, chat: ChatMessage[], type: GenerationType): Promise<void> {
   const c = cmSettings().compression;
   if (!c.enabled || peekState(session.header.chat_metadata).disabled || live.job) return;
-  // a dry run only near the limit
+  // a dry run only near the limit, or when the preview this guess starts from is out of date
   const rough = roughTokens(session, chat);
-  if (rough !== null && rough < (session.config.maxContext - session.config.maxTokens) * 0.8) return;
+  if (rough !== null && !previewBehind() && rough < (session.config.maxContext - session.config.maxTokens) * 0.8) return;
   for (let round = 0; ; round++) {
     const over = await overBudget(session, chat, type);
     if (!over.tokens) return;
@@ -587,6 +587,8 @@ async function compactOverflow(session: ChatSession, chat: ChatMessage[], type: 
 export async function contextInterceptor(chat: ChatMessage[], _contextSize: number, _abort: unknown, type: string): Promise<void> {
   const session = st.session;
   if (!session) return;
+  // what to compress is decided on exact counts: the messages are counted off the main thread first
+  await settle(estimate => estimating(estimate, () => { historyTokens(session, session.messages); historyTokens(session, chat); }));
   if (session.generating && type === 'normal') await compactStep(session, chat);
   if (['normal', 'regenerate', 'swipe', 'continue'].includes(type)) {
     maybeApply(session);

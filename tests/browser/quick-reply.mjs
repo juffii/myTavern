@@ -65,7 +65,7 @@ try {
     args: await window.quickReplyApi.executeQuickReply('Scripts', 'Args', { value: 'NO_CHAT' }),
   }));
   assert.deepEqual(beforeChat, { scope: 'BEFORE_CHAT', args: 'NO_CHAT' });
-  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(0));
+  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(window.SillyTavern.getContext().characters.findIndex(c => c.name === 'QRTest')));
   const language = await page.evaluate(async () => {
     const ctx = window.SillyTavern.getContext();
     const run = async text => { const result = await ctx.executeSlashCommands(text, { parserFlags: { 1: true } }); if (result.isError) throw Error(result.errorMessage + '\nScript: ' + text); return result.pipe; };
@@ -557,7 +557,7 @@ try {
   await page.evaluate(() => window.toastr.remove());
   await page.screenshot({ path: path.join(fixture, 'desktop.png'), fullPage: true });
   await page.reload(); await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
-  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(0));
+  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(window.SillyTavern.getContext().characters.findIndex(c => c.name === 'QRTest')));
   await page.locator('#extensions-settings-button .drawer-toggle').click(); await page.locator('#qr--settings > .inline-drawer > .inline-drawer-toggle').click();
   await page.locator('#qr--set').selectOption('Main'); await idle(); await settled();
   assert.equal(await panel.locator('[data-qr-id]').count(), 4);

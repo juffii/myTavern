@@ -79,7 +79,7 @@ function RegexEditor({ script, scope, onSave, onClose }: { script: RegexScript; 
       <label>{t('Trim Out (one per line)')}<textarea className="text_pole" rows={2} value={d.trimStrings.join('\n')} onChange={e => setD({ ...d, trimStrings: e.target.value.split('\n').filter(Boolean) })} /></label>
       <div className="mt-regex-columns">
         <div className="flex-container flexFlowColumn"><strong>{t('ext_regex_affects', 'Affects')}</strong>
-          {PLACEMENTS.map(([p, label]) => <Checkbox key={p} label={label} checked={d.placement.includes(p)} onChange={v => toggle(p, v)} />)}
+          {PLACEMENTS.map(([p, key, fallback]) => <Checkbox key={p} label={t(key, fallback)} checked={d.placement.includes(p)} onChange={v => toggle(p, v)} />)}
         </div>
         <div className="flex-container flexFlowColumn"><strong>{t('ext_regex_other_options', 'Other Options')}</strong>
           <Checkbox label={t('Disabled')} checked={d.disabled} onChange={v => setD({ ...d, disabled: v })} />

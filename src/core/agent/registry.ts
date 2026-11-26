@@ -9,6 +9,8 @@ export interface FunctionTool {
   formatMessage?: (args: any) => string | Promise<string>;
   shouldRegister?: () => boolean | Promise<boolean>;
   stealth?: boolean;
+  /** myTavern: the call only reads, so it may run alongside other read-only calls (AgentTool.readOnly) */
+  readOnly?: boolean | ((args: any) => boolean);
 }
 
 export class ToolRegistry {

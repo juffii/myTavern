@@ -1,10 +1,10 @@
 /**
  * Build Lyra, myTavern's assistant, from this folder, which is laid out like the tools' file tree:
- *   characters/Lyra/…   worldbooks/Lyra/<folder>/<entry>.md (the knowledge base)   presets/Lyra/<prompt>.txt (+ parameters.yaml)
+ *   characters/Lyra/…   worldbooks/Lyra/<folder>/<entry>.md (the docs)   presets/Lyra/<prompt>.txt (+ parameters.yaml)
  * A folder may hold `_order.txt` (one file name per line; in a worldbook, subfolder names too) to fix
  * the order of its files. A worldbook's subfolders become its entries' folders, and a file's name its
  * entry's title, the extension being the entry's type (core/worldinfo/file-types.ts).
- * Every knowledge entry starts its text with a line "Purpose: …"; the book's first entry, its index, is
+ * Every docs page starts its text with a line "Purpose: …"; the book's first entry, its index, is
  * built from those lines and `worldbooks/Lyra/_index.txt` (the `<entry-list/>` line is replaced by the list).
  * Output: dist/Lyra.json (card with its worldbook and the tool script) and dist/Lyra-preset.json.
  * With --builtin (run by npm run build), also writes dist/builtin/Lyra.json, which the server installs on
@@ -80,7 +80,7 @@ const PURPOSE = 'Purpose:';
 /** an entry file; `image` is a picture's data URL (an image entry, captioned by `text`) */
 interface SourceEntry { folder: string; name: string; text: string; image?: string }
 
-/** The knowledge base's index: each entry's purpose line, under its folder, indented like list_files. */
+/** The docs index: each entry's purpose line, under its folder, indented like Glob lists folders. */
 function indexText(template: string, entries: SourceEntry[]): string {
   const lines: string[] = [];
   let open: string[] = [];
@@ -88,7 +88,7 @@ function indexText(template: string, entries: SourceEntry[]): string {
     if (image) continue;
     const purpose = F.splitFile(text).body.split('\n').map(l => l.trim()).find(Boolean) ?? '';
     const where = folder ? `${folder}/${name}` : name;
-    if (!purpose.startsWith(PURPOSE)) throw new Error(`the knowledge base entry ${where} must start with a line "${PURPOSE} …"`);
+    if (!purpose.startsWith(PURPOSE)) throw new Error(`the docs page ${where} must start with a line "${PURPOSE} …"`);
     const parts = folder ? folder.split('/') : [];
     let same = 0;
     while (same < parts.length && open[same] === parts[same]) same++;
@@ -99,7 +99,7 @@ function indexText(template: string, entries: SourceEntry[]): string {
   const list = lines.join('\n');
   if (!template.includes(LIST_LINE)) throw new Error(`_index.txt needs a line ${LIST_LINE}`);
   // the index is sent every request: a macro or template tag in it would run
-  if (/\{\{|<%/.test(list)) throw new Error('a knowledge base purpose line must not have macros (double braces) or EJS tags');
+  if (/\{\{|<%/.test(list)) throw new Error('a docs purpose line must not have macros (double braces) or EJS tags');
   return template.replace(LIST_LINE, list);
 }
 
@@ -156,7 +156,7 @@ export async function buildCard(): Promise<{ card: Record<string, any>; world: W
   const greetings = ordered(path.join(cardDir, 'greetings'), '.txt').map(f => read(path.join(cardDir, 'greetings', f)));
   const regexes: RegexScript[] = ordered(path.join(cardDir, 'regex'), '.txt')
     .map(f => F.regexFromText(stem(f), read(path.join(cardDir, 'regex', f)), { id: stableId(`regex:${stem(f)}`) }));
-  const tools = F.scriptFromText('Lyra tools', F.joinFile({ info: "Lyra's tools (list_files, read_file, playtest and the rest). The source is examples/lyra/src/ in the myTavern repository" }, await bundleTools()));
+  const tools = F.scriptFromText('Lyra tools', F.joinFile({ info: "Lyra's tools (Read, Write, Edit, Glob, Grep, Bash and the rest). The source is examples/lyra/src/ in the myTavern repository" }, await bundleTools()));
   tools.id = stableId('script:Lyra tools');
   const scripts = [tools, ...ordered(path.join(cardDir, 'scripts'), '.js').map(f => {
     const s = F.scriptFromText(stem(f), read(path.join(cardDir, 'scripts', f)));

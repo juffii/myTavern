@@ -72,7 +72,7 @@ export function installPresentationSlashCommands(register: Register): void {
   });
   register('resetpanels', async () => {
     const pu = st.settings!.powerUser; for (const id of Object.keys(pu.movingUIState ?? {})) { const el = document.getElementById(id); if (el) for (const key of Object.keys(pu.movingUIState[id])) el.style.removeProperty(key); }
-    pu.movingUIState = {}; pu.movingUIPreset = 'Default'; await st.saveSettings({ powerUser: pu }); return '';
+    pu.movingUIState = {}; pu.movingUIPreset = 'Default'; await st.saveSettings({ powerUser: pu }); await eventSource.emit(event_types.MOVABLE_PANELS_RESET); return '';
   });
   register('bgcol', async (ctx, cmd) => {
     const bg = ctx.arg(cmd, 'bg'); const url = bg ? /^https?:\/\//.test(bg) ? bg : `/backgrounds/${encodeURIComponent(bg)}` : getComputedStyle(document.getElementById('bg1')!).backgroundImage.replace(/^url\(['"]?/, '').replace(/['"]?\)$/, ''); if (!url || url === 'none') return '';
@@ -84,7 +84,7 @@ export function installPresentationSlashCommands(register: Register): void {
   register('unlockbg', async () => { const s = requiredSession(); delete s.header.chat_metadata.custom_background; s.touch(); await s.flush(); applyBackground(); return ''; });
   register('autobg', async () => {
     const backgrounds = await api.backgrounds(); if (!backgrounds.length) return '';
-    const { generateQuietPrompt } = await import('./th/generate'); const reply = await generateQuietPrompt(`Ignore previous instructions. Select a background matching the current chat. Reply only with one background name from this list:\n${backgrounds.map(b => `- ${b}`).join('\n')}`);
+    const { generateQuietPrompt } = await import('./quiet-prompt'); const reply = await generateQuietPrompt(`Ignore previous instructions. Select a background matching the current chat. Reply only with one background name from this list:\n${backgrounds.map(b => `- ${b}`).join('\n')}`);
     const name = new Fuse(backgrounds).search(reply)[0]?.item ?? backgrounds.find(b => reply.toLowerCase().includes(b.toLowerCase())); if (!name) return '';
     await st.saveSettings({ background: { ...st.settings!.background, name } }); applyBackground(); await eventSource.emit(event_types.FORCE_SET_BACKGROUND, { url: bgUrl(name), path: name }); return '';
   });

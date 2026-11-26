@@ -4,7 +4,7 @@ import type { FileRec } from '../examples/lyra/src/store';
 
 const file = (rel: string, size = 100): FileRec => ({ rel, text: '', kind: 'entry', flags: ['disabled'], size });
 
-describe('list_files listings', () => {
+describe('Glob listings', () => {
   it('shows a small book as the whole tree with folder counts', () => {
     const files = [file('a/x.md'), file('a/b/y.md'), file('z.md')];
     expect(listing(files, '', 'worldbooks/B/')).toEqual(tree(files, ''));
@@ -19,7 +19,7 @@ describe('list_files listings', () => {
     ];
     const out = listing(files, '', 'worldbooks/Teyvat/');
     expect(out).toHaveLength(4);
-    expect(out[0]).toMatch(/one level is shown; list a folder with path, such as worldbooks\/Teyvat\/archive, or filter with match/);
+    expect(out[0]).toMatch(/one level is shown; list a folder, such as worldbooks\/Teyvat\/archive, or narrow the pattern/);
     expect(out.slice(1)).toEqual(['archive/ 2708', 'characters/ 900', 'index.md disabled 100 chars']);
   });
 
@@ -27,7 +27,7 @@ describe('list_files listings', () => {
     const files = Array.from({ length: LIST_LINES + 50 }, (_, i) => file(`${i}.md`));
     const out = listing(files, '', 'worldbooks/B/');
     expect(out).toHaveLength(LIST_LINES + 2);
-    expect(out.at(-1)).toMatch(/^… 50 more not shown: filter with match/);
+    expect(out.at(-1)).toMatch(/^… 50 more not shown: narrow the pattern/);
   });
 });
 
@@ -49,6 +49,11 @@ describe('read_file parts', () => {
     expect(out.length).toBeLessThan(OUTPUT_LIMIT + 400);
   });
 
+  it('numbers each line, padded to the widest number shown', () => {
+    expect(readLines('a\nb\nc')).toBe('1\ta\n2\tb\n3\tc');
+    expect(readLines(text, 8, 3)).toMatch(/\n 8\tline 8 x+\n 9\tline 9 x+\n10\tline 10 x+\n/);
+  });
+
   it('returns null past the end', () => {
     expect(readLines('a\nb', 5)).toBeNull();
   });
@@ -64,7 +69,7 @@ describe('spilling a large result', () => {
     const big = Array.from({ length: 5000 }, (_, i) => `row ${i}`).join('\n');
     const out = await spill('list_files', big, async (p, t) => { saved[p] = t; });
     const path = Object.keys(saved)[0];
-    expect(path).toMatch(/^tool-results\/list_files-\d+\.txt$/);
+    expect(path).toMatch(/^tool-results\/list_files-\d+-\d+\.txt$/);
     expect(saved[path]).toBe(big);
     expect(out).toContain(`workspace/${path}`);
     expect(out.length).toBeLessThan(2500);

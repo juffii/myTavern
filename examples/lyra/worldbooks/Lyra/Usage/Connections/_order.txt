@@ -1,0 +1,2 @@
+API connections.md
+Reasoning and thinking.md

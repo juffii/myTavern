@@ -35,8 +35,8 @@ export interface BuiltinExtension {
 
 export const BUILTIN_EXTENSIONS: BuiltinExtension[] = [
   { name: 'expressions', displayName: 'Character Expressions', description: 'Character expression images, classification with the main API, custom expressions and costume switching', replaces: ['expressions'], target: 'expression_settings', homePage: 'https://docs.sillytavern.app/extensions/expression-images/' },
-  { name: 'third-party/JS-Slash-Runner', displayName: 'Tavern Helper', description: 'Script library, message frontends, variables, audio and tools', replaces: ['JS-Slash-Runner'], target: 'tavern_helper_panel', homePage: 'https://github.com/N0VI028/JS-Slash-Runner' },
-  { name: 'third-party/ST-Prompt-Template', displayName: 'Prompt Template', description: 'Prompt and message templates, lorebook editing and template settings', replaces: ['ST-Prompt-Template'], target: 'prompt_template_settings', homePage: 'https://github.com/zonde306/ST-Prompt-Template' },
+  { name: 'stable-diffusion', displayName: 'Image Generation', description: 'Pictures and videos from 20+ sources: /imagine, the wand menu, message buttons, interactive mode and the GenerateImage tool', replaces: ['stable-diffusion'], target: 'sd_container', homePage: 'https://docs.sillytavern.app/extensions/stable-diffusion/' },
+  { name: 'attachments', displayName: 'Data Bank (Chat Attachments)', description: 'Global, character and chat files: upload, scrape, enable, move, and /db commands', replaces: ['attachments'], target: '', homePage: 'https://docs.sillytavern.app/usage/core-concepts/data-bank/' },
   { name: 'quick-reply', displayName: 'Quick Replies', description: 'Reply sets, auto-execute, context menus, STscript editing and debugging', replaces: ['quick-reply'], target: 'qr--settings' },
   { name: 'regex', displayName: 'Regex', description: 'Global / preset / scoped scripts, presets, ordering, bulk actions and debugging', replaces: ['regex'], target: 'regex_container' },
   { name: 'connection-manager', displayName: 'Connection Profiles', description: 'Saving and restoring connection settings, and script requests', replaces: ['connection-manager'], target: 'connection_manager', drawer: 'rm_api_block' },
@@ -99,6 +99,12 @@ export function onExtensionsChanged(fn: () => void): () => void {
 }
 export const extensionRecords = (): readonly ExtensionRecord[] => records;
 export const safeMode = (): boolean => new URLSearchParams(location.search).has('safemode');
+/**
+ * The third-party extensions a tool's tab (a safe-mode page) still loads: card scripts, frontends and EJS
+ * templates need them, and the tab exists to run cards as they play.
+ */
+export const TAB_EXTENSIONS = ['JS-Slash-Runner', 'ST-Prompt-Template'];
+const inTab = (): boolean => new URLSearchParams(location.search).has('mytavern-tab');
 
 const describe = (err: unknown) => (err instanceof Error ? err.message : String(err ?? t('Unknown error')));
 const timeout = (ms: number) => new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), ms));
@@ -164,7 +170,7 @@ async function activate(record: ExtensionRecord): Promise<void> {
 }
 
 function plan(entries: ExtensionEntry[], disabled: string[]): ExtensionRecord[] {
-  return planExtensions(entries, { builtins: BUILTIN_EXTENSIONS, disabled, clientVersion, safeMode: safeMode() })
+  return planExtensions(entries, { builtins: BUILTIN_EXTENSIONS, disabled, clientVersion, safeMode: safeMode(), safeModeKeeps: inTab() ? TAB_EXTENSIONS : [] })
     .map(({ state, reason, ...entry }) => ({ ...entry, status: state === 'load' ? 'loading' : state, ...(reason ? { error: reason } : {}) }));
 }
 

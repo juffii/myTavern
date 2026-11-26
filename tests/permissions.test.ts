@@ -47,13 +47,14 @@ describe('chat permissions', () => {
     // a card file imported over an existing card
     expect(accessOfRequest('POST', '/api/characters/A.png/import')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'write' });
     // new cards have no name yet
-    for (const path of ['/api/characters', '/api/characters/import', '/api/characters/A.png/duplicate']) {
+    for (const path of ['/api/characters', '/api/characters/import', '/api/characters/create', '/api/characters/A.png/duplicate']) {
       expect(accessOfRequest('POST', path)).toEqual({ target: { kind: 'character', name: '' }, access: 'write' });
     }
     // SillyTavern's endpoints name it in the body
     expect(accessOfRequest('POST', '/api/worldinfo/get', '{"name":"Dragons"}')).toEqual({ target: book, access: 'read' });
     expect(accessOfRequest('POST', '/api/worldinfo/edit', '{"name":"Dragons","data":{}}')).toEqual({ target: book, access: 'write' });
     expect(accessOfRequest('POST', '/api/characters/get', '{"avatar_url":"A.png"}')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'read' });
+    expect(accessOfRequest('POST', '/api/characters/edit', '{"avatar_url":"A.png","ch_name":"A"}')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'write' });
     // lists of names, pictures, chats and other paths are not asked about
     for (const [method, path] of [['GET', '/api/worlds'], ['POST', '/api/characters/all'], ['POST', '/api/worldinfo/list'], ['GET', '/api/characters/A.png/image'], ['GET', '/api/characters/A.png/chats'], ['GET', '/api/settings'], ['GET', '/characters/A.png'], ['GET', '/api/worlds/%E0%A4%A']]) {
       expect(accessOfRequest(method, path)).toBeUndefined();
@@ -69,5 +70,16 @@ describe('chat permissions', () => {
     expect(accessOfRequest('POST', '/api/shell')).toEqual({ target: SHELL, access: 'run' });
     expect(isGranted([{ ...SHELL, access: 'run' }], SHELL, 'run')).toBe(true);
     expect(describeAccess(SHELL, 'run')).toBe('run commands on this computer');
+  });
+
+  it('asks before a SillyTavern server plugin route like before the shell, one grant per plugin', () => {
+    const plugin = { kind: 'plugin' as const, name: 'demo' };
+    expect(accessOfRequest('POST', '/api/plugins/demo/echo')).toEqual({ target: plugin, access: 'run' });
+    expect(accessOfRequest('GET', '/api/plugins/demo')).toEqual({ target: plugin, access: 'run' });
+    expect(accessOfRequest('GET', '/api/server-plugins')).toBeUndefined();
+    expect(allowedByMode('allow', plugin)).toBe(false);
+    expect(allowedByMode('bypass', plugin)).toBe(true);
+    expect(isGranted([{ ...plugin, access: 'run' }], { kind: 'plugin', name: 'other' }, 'run')).toBe(false);
+    expect(describeAccess(plugin, 'run')).toBe('call the server plugin "demo"');
   });
 });

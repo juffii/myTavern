@@ -1,7 +1,7 @@
 /**
  * Vector Storage settings (ST extensions/vectors/settings.html), in the extensions drawer: the
- * embedding source and its model / URL / key, World Info and chat vectorization, and the actions on
- * the open chat's index.
+ * embedding source and its model / URL / key, World Info, file (Data Bank and attachments) and chat
+ * vectorization, and the actions on their indexes.
  */
 import { useEffect, useReducer, useState } from 'react';
 import { Button, Checkbox, Field, InlineDrawer, Select, TextArea, TextInput, useVersion } from './kit';
@@ -10,7 +10,7 @@ import { notify } from '../store';
 import { api } from '../api';
 import { COMPLETION_SOURCES, type InlineConnection } from '@core/llm/connections';
 import {
-  SOURCES, onVectors, progress, testSummaryConnection, purgeChat, purgeEverything, saveVectorKey, saveVectorSettings, sourceInfo, vectorKeys, vectorModels, vectorSettings, vectorizeAll, viewStats,
+  SOURCES, onVectors, progress, testSummaryConnection, purgeAllFiles, purgeChat, purgeEverything, saveVectorKey, vectorizeAllFiles, saveVectorSettings, sourceInfo, vectorKeys, vectorModels, vectorSettings, vectorizeAll, viewStats,
   type VectorSettings,
 } from '../st/vectors';
 import { t } from '../i18n';
@@ -224,6 +224,74 @@ export function VectorsSettings() {
             <Field label={t('Max entries')}>
               <NumberInput value={s.max_entries} min={1} max={9999} onChange={v => set({ max_entries: v })} />
             </Field>
+          </>
+        ) : null}
+
+        <hr className="sysHR" />
+        <h4 className="margin0">{t('Files')}</h4>
+        <Checkbox label={t('Enable for files')} checked={s.enabled_files} onChange={v => set({ enabled_files: v })} />
+        {s.enabled_files ? (
+          <>
+            <small className="mt-hint">{t('Data Bank files are split into chunks, and the chunks most similar to the latest messages are inserted with the template. A file attached to a message and larger than its size threshold is replaced in the prompt by its most similar chunks.')}</small>
+            <Checkbox label={t('Only chunk on custom boundary')} checked={s.only_custom_boundary} onChange={v => set({ only_custom_boundary: v })} />
+            <Checkbox label={t('Translate files into English before processing')} checked={s.translate_files} onChange={v => set({ translate_files: v })} />
+            <strong>{t('Message attachments')}</strong>
+            <div className="flex-container">
+              <Field label={t('Size threshold (KB)')}>
+                <NumberInput value={s.size_threshold} min={1} max={99999} step={0.1} onChange={v => set({ size_threshold: v })} />
+              </Field>
+              <Field label={t('Chunk size (chars)')}>
+                <NumberInput value={s.chunk_size} min={1} max={99999} onChange={v => set({ chunk_size: v })} />
+              </Field>
+              <Field label={t('Chunk overlap (%)')}>
+                <NumberInput value={s.overlap_percent} min={0} max={50} onChange={v => set({ overlap_percent: v })} />
+              </Field>
+              <Field label={t('Retrieve chunks')}>
+                <NumberInput value={s.chunk_count} min={1} max={99999} onChange={v => set({ chunk_count: v })} />
+              </Field>
+            </div>
+            <strong>{t('Data Bank files')}</strong>
+            <div className="flex-container">
+              <Field label={t('Size threshold (KB)')}>
+                <NumberInput value={s.size_threshold_db} min={1} max={99999} step={0.1} onChange={v => set({ size_threshold_db: v })} />
+              </Field>
+              <Field label={t('Chunk size (chars)')}>
+                <NumberInput value={s.chunk_size_db} min={1} max={99999} onChange={v => set({ chunk_size_db: v })} />
+              </Field>
+              <Field label={t('Chunk overlap (%)')}>
+                <NumberInput value={s.overlap_percent_db} min={0} max={50} onChange={v => set({ overlap_percent_db: v })} />
+              </Field>
+              <Field label={t('Retrieve chunks')}>
+                <NumberInput value={s.chunk_count_db} min={1} max={99999} onChange={v => set({ chunk_count_db: v })} />
+              </Field>
+            </div>
+            <Field label={t('Injection Template')} hint={t('{{text}} is the retrieved chunks')}>
+              <TextArea rows={3} value={s.file_template_db} onCommit={v => set({ file_template_db: v })} />
+            </Field>
+            <Field label={t('Injection Position')}>
+              <div className="flex-container flexFlowColumn">
+                {POSITIONS.map(p => (
+                  <label key={p.value} className="checkbox_label">
+                    <input type="radio" name="mt_vectors_file_position_db" checked={s.file_position_db === p.value} onChange={() => set({ file_position_db: p.value })} />
+                    <span>{t(p.label)}</span>
+                  </label>
+                ))}
+              </div>
+            </Field>
+            {s.file_position_db === 1 ? (
+              <div className="flex-container">
+                <Field label={t('Depth')}>
+                  <NumberInput value={s.file_depth_db} min={0} max={999} onChange={v => set({ file_depth_db: v })} />
+                </Field>
+                <Field label={t('Role')}>
+                  <Select value={s.file_depth_role_db} options={[{ value: 0, label: t('System') }, { value: 1, label: t('User') }, { value: 2, label: 'AI' }]} onChange={v => set({ file_depth_role_db: v })} />
+                </Field>
+              </div>
+            ) : null}
+            <div className="flex-container">
+              <Button icon="fa-database" onClick={() => void vectorizeAllFiles()} title={t('Vectorize the Data Bank files and the files attached to messages of the current chat')}>{t('Vectorize All Files')}</Button>
+              <Button icon="fa-eraser" onClick={async () => { if (await confirmPopup(t('Delete the vectors of the Data Bank files and of the files attached to messages of the current chat?'), t('Purge Files'))) await purgeAllFiles(); }}>{t('Purge Files')}</Button>
+            </div>
           </>
         ) : null}
 

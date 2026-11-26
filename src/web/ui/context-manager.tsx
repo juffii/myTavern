@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useVersion } from './kit';
-import { FloatingDialog } from './th-tools';
+import { FloatingDialog } from './floating-dialog';
 import { cmSettings, saveCmSettings, type ContextView } from '../st/context-manager';
 import { Row, Switch, useColorMode, useContextManager } from './context-kit';
 import { Hud, OccupancyView } from './context-occupancy';

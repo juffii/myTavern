@@ -46,14 +46,6 @@ export function setMessageVariables(msg: ChatMessage, vars: Record<string, any>,
 }
 
 /** Index of the last message that carries variables for its active swipe (Tavern Helper semantics). */
-export function lastMessageWithVariables(chat: ChatMessage[]): number {
-  for (let i = chat.length - 1; i >= 0; i--) {
-    const v = getMessageVariables(chat[i]);
-    if (v && typeof v === 'object') return i;
-  }
-  return -1;
-}
-
 export function ensureSwipes(msg: ChatMessage): void {
   if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
     msg.swipes = [msg.mes];

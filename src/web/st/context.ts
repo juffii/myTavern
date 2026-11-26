@@ -10,9 +10,11 @@ import YAML from 'yaml';
 import { RegexPlacement } from '@core/st/types';
 import { convertCharacterBook } from '@core/st/card';
 import { countTokens, tokenizers } from '@core/tokens';
+import type { ChatSession } from '@core/session';
 import { sourceEndpoint, sourceOf, usesProxy } from '@core/llm/connections';
 import { postProcess, postProcessingAllowsTools, type PostProcessing } from '@core/prompt/postprocess';
 import { getTextTokens, encodeTextAsync, activeTokenizerModel } from './tokenizers';
+import { countTokensAsync } from './token-counts';
 import type { AgentTool } from '@core/agent/tools';
 import { ToolRegistry } from '@core/agent/registry';
 import { promptState as st, chat, chatMetadata, extensionSettings, powerUser, name1, name2 } from './state';
@@ -26,21 +28,20 @@ import { ConnectionManagerRequestService } from './connection-manager';
 import { ChatCompletionService } from './chat-completion-service';
 import { renderExtensionTemplateAsync, renderExtensionTemplate } from './templates';
 import { addSwipe, ensureSwipes, selectSwipe, syncSwipe } from '@core/st/chat';
-import { getCharacterFull } from './data';
+import { getOneCharacter, unshallowCharacter } from './data';
 import { api, checkAccess } from '../api';
 import { CHAT_MESSAGES } from '@core/agent/permissions';
 import { PARSER_FLAG } from '@core/stscript-model';
 import { SlashCommand, SlashCommandArgument, SlashCommandNamedArgument, SlashCommandEnumValue, ARGUMENT_TYPE, enumTypes } from '@core/stscript-command';
 import { slashCommandReturnHelper } from './slash-return';
-import { loadWorldInfo, saveWorldInfo, worldNames, presetNames, loadPresetData, savePresetData, deletePresetData, writeExtensionField, refreshWorldNames } from './data';
+import { loadWorldInfo, saveWorldInfo, worldNames, presetNames, openaiSettings, openaiSettingNames, presetObject, savePresetKeepingSettings, loadPresetData, savePresetData, deletePresetData, writeExtensionField, refreshWorldNames } from './data';
 import { humanizedDateTime, uuidv4 } from './util';
-import { generateQuietPrompt } from './th/generate';
-import { disposeMessageFrames } from './th/iframe-lifecycle';
+import { generateQuietPrompt } from './quiet-prompt';
 import { extensionApi } from './extensions';
 import { loader } from './action-loader';
 import { MessageFormatter } from './message-formatter';
 import { attachReplyImages, renderMessageMedia } from './message-media';
-import { playtest } from './playtest';
+import { tab } from './tab';
 import { shell, workspace } from './shell';
 import { storeToolPictures } from './tool-pictures';
 import {
@@ -48,10 +49,15 @@ import {
   ensureMessageMediaIsArray, getMediaDisplay, getMediaIndex, scrollOnMediaLoad, getCharacterSource, importFromExternalUrl, importTags,
   getReasoningTemplateByName, openThirdPartyExtensionMenu, installChatSaveBridge,
 } from './st-compat';
+import { streamingProcessor } from './streaming-processor';
 
 // ---- custom macros (registerMacro) ------------------------------------------------------------
 
-export const customMacros = new Map<string, (args: string[], raw: string) => string>();
+import { customMacros } from './custom-macros';
+import { macros } from './macro-registry';
+import { accountStorage, setAccountStorageSaver } from './account-storage';
+import { abortExternalController, getWorldInfoPrompt } from './st-parity';
+export { customMacros };
 
 function registerMacro(key: string, value: string | ((...a: any[]) => unknown), _description?: string): void {
   customMacros.set(String(key).toLowerCase(), (args, raw) => (typeof value === 'function' ? String(value(raw, ...args) ?? '') : String(value)));
@@ -84,19 +90,34 @@ export const ToolManager = Object.assign(functionTools, {
 
 // ---- presets (getPresetManager) -----------------------------------------------------------------
 
+let detachedSelect: any;
+/** A select outside the page: React renders the preset dropdown from presetNames. */
+const presetSelect = () => (detachedSelect ??= (window as any).jQuery?.('<select></select>'));
+
 function presetManager(_apiId = 'openai') {
   return {
     apiId: 'openai',
     getAllPresets: () => [...presetNames],
-    getPresetList: () => ({ presets: presetNames.map(() => ({})), preset_names: Object.fromEntries(presetNames.map((n, i) => [n, i])) }),
+    // ST: openai_settings and openai_setting_names themselves, which extensions change in place
+    getPresetList: () => ({ presets: openaiSettings, preset_names: openaiSettingNames }),
     getSelectedPresetName: () => st.presetName,
     getSelectedPreset: () => presetNames.indexOf(st.presetName),
     findPreset: (name: string) => (presetNames.includes(name) ? name : undefined),
     selectPreset: (value: string) => void st.saveSettings({ presetName: String(value) }, { reload: true }),
-    getCompletionPresetByName: (name: string) => (name === st.presetName ? st.preset : undefined),
+    getCompletionPresetByName: (name: string) => presetObject(name),
     getPresetSettings: async (name: string) => loadPresetData(name),
-    savePreset: async (name: string, data: any) => savePresetData(name, data ?? st.preset),
+    // extensions save the presets they changed in place: myTavern's own prompt settings stay
+    savePreset: async (name: string, data: any) => savePresetKeepingSettings(name, data ?? st.preset),
+    // ST: the preset dropdown, which extensions add a new preset's option to; myTavern's lists its presets itself
+    get select() { return presetSelect(); },
     deletePreset: async (name: string) => deletePresetData(name),
+    /** ST: renames the selected preset (the events are the preset panel's) */
+    renamePreset: async (newName: string) => {
+      const oldName = st.presetName;
+      if (String(oldName).localeCompare(String(newName), undefined, { sensitivity: 'base' }) === 0) throw new Error('New name must be different from old name');
+      const { renamePreset } = await import('./data');
+      if (!(await renamePreset(oldName, newName))) throw new Error('Preset could not be renamed');
+    },
   };
 }
 
@@ -125,7 +146,7 @@ export function chatCompletionSettings(): Record<string, any> {
     top_k_openai: preset.top_k,
     openai_max_context: preset.openai_max_context,
     openai_max_tokens: preset.openai_max_tokens,
-    stream_openai: true,
+    stream_openai: preset.stream_openai !== false,
     custom_prompt_post_processing: p?.postProcessing ?? '',
     custom_include_body: JSON.stringify(p?.extraBody ?? {}),
     custom_include_headers: JSON.stringify(p?.extraHeaders ?? {}),
@@ -159,26 +180,6 @@ export class ModuleWorkerWrapper {
   }
 }
 
-const accountStorage = {
-  getItem: (key: string) => {
-    try {
-      return localStorage.getItem(`mytavern:account:${key}`);
-    } catch {
-      return null;
-    }
-  },
-  setItem: (key: string, value: string) => {
-    try {
-      localStorage.setItem(`mytavern:account:${key}`, String(value));
-    } catch { /* storage unavailable */ }
-  },
-  removeItem: (key: string) => {
-    try {
-      localStorage.removeItem(`mytavern:account:${key}`);
-    } catch { /* storage unavailable */ }
-  },
-  getState: () => ({}),
-};
 
 function substituteParams(content: string, _n1?: string, n2?: string, original?: string, _group?: string, _replaceCard = true, additional: Record<string, any> = {}, post?: (t: string) => string): string {
   const s = st.session;
@@ -235,7 +236,9 @@ async function generateRawText(args: any[]): Promise<{ text: string; opts: any }
   const promptReady = { chat: messages, dryRun: false };
   await eventSource.emit(event_types.CHAT_COMPLETION_PROMPT_READY, promptReady);
   const length = Number(opts.responseLength);
-  const ready = await s.prepareRequest(promptReady.chat, 'quiet', opts.jsonSchema ?? undefined, length > 0 ? { max_tokens: length } : {});
+  // `stop`: the stop strings of /genraw (ST's ephemeral stopping strings)
+  const stop = Array.isArray(opts.stop) && opts.stop.length ? { stop: opts.stop.map(String) } : {};
+  const ready = await s.prepareRequest(promptReady.chat, 'quiet', opts.jsonSchema ?? undefined, { ...(length > 0 ? { max_tokens: length } : {}), ...stop });
   const controller = new AbortController();
   const offStop = eventSource.on(event_types.GENERATION_STOPPED, () => controller.abort());
   let text = '';
@@ -252,7 +255,7 @@ async function generateRawText(args: any[]): Promise<{ text: string; opts: any }
   return { text, opts };
 }
 
-async function generateRaw(...args: any[]): Promise<any> {
+export async function generateRaw(...args: any[]): Promise<any> {
   const { text, opts } = await generateRawText(args);
   if (opts.jsonSchema) {
     try { return JSON.parse(text); } catch { return text; }
@@ -281,7 +284,6 @@ function updateMessageBlock(messageId: number, message: any, { rerenderMessage =
   if (!el) return;
   if (rerenderMessage) {
     const text = message?.extra?.display_text ?? message?.mes ?? '';
-    disposeMessageFrames(el.querySelector('.mes_text')!);
     el.querySelector('.mes_text')!.innerHTML = messageFormatting(text, message.name, !!message.is_system, !!message.is_user, messageId);
   }
 }
@@ -313,10 +315,12 @@ export function buildContext(): Record<string, any> {
       return st.session?.file;
     },
     getCurrentChatId: () => st.session?.file,
-    getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'disabled' }),
+    // omitContentType: for FormData bodies, whose multipart boundary the browser writes itself
+    getRequestHeaders: ({ omitContentType = false }: { omitContentType?: boolean } = {}): Record<string, string> =>
+      omitContentType ? { 'X-CSRF-Token': 'disabled' } : { 'Content-Type': 'application/json', 'X-CSRF-Token': 'disabled' },
     reloadCurrentChat: () => st.reloadChat(),
     renameChat: async (oldName: string, newName: string) => { const { renameChat } = await import('../store'); await renameChat(oldName, newName); },
-    saveSettingsDebounced: () => void saveSTSettings(),
+    saveSettingsDebounced: () => saveSTSettingsDebounced(),
     saveSettings: () => saveSTSettings(),
     get onlineStatus() {
       return st.onlineStatus;
@@ -327,7 +331,7 @@ export function buildContext(): Record<string, any> {
     get chatMetadata() {
       return chatMetadata();
     },
-    streamingProcessor: null,
+    streamingProcessor,
     eventSource: {
       on: eventSource.on.bind(eventSource),
       once: eventSource.once.bind(eventSource),
@@ -360,15 +364,16 @@ export function buildContext(): Record<string, any> {
       if (!st.settings) throw new Error('No connection selected');
       return ChatCompletionService.sendRequest(ChatCompletionService.createRequestData({ ...data, messages: data.messages ?? (Array.isArray(data.prompt) ? data.prompt : [{ role: 'user', content: data.prompt ?? '' }]), stream: false }), false, options.signal);
     },
+    // ST stopGeneration: also aborts what an extension set with setExternalAbortController
     stopGeneration: () => {
       const s = st.session;
       const was = !!(s?.generating || s?.groupBusy);
       s?.stop();
-      return was;
+      return abortExternalController() || was;
     },
     tokenizers,
     getTextTokens,
-    getTokenCountAsync: async (text: string, padding = 0) => (await encodeTextAsync(String(text ?? ''))).length + padding,
+    getTokenCountAsync: async (text: string, padding = 0) => (await countTokensAsync(String(text ?? ''))) + padding,
     getTokenCount: (text: string, padding = 0) => countTokens(String(text ?? '')) + padding,
     get extensionPrompts() {
       return st.session?.extensionPrompts ?? {};
@@ -434,22 +439,32 @@ export function buildContext(): Record<string, any> {
     },
     registerMacro,
     unregisterMacro,
-    macros: { register: registerMacro, unregister: unregisterMacro },
+    // ST 1.19's macro system (macros/macro-system.js)
+    macros,
     registerFunctionTool: ToolManager.registerFunctionTool,
     unregisterFunctionTool: ToolManager.unregisterFunctionTool,
-    /** myTavern: play-test a card in a sandboxed copy of the app, for tools (st/playtest.ts) */
-    playtest,
+    /** myTavern: the tab a tool plays a card in, a myTavern page in a browser tab of its own (st/tab.ts) */
+    tab,
+    /** myTavern: record what `run` changes on a message, to be undone with its tool calls' changes (st/changes.ts) */
+    recordChanges: async (messageId: number, run: () => unknown) => (await import('./changes')).recordChanges(messageId, run),
+    /** myTavern: undo the tool and script changes of messages (st/changes.ts) */
+    rollbackChanges: async (messageIds: number[], opts?: { ask?: boolean; swipes?: boolean; action?: string }) => (await import('./changes')).rollbackChanges(messageIds, opts),
     /** myTavern: run a command on this computer from a tool call, asking the user (st/shell.ts) */
     shell,
     /** myTavern: the tools' own folder on this computer */
     workspace,
+    /** myTavern: a subagent with its own conversation, run from inside a tool call (ChatSession.runSubagent) */
+    runSubagent: (opts: Parameters<ChatSession['runSubagent']>[0]) => {
+      if (!st.session) throw new Error('No chat is open');
+      return st.session.runSubagent(opts);
+    },
     isToolCallingSupported: ToolManager.isToolCallingSupported,
     canPerformToolCalls: ToolManager.canPerformToolCalls,
     ToolManager,
     registerDebugFunction: () => {},
     renderExtensionTemplateAsync,
     renderExtensionTemplate,
-    registerDataBankScraper: async () => {},
+    registerDataBankScraper: (scraper: unknown) => import('./scrapers').then(m => m.ScraperManager.registerDataBankScraper(scraper)),
     showLoader: () => document.body.classList.add('mt-loading'),
     hideLoader: async () => document.body.classList.remove('mt-loading'),
     mainApi: 'openai',
@@ -494,7 +509,7 @@ export function buildContext(): Record<string, any> {
       return powerUser();
     },
     getCharacters: () => st.refreshCharacters(),
-    getOneCharacter: () => st.refreshCharacters(),
+    getOneCharacter,
     getCharacterCardFields,
     uuidv4,
     humanizedDateTime,
@@ -508,12 +523,8 @@ export function buildContext(): Record<string, any> {
       return worldNames;
     },
     convertCharacterBook: (book: any) => ({ ...convertCharacterBook(book), originalData: book }),
-    getWorldInfoPrompt: async (_chat: string[], _maxContext: number, _isDryRun: boolean) => {
-      const s = st.session;
-      const snap = s ? await s.preview() : null;
-      const lore = snap?.plan.lore;
-      return { worldInfoString: `${lore?.worldInfoBefore ?? ''}\n${lore?.worldInfoAfter ?? ''}`, worldInfoBefore: lore?.worldInfoBefore ?? '', worldInfoAfter: lore?.worldInfoAfter ?? '', worldInfoExamples: lore?.examples ?? [], worldInfoDepth: lore?.depthEntries ?? [], anBefore: lore?.anTop ?? [], anAfter: lore?.anBottom ?? [] };
-    },
+    // ST world-info.js getWorldInfoPrompt(chat, maxContext, isDryRun, globalScanData)
+    getWorldInfoPrompt,
     CONNECT_API_MAP: {},
     getTextGenServer: () => '',
     extractMessageFromData: (data: any) => data?.choices?.[0]?.message?.content ?? data?.content?.[0]?.text ?? '',
@@ -534,8 +545,8 @@ export function buildContext(): Record<string, any> {
       const content = String(value).replace(new RegExp(`${options.strict === false ? '' : '^\\s*?'}${escape(template.prefix)}(.*?)${escape(template.suffix)}`, 's'), (_, capture) => { matched = true; reasoning = capture; return ''; });
       return { reasoning: matched ? reasoning.trim() : '', content: matched ? content.trim() : content };
     },
-    unshallowCharacter: async (index = st.thisChid) => { if (index !== undefined && st.characters[index]) await getCharacterFull(st.characters[index].avatar); },
-    unshallowGroupMembers: async () => { const group = st.groups.find(g => g.id === st.groupId); if (group) await Promise.all(group.members.map(getCharacterFull)); },
+    unshallowCharacter: (index: number | string | undefined = st.thisChid) => unshallowCharacter(index),
+    unshallowGroupMembers: async () => { const group = st.groups.find(g => g.id === st.groupId); if (group) await Promise.all(group.members.map(avatar => unshallowCharacter(st.characters.findIndex(c => c.avatar === avatar)))); },
     symbols: { ignore: Symbol.for('ignore') },
     variables: {
       local: {
@@ -590,11 +601,38 @@ export function buildContext(): Record<string, any> {
  * ST's saveSettings writes every setting, so extensions change power_user or world_info objects in
  * place and then save; myTavern saves those objects (the extension ones included) the same way.
  */
-function saveSTSettings(): Promise<void> {
+async function saveSTSettings(): Promise<void> {
+  cancelDebouncedSave();
   const s = st.settings;
-  if (!s) return Promise.resolve();
-  return st.saveSettings({ extensionSettings: extensionSettings(), powerUser: powerUser(), globalLorebooks: s.globalLorebooks, charLore: s.charLore });
+  if (!s) return;
+  await st.saveSettings({ extensionSettings: extensionSettings(), powerUser: powerUser(), regex: s.regex, globalLorebooks: s.globalLorebooks, charLore: s.charLore, ...(accountStorage.ready ? { accountStorage: accountStorage.getState() } : {}) });
+  // As in ST, SETTINGS_UPDATED follows only a save that reached the server: extensions take it as the
+  // confirmation that their settings are on disk. persistSettings throws when the write failed.
+  const { persistSettings } = await import('../store');
+  await persistSettings();
+  await eventSource.emit(event_types.SETTINGS_UPDATED);
 }
+
+/** ST's DEFAULT_SAVE_EDIT_TIMEOUT (debounce_timeout.relaxed): extensions time their save checks by it. */
+const SAVE_DEBOUNCE_MS = 1000;
+let debouncedSave: ReturnType<typeof setTimeout> | null = null;
+function cancelDebouncedSave(): void {
+  if (debouncedSave) clearTimeout(debouncedSave);
+  debouncedSave = null;
+}
+/** ST's saveSettingsDebounced: one save a second after the last call. */
+function saveSTSettingsDebounced(): void {
+  cancelDebouncedSave();
+  debouncedSave = setTimeout(() => { debouncedSave = null; void saveSTSettings().catch(() => { /* the store reports the failure */ }); }, SAVE_DEBOUNCE_MS);
+}
+// a save still waiting when the page goes away is sent at once
+if (typeof window !== 'undefined') {
+  const flushPending = () => { if (debouncedSave) void saveSTSettings().catch(() => {}); };
+  window.addEventListener('pagehide', flushPending);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPending(); });
+}
+
+setAccountStorageSaver(() => saveSTSettingsDebounced());
 
 let cached: Record<string, any> | null = null;
 export function getContext(): Record<string, any> {

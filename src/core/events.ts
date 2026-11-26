@@ -1,6 +1,7 @@
 /**
- * Async event bus with SillyTavern/Tavern Helper semantics: listeners run sequentially,
- * `emit` awaits each one, and listeners may mutate the arguments they receive.
+ * Async event bus with SillyTavern/Tavern Helper semantics: listeners run sequentially, `emit` awaits
+ * each one (as ST's lib/eventemitter.js does, so hooks can reshape the prompt), and listeners may
+ * mutate the arguments they receive.
  */
 export type Listener = (...args: any[]) => unknown;
 
@@ -106,6 +107,7 @@ export const tavern_events = {
   CHAT_COMPLETION_PROMPT_READY: 'chat_completion_prompt_ready',
   GENERATE_AFTER_DATA: 'generate_after_data',
   STREAM_TOKEN_RECEIVED: 'stream_token_received',
+  STREAM_REASONING_DONE: 'stream_reasoning_done',
   TOOL_CALLS_PERFORMED: 'tool_calls_performed',
   TOOL_CALLS_RENDERED: 'tool_calls_rendered',
   CHARACTER_FIRST_MESSAGE_SELECTED: 'character_first_message_selected',
@@ -118,14 +120,3 @@ export const tavern_events = {
   MESSAGE_REASONING_DELETED: 'message_reasoning_deleted',
 } as const;
 
-export const iframe_events = {
-  MESSAGE_IFRAME_RENDER_STARTED: 'message_iframe_render_started',
-  MESSAGE_IFRAME_RENDER_ENDED: 'message_iframe_render_ended',
-  GENERATION_REQUESTED: 'js_generation_requested',
-  GENERATION_STARTED: 'js_generation_started',
-  STREAM_TOKEN_RECEIVED_FULLY: 'js_stream_token_received_fully',
-  STREAM_TOKEN_RECEIVED_INCREMENTALLY: 'js_stream_token_received_incrementally',
-  REASONING_TOKEN_RECEIVED_FULLY: 'js_reasoning_token_received_fully',
-  REASONING_TOKEN_RECEIVED_INCREMENTALLY: 'js_reasoning_token_received_incrementally',
-  GENERATION_ENDED: 'js_generation_ended',
-} as const;

@@ -1,17 +1,18 @@
 /** Display counts must never use the synchronous tokenizer bridge during React rendering. */
 import { useEffect, useState } from 'react';
 import { countMessageTokens, getTokenizerModel, type TokenMessage } from '@core/tokens';
-import { activeTokenizerModel, encodeTextAsync } from '../st/tokenizers';
+import { activeTokenizerModel } from '../st/tokenizers';
+import { countTokensAsync } from '../st/token-counts';
 
 type Input = { text: string; model?: string } | { message: TokenMessage; model?: string };
 
 async function countInput(input: Input): Promise<number> {
   const model = getTokenizerModel(input.model ?? activeTokenizerModel());
-  if ('text' in input) return (await encodeTextAsync(input.text, model)).length;
+  if ('text' in input) return countTokensAsync(input.text, model);
   // Use the same message framing as generation, but fetch each fragment asynchronously.
   const fragments = new Map<string, number>();
   countMessageTokens(input.message, model, text => { fragments.set(text ?? '', 0); return 0; });
-  await Promise.all([...fragments.keys()].map(async text => fragments.set(text, (await encodeTextAsync(text, model)).length)));
+  await Promise.all([...fragments.keys()].map(async text => fragments.set(text, await countTokensAsync(text, model))));
   return countMessageTokens(input.message, model, text => fragments.get(text ?? '')!);
 }
 

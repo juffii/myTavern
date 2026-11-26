@@ -1,0 +1,57 @@
+/* floating window (floating-dialog.tsx) */
+.mt-dialog {
+  --u: var(--mainFontSize, 15px);
+  color: var(--SmartThemeBodyColor);
+  font-size: var(--u);
+  text-align: left;
+}
+.mt-dialog-frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--SmartThemeBlurTintColor);
+  backdrop-filter: blur(var(--SmartThemeBlurStrength));
+  border-radius: 0.25rem;
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1), 0 0 20px var(--black50a, rgb(0 0 0 / 0.5));
+}
+.mt-dialog-frame.mobile {
+  border-radius: 0 0 5px 5px;
+}
+.mt-dialog-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--u);
+  background: var(--SmartThemeQuoteColor);
+  user-select: none;
+}
+.mt-dialog-title {
+  flex: 1;
+  padding: 0.25em 0;
+  font-weight: bold;
+  cursor: move;
+}
+.mt-dialog-buttons {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--u);
+}
+.mt-dialog-buttons > div {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.mt-dialog-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.mt-dialog-handle {
+  position: absolute;
+  opacity: 0;
+}

@@ -24,7 +24,8 @@ import { applyRegexScripts, type RegexMacroHooks } from './regex';
 import { substituteMacros, escapeRegexMacro, type MacroEnv } from './macros/engine';
 import { EventBus, tavern_events } from './events';
 import { VariableStore, type VarScope } from './vars';
-import type { LoreBookRef, LoreSource, WIScanSettings } from './worldinfo/scan';
+import type { LoreBookRef, LoreSource, WIScanResult, WIScanSettings, WIScanTrace } from './worldinfo/scan';
+import { applyActivatedEdits, checkWorldInfo as scanLore, newScanTrace, sortEntries, type WIGlobalScanData } from './worldinfo/scan';
 import { assemble, type ScriptInjection, type AssembleInput, type AssembleResult, type PromptReasoningSettings } from './prompt/assemble';
 import type { GenerationType, PromptPlan } from './prompt/plan';
 import { layoutPrompt, loreId, type LayoutMode, type LayoutResult } from './prompt/layout';
@@ -102,10 +103,6 @@ export interface SessionDeps {
   persist: (s: ChatSession) => Promise<void>;
   events: EventBus;
   globals: () => Record<string, any>;
-  characterVars: () => Record<string, any>;
-  presetVars: () => Record<string, any>;
-  scriptVars: (id: string) => Record<string, any>;
-  extensionVars?: (id: string) => Record<string, any>;
   varsChanged?: (scope: VarScope) => void;
   customMacros?: () => MacroEnv['custom'];
   hooks?: SessionHooks;
@@ -115,10 +112,22 @@ export interface SessionDeps {
   enterPromptContext?: (session: ChatSession) => () => void;
   /** Extensions' generation interceptors (ST manifest `generate_interceptor`), in loading order. */
   interceptors?: () => GenerationInterceptor[];
+  /** ST's PromptManager step after the interceptors: drains what extensions added by wrapping
+   *  `promptManager.getPromptCollection` into this request's prompts. */
+  promptManagerInjections?: (type: GenerationType) => void | Promise<void>;
+  /** a generation's prompt is ready to send (ST records its itemized prompt here); `mesId` is the reply's index */
+  /** messages left the chat (their indices before, ascending), as ST's deleteItemizedPromptForMessage follows */
+  messagesDropped?: (indices: number[], session: ChatSession) => void;
+  /** two neighbouring messages swapped places (ST swapItemizedPrompts) */
+  messagesSwapped?: (a: number, b: number, session: ChatSession) => void;
+  promptBuilt?: (info: { snapshot: PromptSnapshot; type: GenerationType; mesId: number; session: ChatSession }) => void | Promise<void>;
   /** Store pictures a reply came with (data URLs) as the message's media; without it they stay inline. */
   saveReplyImages?: (message: ChatMessage, urls: string[]) => Promise<void>;
-  /** Resolves once counting for the tokenizer model is cheap (loaded in the page); prompt building counts a lot. */
-  tokenizerReady?: (model: string | undefined) => Promise<void>;
+  /**
+   * Counts the texts in `misses` off the main thread (a worker, the server) and keeps the counts where
+   * countTokens finds them. Prompt building then counts nothing itself, as ST's asynchronous counting.
+   */
+  countMissing?: (misses: TokenMisses) => Promise<void>;
 }
 
 /** ST interceptor signature: may edit `chat` (this prompt's copy of the messages); `abort()` cancels the generation. */
@@ -129,14 +138,33 @@ export interface StreamingState {
   swipe: number;
   text: string;
   reasoning: string;
+  /** when the first reasoning token arrived, for STREAM_REASONING_DONE's duration */
+  reasoningStarted?: number;
+  /** STREAM_REASONING_DONE already fired for this reply */
+  reasoningDone?: boolean;
   steps: AgentStep[];
+  /** the newest of the calls running now (read-only calls run several at a time) */
   activeTool?: AgentToolCall;
+  /** every call running now, oldest first */
+  runningTools?: AgentToolCall[];
   /** tool calls of this step as the model writes them (streaming), then waiting for their turn to run (pending) */
   drafts?: Array<{ index: number; id?: string; name: string; args: unknown; status: 'streaming' | 'pending' }>;
   type: GenerationType;
   /** text the reply continues (continue generation) */
   base: string;
 }
+
+/** One world info scan's trace (core/worldinfo/scan.ts). */
+export interface LoreTraceRecord {
+  at: number;
+  type: GenerationType;
+  /** a scan asked for to look at, nothing sent */
+  dryRun: boolean;
+  /** the user message whose turn it scanned */
+  messageId?: string;
+  trace: WIScanTrace;
+}
+const LORE_TRACES_KEPT = 20;
 
 export interface PromptSnapshot {
   type: GenerationType;
@@ -181,48 +209,31 @@ export interface GenerateOptions {
   jsonSchema?: unknown;
 }
 
-/** Tavern Helper generate()/generateRaw() prompt options. */
-export interface CustomPromptOptions {
-  userInput?: string;
-  injects?: Array<{ position?: 'in_chat' | 'none'; depth?: number; role?: Role; content: string; should_scan?: boolean }>;
-  maxChatHistory?: number;
-  overrides?: {
-    world_info_before?: string;
-    persona_description?: string;
-    char_description?: string;
-    char_personality?: string;
-    scenario?: string;
-    world_info_after?: string;
-    dialogue_examples?: string;
-    chat_history?: { with_depth_entries?: boolean; author_note?: string; prompts?: Array<{ role: Role; content: string }> };
-  };
-  /**
-   * generateRaw: placeholders ('char_description', 'chat_history', …) and literal prompts, in order.
-   * myTavern: a literal prompt may also be a tool step, OpenAI style: an assistant message with
-   * `tool_calls`, and `tool` messages with the `tool_call_id` they answer; `cache` asks for a cache
-   * breakpoint at its end; `reasoning` and `reasoning_signature` hand a reply's thinking back as
-   * generateRaw returned it (should_return_reasoning), for the API to take back as it does. `content`
-   * may be ST content parts, pictures among them (`image_url`), a tool's result's too: the adapters
-   * send them as their API takes them.
-   */
-  order?: Array<string | OrderedPrompt>;
-}
-
-/** A literal prompt of generateRaw's `ordered_prompts`. */
-export interface OrderedPrompt {
-  role: Role | 'tool';
-  content: string | Array<{ type: string; text?: string; [key: string]: unknown }>;
-  tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string }; name?: string; arguments?: string }>;
-  tool_call_id?: string;
-  cache?: boolean;
-  reasoning?: string;
-  reasoning_signature?: string;
-}
-
 /** ST world info "entries loaded" payload entry: a world entry tagged with its book. */
 export type FlatLoreEntry = WorldEntry & { world: string };
 
 const ROLE_NUM: Record<Role, number> = { system: 0, user: 1, assistant: 2 };
+/** extension prompt keys ST's Generate sets itself: author's note, character notes, persona at a depth, world info at a depth */
+const GENERATION_PROMPT_KEYS = /^(2_floating_prompt|DEPTH_PROMPT(_\d+)?|PERSONA_DESCRIPTION|customDepthWI-.*)$/;
+
+/** ST prepareOpenAIMessages's arguments (openai.js), as extensions pass them. */
+export interface PreparedOpenAIMessages {
+  type?: GenerationType;
+  charDescription?: string;
+  charPersonality?: string;
+  scenario?: string;
+  personaDescription?: string;
+  worldInfoBefore?: string;
+  worldInfoAfter?: string;
+  bias?: string;
+  quietPrompt?: string;
+  systemPromptOverride?: string;
+  jailbreakPromptOverride?: string;
+  /** the chat newest first (ST setOpenAIMessages) */
+  messages?: Array<{ role: string; content: any; name?: string; image?: string; media?: any[]; mediaDisplay?: string; mediaIndex?: number } | undefined>;
+  /** example blocks (ST setOpenAIMessageExamples) */
+  messageExamples?: Array<Array<{ role?: string; content?: string; name?: string }>>;
+}
 const roleOf = (n: number): Role => (n === 1 ? 'user' : n === 2 ? 'assistant' : 'system');
 
 export class ChatSession {
@@ -235,6 +246,8 @@ export class ChatSession {
   generating = false;
   streaming: StreamingState | null = null;
   lastPrompt: PromptSnapshot | null = null;
+  /** the last world info scans with why each entry was or was not activated, newest last (worldinfo panel) */
+  loreTraces: LoreTraceRecord[] = [];
   /** The provider's count (`input`) of a prompt this chat sent, to calibrate local estimates against. */
   promptUsage: { prompt: PromptSnapshot; model: string; input: number } | null = null;
   private lastPromptModel = '';
@@ -252,16 +265,45 @@ export class ChatSession {
   /** set while a chat is being closed: no more saves */
   closed = false;
   private isolated = false;
-  private promptGate: { busy: boolean } = { busy: false };
+  /** one prompt preparation at a time, shared with the forks; `taken` counts holders, `waiters` are script requests waiting their turn */
+  private promptGate: { busy: boolean; taken: number; waiters: Array<() => void> } = { busy: false, taken: 0, waiters: [] };
   private backgrounds = new Set<ChatSession>();
   get isBackground(): boolean { return this.isolated; }
   createRequestContext(): ChatSession { return this.fork(); }
   beginPromptPreparation(): () => void {
     if (this.promptGate.busy) throw new Error('Prompt preparation is already running; recursive generation from a prompt hook is not supported');
+    return this.takePromptGate();
+  }
+  /**
+   * For script requests (Tavern Helper's generate/generateRaw): waits its turn while another prepares, rather than
+   * failing, so several can be sent at once (only their preparation goes one at a time; the replies come in side by
+   * side). A browser can't tell a request a prompt hook makes from inside the preparation it waits on from one made
+   * elsewhere meanwhile, so one whose holder hasn't let go for `stall` ms is refused as beginPromptPreparation would.
+   */
+  async queuePromptPreparation(stall = 20_000): Promise<() => void> {
+    const gate = this.promptGate;
+    while (gate.busy) {
+      const holder = gate.taken;
+      let wake!: () => void;
+      const freed = await new Promise<boolean>(resolve => {
+        const timer = setTimeout(() => resolve(false), stall);
+        wake = () => { clearTimeout(timer); resolve(true); };
+        gate.waiters.push(wake);
+      });
+      if (!freed) {
+        gate.waiters = gate.waiters.filter(w => w !== wake);
+        if (gate.busy && gate.taken === holder) throw new Error('Prompt preparation is already running; recursive generation from a prompt hook is not supported');
+      }
+    }
+    return this.takePromptGate();
+  }
+  private takePromptGate(): () => void {
+    const gate = this.promptGate;
     const leave = this.deps.enterPromptContext?.(this);
-    this.promptGate.busy = true;
+    gate.busy = true;
+    gate.taken++;
     let released = false;
-    return () => { if (released) return; released = true; this.promptGate.busy = false; leave?.(); };
+    return () => { if (released) return; released = true; gate.busy = false; leave?.(); gate.waiters.shift()?.(); };
   }
 
   private fork(): ChatSession {
@@ -292,10 +334,6 @@ export class ChatSession {
       chat: () => this.messages,
       metadata: () => this.header.chat_metadata,
       globals: deps.globals,
-      characterVars: deps.characterVars,
-      presetVars: deps.presetVars,
-      scriptVars: deps.scriptVars,
-      extensionVars: deps.extensionVars,
       changed: scope => {
         deps.varsChanged?.(scope);
         if (scope === 'chat' || scope === 'message') this.touch();
@@ -360,8 +398,16 @@ export class ChatSession {
     snapshot.closed = false;
     const write = this.saving.catch(() => {}).then(() => this.deps.persist(snapshot));
     this.saving = write;
-    await write;
+    this.writes++;
+    try { await write; } finally { this.writes--; }
   }
+
+  private writes = 0;
+  /** ST `isChatSaving`: a write of the chat file is under way. */
+  get isSaving(): boolean { return this.writes > 0; }
+
+  /** ST `cancelDebouncedChatSave`: drops the save scheduled by the last change (nothing is written for it). */
+  cancelPendingSave(): void { this.persistDebounced.cancel(); }
 
   // ---- regex & macro helpers -------------------------------------------------
 
@@ -435,6 +481,14 @@ export class ChatSession {
     return r ? this.regexed(r, RegexPlacement.REASONING, { isMarkdown: true }) : '';
   }
 
+  /** ST STREAM_REASONING_DONE: (reasoning, duration ms, messageId, state) once a reply's thinking ends. */
+  private emitReasoningDone(s: StreamingState): void {
+    if (s.reasoningDone || !s.reasoning) return;
+    s.reasoningDone = true;
+    const duration = s.reasoningStarted ? Date.now() - s.reasoningStarted : 0;
+    void this.events.emit(tavern_events.STREAM_REASONING_DONE, s.reasoning, duration, s.index, null);
+  }
+
   // ---- extension prompts (ST setExtensionPrompt / Tavern Helper injectPrompts) -----------
 
   setExtensionPrompt(key: string, value: string, position: number, depth: number, scan = false, role = 0, filter: ExtensionPrompt['filter'] = null): void {
@@ -455,11 +509,18 @@ export class ChatSession {
     this.forcedLore.push({ world, uid, content });
   }
 
-  private async activeInjections(dryRun = false): Promise<{ injections: ScriptInjection[]; around: Array<{ position: 'before' | 'after'; role: Role; content: string; key: string }> }> {
+  /**
+   * The extension prompts a prompt is built with. Those ST's Generate sets itself on every generation (the
+   * author's note, the character and persona notes, world info at a depth) are made by the assembler from
+   * the chat and the card; what an extension set under their keys counts only in a prompt it prepared
+   * (`prepared`, ST prepareOpenAIMessages), as in ST, where Generate overwrites them.
+   */
+  private async activeInjections(dryRun = false, prepared = false): Promise<{ injections: ScriptInjection[]; around: Array<{ position: 'before' | 'after'; role: Role; content: string; key: string }> }> {
     const injections: ScriptInjection[] = [];
     const around: Array<{ position: 'before' | 'after'; role: Role; content: string; key: string }> = [];
     for (const [key, p] of Object.entries(this.extensionPrompts)) {
       if (!p?.value) continue;
+      if (!prepared && GENERATION_PROMPT_KEYS.test(key)) continue;
       try {
         if (p.filter && (dryRun || !(await p.filter()))) continue;
       } catch {
@@ -506,6 +567,61 @@ export class ChatSession {
     return out;
   }
 
+  /**
+   * ST world-info.js `checkWorldInfo(chat, maxContext, isDryRun, globalScanData)` for scripts: scans `chat`
+   * (message texts, newest first, as ST passes them) against this chat's lorebooks, with the extension
+   * prompts that ask to be scanned, the entries scripts force, the timed effects of the chat (kept unless
+   * a dry run) and the card's fields as the global scan data unless given.
+   */
+  async scanWorldInfo(chat: string[], maxContext: number, isDryRun: boolean, globalScanData?: Partial<WIGlobalScanData>): Promise<WIScanResult> {
+    const books = await this.loadLore(isDryRun);
+    const injections: string[] = [];
+    for (const p of Object.values(this.extensionPrompts)) {
+      if (!p?.scan || !p.value) continue;
+      try { if (p.filter && !(await p.filter())) continue; } catch { continue; }
+      const text = this.substitute(p.value);
+      if (text) injections.push(text);
+    }
+    const card = this.character.data;
+    const sub = (text: string) => this.substitute(text ?? '');
+    const depthPrompt = card.extensions?.depth_prompt as { prompt?: string } | undefined;
+    const metadata = isDryRun ? cloneDeep(this.header.chat_metadata) : this.header.chat_metadata;
+    metadata.timedWorldInfo ??= { sticky: {}, cooldown: {} };
+    const tokenizer = this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api);
+    const lore = scanLore({
+      books,
+      chat: chat.map(String),
+      globalScanData: {
+        personaDescription: sub(this.config.persona?.description?.trim() ?? ''),
+        characterDescription: sub(card.description?.trim() ?? ''),
+        characterPersonality: sub(card.personality?.trim() ?? ''),
+        characterDepthPrompt: depthPrompt?.prompt ? sub(depthPrompt.prompt.trim()) : '',
+        scenario: sub(card.scenario?.trim() ?? ''),
+        creatorNotes: card.creator_notes ?? '',
+        trigger: 'normal',
+        ...globalScanData,
+      },
+      settings: { ...this.config.wi, maxContext: Number(maxContext) || this.config.maxContext },
+      timed: metadata.timedWorldInfo,
+      isDryRun,
+      injections,
+      forced: this.forcedLore,
+      characterFileName: this.character.avatar.replace(/\.[^.]+$/, ''),
+      characterTags: card.tags,
+      substitute: sub,
+      countTokens: text => countTokens(text, tokenizer),
+      formatContent: (content, depth) => applyRegexScripts(content, this.regexScripts(), RegexPlacement.WORLD_INFO, { isPrompt: true, depth: depth ?? undefined }, this.regexHooks()),
+    });
+    if (!isDryRun) this.forcedLore = [];
+    return lore;
+  }
+
+  /** ST world-info.js `getSortedEntries()`: every entry of the lorebooks in play, in ST's scan order. */
+  async sortedLoreEntries(): Promise<Array<WorldEntry & { world: string }>> {
+    const books = await this.loadLore(true);
+    return sortEntries(books, this.config.wi.characterStrategy) as Array<WorldEntry & { world: string }>;
+  }
+
   /** ST chat_completion_source of the connection */
   private get completionSource(): string {
     return this.config.completionSource ?? (this.config.api === 'anthropic' ? 'claude' : this.config.api === 'gemini' ? 'makersuite' : 'custom');
@@ -526,21 +642,46 @@ export class ChatSession {
    * Dry runs (inspector preview) emit only the events ST emits for its dry runs and never change state;
    * one `forRequest` (to be sent) also has the tools, conditional extension prompts and custom macros.
    */
-  async buildPrompt(type: GenerationType, chat: ChatMessage[], opts: { quietPrompt?: string; isDryRun?: boolean; skipWIAN?: boolean; forRequest?: boolean; estimate?: TokenMisses } = {}): Promise<PromptSnapshot & { assembled: AssembleResult }> {
+  /**
+   * Counts off the main thread what `run` (synchronous assembly that counts) would count and is not counted
+   * yet, a few passes as counts change the prompt (budgets). The real pass then finds every count kept.
+   */
+  private async countAhead(run: () => unknown): Promise<void> {
+    const count = this.deps.countMissing;
+    if (!count) return;
+    for (let pass = 0; pass < 3; pass++) {
+      const misses: TokenMisses = new Map();
+      try {
+        estimateMisses(misses, run);
+      } catch { /* the real pass reports it */ }
+      if (!misses.size) return;
+      await count(misses);
+    }
+  }
+
+  async buildPrompt(type: GenerationType, chat: ChatMessage[], opts: { quietPrompt?: string; isDryRun?: boolean; skipWIAN?: boolean; forRequest?: boolean; estimate?: TokenMisses; trace?: boolean; freshLore?: boolean } = {}): Promise<PromptSnapshot & { assembled: AssembleResult }> {
     const dryRun = !!opts.isDryRun;
+    // ST's chat macros read the stored messages: this prompt's messages, without the interceptors' edits to their copies
+    const macroChat = chat.some(m => this.copiedFrom.has(m)) ? chat.map(m => this.copiedFrom.get(m) ?? m) : undefined;
     // a preview pass: counts not cached yet are estimated and collected (estimateMisses) around the synchronous parts that count
     const counting = <T,>(fn: () => T): T => (opts.estimate ? estimateMisses(opts.estimate, fn) : fn());
     const preview = dryRun && !opts.forRequest;
-    await this.deps.tokenizerReady?.(this.config.tokenizerModel);
     if (dryRun) chat = cloneDeep(chat);
     const metadata = dryRun ? cloneDeep(this.header.chat_metadata) : this.header.chat_metadata;
     const tools = preview ? [] : await this.tools(type);
     const books = opts.skipWIAN ? [] : await this.loadLore(dryRun);
     const { injections, around } = await this.activeInjections(preview);
     const latestUser = chat.findLast(m => m.is_user && !m.is_system);
-    const reused = latestUser?.extra?.mytavern?.loreScanned ? latestUser.extra.mytavern.activeLore ?? [] : undefined;
+    const reused = latestUser?.extra?.mytavern?.loreScanned && !opts.freshLore ? latestUser.extra.mytavern.activeLore ?? [] : undefined;
+    // a generation's first request (not its tool steps) and asked-for scans are traced
+    const trace = (opts.trace ?? !dryRun) && !opts.skipWIAN ? newScanTrace() : undefined;
     await this.loadFileTexts(chat);
-    const assembled = counting(() => assemble({
+    // `ahead`: the pass that finds what is not counted yet, on copies, with no scan listeners or trace
+    const assembleInput = (ahead: boolean): AssembleInput => {
+      const own = ahead && !dryRun;
+      const aheadChat = own ? cloneDeep(chat) : chat;
+      const aheadMetadata = own ? cloneDeep(metadata) : metadata;
+      return {
       groupNames: this.config.groupNames,
       promptReasoning: this.config.promptReasoning,
       replayReasoning: this.replayReasoning,
@@ -548,18 +689,20 @@ export class ChatSession {
       character: this.character,
       userName: this.config.userName,
       persona: this.config.persona,
-      chat,
-      metadata: opts.skipWIAN ? { ...metadata, note_prompt: '' } : metadata,
+      chat: aheadChat,
+      macroChat,
+      metadata: opts.skipWIAN ? { ...aheadMetadata, note_prompt: '' } : aheadMetadata,
       chatId: this.chatId,
       preset: this.config.preset,
       books,
       regex: this.regexScripts(),
-      vars: dryRun ? this.vars.fork(chat, metadata) : this.vars,
+      vars: dryRun || ahead ? this.vars.fork(aheadChat, aheadMetadata) : this.vars,
       reuseConditional: reused,
       wiSettings: this.config.wi,
       fileText: url => this.fileTexts.get(url),
       injections,
       forcedLore: this.forcedLore,
+      loreTrace: ahead ? undefined : trace,
       model: this.config.model,
       quietPrompt: opts.quietPrompt,
       tokenizerModel: this.config.tokenizerModel,
@@ -568,19 +711,53 @@ export class ChatSession {
       maxTokens: this.config.maxTokens,
       customMacros: preview ? undefined : this.deps.customMacros?.(),
       isDryRun: dryRun,
-    }));
+      // ST WORLDINFO_SCAN_DONE, writable: listeners add or remove activated entries and the prompt follows
+      onLoreScan: dryRun || ahead ? undefined : (lore: WIScanResult) => {
+        if (!this.events.has(tavern_events.WORLDINFO_SCAN_DONE)) return;
+        const keyOf = (entry: WIScanResult['activated'][number]) => `${entry.world}#${entry.uid}\u0000${entry.promptContent ?? entry.content}`;
+        const before = [...lore.activated];
+        const signature = before.map(keyOf).join('\u0001');
+        const args = {
+          state: { current: false, next: false, loopCount: 1 },
+          new: { all: lore.activated, successful: lore.activated },
+          activated: { entries: lore.activated, text: [lore.worldInfoBefore, lore.worldInfoAfter].filter(Boolean).join('\n') },
+          sortedEntries: lore.activated,
+          recursionDelay: { availableLevels: [], currentLevel: 0 },
+          budget: { current: lore.budget, overflowed: lore.overflowed },
+          timedEffects: metadata.timedWorldInfo ?? {},
+        };
+        this.events.emitSync(tavern_events.WORLDINFO_SCAN_DONE, args);
+        const entries = args.activated.entries as WIScanResult['activated'];
+        const changed = entries.length !== before.length
+          || entries.some((entry, i) => entry !== before[i])
+          || entries.map(keyOf).join('\u0001') !== signature;
+        if (changed) applyActivatedEdits(lore, entries);
+      },
+      };
+    };
+    const layoutOptions = {
+      mode: 'conversation' as const,
+      continuePrefill: this.config.continuePrefill,
+      sendIfEmpty: this.config.sendIfEmpty,
+    };
+    const aroundOf = (plan: AssembleResult['plan']) => {
+      for (const a of around) plan.aroundMain.push({ position: a.position, role: a.role, content: a.content, label: `Extension: ${a.key}`, key: a.key });
+    };
+    if (!opts.estimate) await this.countAhead(() => {
+      const ahead = assemble(assembleInput(true));
+      aroundOf(ahead.plan);
+      layoutPrompt(ahead.plan, layoutOptions);
+    });
+    const assembled = counting(() => assemble(assembleInput(false)));
     if (!dryRun) this.forcedLore = [];
     const { plan } = assembled;
-    for (const a of around) plan.aroundMain.push({ position: a.position, role: a.role, content: a.content, label: `Extension: ${a.key}`, key: a.key });
+    if (trace) this.recordLoreTrace(trace, plan.lore.activated, { type, dryRun, messageId: latestUser?.extra?.mytavern?.id });
+    aroundOf(plan);
     if (!dryRun) await this.events.emit(tavern_events.WORLD_INFO_ACTIVATED, plan.lore.activated);
 
     const toolNames = tools.map(t => t.name);
-    const result = counting(() => layoutPrompt(plan, {
-      mode: 'conversation',
-      continuePrefill: this.config.continuePrefill,
-      sendIfEmpty: this.config.sendIfEmpty,
-      // native tools describe themselves; only the text protocol needs explaining in the prompt
-    }));
+    // native tools describe themselves; only the text protocol needs explaining in the prompt
+    const result = counting(() => layoutPrompt(plan, layoutOptions));
     let messages = result.messages;
     const prefix = ['normal', 'regenerate', 'swipe'].includes(type) ? assembled.substitute(this.config.replyPrefix ?? '') : '';
     if (prefix) messages.push({ role: 'assistant', content: prefix });
@@ -597,132 +774,80 @@ export class ChatSession {
   }
 
   /**
-   * Prompt for Tavern Helper's generate()/generateRaw(): the chat's prompt with temporary
-   * injections, field overrides, a history limit, the user input as the last message, and —
-   * for generateRaw — a custom order of placeholders and literal prompts.
+   * ST prepareOpenAIMessages: the preset's prompt around what an extension prepared (Tavern Helper's
+   * generate). `messages` is the chat newest first, as ST setOpenAIMessages makes it, already regexed;
+   * the card fields, persona, world info and examples are used as given, and the author's note, notes and
+   * world info at a depth are the extension prompts the extension set. Nothing is scanned or saved.
    */
-  async buildCustomPrompt(opts: CustomPromptOptions): Promise<LLMMessage[]> {
-    if (!this.isolated) return this.fork().buildCustomPrompt(opts);
-    const ov = opts.overrides ?? {};
-    let chat = this.messages;
-    if (ov.chat_history?.prompts) {
-      chat = ov.chat_history.prompts.map(p => ({ name: p.role === 'user' ? this.config.userName : this.charName, is_user: p.role === 'user', is_system: false, mes: p.content, extra: p.role === 'system' ? { type: 'narrator' } : {} }));
+  async prepareOpenAIMessages(data: PreparedOpenAIMessages): Promise<LLMMessage[]> {
+    const chat: ChatMessage[] = [];
+    for (const m of [...(data.messages ?? [])].reverse()) {
+      if (!m || typeof m !== 'object') continue;
+      const parts = Array.isArray(m.content) ? m.content : null;
+      const text = parts ? parts.filter(p => p?.type === 'text').map(p => String(p.text ?? '')).join('\n') : String(m.content ?? '');
+      const pictures = [
+        ...(typeof m.image === 'string' && m.image ? [m.image] : []),
+        ...(parts ?? []).filter(p => p?.type === 'image_url').map(p => String(p.image_url?.url ?? p.image_url ?? '')).filter(Boolean),
+      ];
+      const media = Array.isArray(m.media) && m.media.length ? m.media : pictures.map(url => ({ url, type: 'image' }));
+      chat.push({
+        name: m.name ?? (m.role === 'user' ? this.config.userName : this.charName),
+        is_user: m.role === 'user', is_system: false, mes: text, send_date: '',
+        extra: { ...(m.role === 'system' ? { type: 'narrator' } : {}), ...(media.length ? { media, media_display: m.mediaDisplay, media_index: m.mediaIndex } : {}) },
+      } as ChatMessage);
     }
-    // Assemble macros against this request's input, rather than the previous user's suffix.
-    if (!opts.order && opts.userInput) chat = [...chat, {
-      name: this.config.userName, is_user: true, is_system: false, mes: opts.userInput,
-      extra: { mytavern: { schemaVersion: 1, id: crypto.randomUUID() } },
-    }];
-    const saved = this.extensionPrompts;
-    this.extensionPrompts = { ...saved };
-    (opts.injects ?? []).forEach((inj, i) => {
-      this.setExtensionPrompt(`__th_inject_${i}`, inj.content, inj.position === 'none' ? -1 : 1, Number(inj.depth ?? 0), !!inj.should_scan, ROLE_NUM[inj.role ?? 'system'] ?? 0);
+    const { injections, around } = await this.activeInjections(false, true);
+    const metadata = cloneDeep(this.header.chat_metadata);
+    // `ahead`: the pass that counts what is not counted yet, with its own copy of the variables
+    const input = (ahead: boolean): AssembleInput => ({
+      groupNames: this.config.groupNames,
+      promptReasoning: this.config.promptReasoning,
+      type: data.type ?? 'normal',
+      character: this.character,
+      userName: this.config.userName,
+      persona: this.config.persona,
+      chat,
+      macroChat: this.messages,
+      metadata: ahead ? cloneDeep(metadata) : metadata,
+      chatId: this.chatId,
+      preset: this.config.preset,
+      books: [],
+      regex: [],
+      vars: ahead ? this.vars.fork(chat, metadata) : this.vars,
+      wiSettings: this.config.wi,
+      injections,
+      model: this.config.model,
+      quietPrompt: data.quietPrompt || undefined,
+      tokenizerModel: this.config.tokenizerModel,
+      api: this.config.api,
+      maxContext: this.config.maxContext,
+      maxTokens: this.config.maxTokens,
+      customMacros: this.deps.customMacros?.(),
+      isDryRun: true,
+      prepared: {
+        charDescription: String(data.charDescription ?? ''),
+        charPersonality: String(data.charPersonality ?? ''),
+        scenario: String(data.scenario ?? ''),
+        personaDescription: String(data.personaDescription ?? ''),
+        worldInfoBefore: String(data.worldInfoBefore ?? ''),
+        worldInfoAfter: String(data.worldInfoAfter ?? ''),
+        messageExamples: (data.messageExamples ?? []).map(block => (Array.isArray(block) ? block : []).map(x => ({
+          role: 'system' as const, content: String(x?.content ?? ''), name: x?.name === 'example_user' ? 'example_user' as const : 'example_assistant' as const,
+        }))),
+        systemPromptOverride: data.systemPromptOverride,
+        jailbreakPromptOverride: data.jailbreakPromptOverride,
+      },
     });
-    const metadata = this.header.chat_metadata;
-    const savedNote = metadata.note_prompt;
-    if (ov.chat_history?.author_note !== undefined) metadata.note_prompt = ov.chat_history.author_note;
-    let snap: PromptSnapshot & { assembled: AssembleResult };
-    try {
-      snap = await this.buildPromptPlanOnly('normal', chat);
-    } finally {
-      this.extensionPrompts = saved;
-      metadata.note_prompt = savedNote;
-    }
-    const { plan } = snap;
-    if (typeof opts.maxChatHistory === 'number' && opts.maxChatHistory >= 0) {
-      const input = !opts.order && opts.userInput ? plan.history.pop() : undefined;
-      // counted in depth units, so a tool operation is kept or dropped whole
-      const kept = new Set([...new Set(plan.history.map(h => h.unit))].slice(-opts.maxChatHistory));
-      plan.history = opts.maxChatHistory === 0 ? [] : plan.history.filter(h => kept.has(h.unit));
-      if (input) plan.history.push(input);
-      const owners = new Set(plan.history.map(h => h.index));
-      plan.historyEntries = plan.historyEntries.filter(e => owners.has(e.owner));
-    }
-    if (ov.chat_history?.with_depth_entries === false) {
-      plan.injections = [];
-      plan.lore.depthEntries = [];
-      plan.historyEntries = [];
-    }
-    const sectionOverride: Record<string, string | undefined> = {
-      worldInfoBefore: ov.world_info_before,
-      personaDescription: ov.persona_description,
-      charDescription: ov.char_description,
-      charPersonality: ov.char_personality,
-      scenario: ov.scenario,
-      worldInfoAfter: ov.world_info_after,
+    const lay = (plan: AssembleResult['plan']) => {
+      for (const a of around) plan.aroundMain.push({ position: a.position, role: a.role, content: a.content, label: `Extension: ${a.key}`, key: a.key });
+      return layoutPrompt(plan, { mode: 'conversation', continuePrefill: this.config.continuePrefill, sendIfEmpty: this.config.sendIfEmpty }).messages;
     };
-    for (const s of plan.sections) if (sectionOverride[s.identifier] !== undefined) s.content = sectionOverride[s.identifier]!;
-    if (ov.dialogue_examples !== undefined) plan.examples = ov.dialogue_examples ? [{ messages: [{ role: 'system', content: ov.dialogue_examples, name: 'example_assistant' }] }] : [];
-    const userInput = opts.userInput ?? '';
-
-    if (!opts.order) {
-      return layoutPrompt(plan, { mode: 'classic' }).messages;
-    }
-
-    // generateRaw: placeholders in the caller's order
-    const sectionText = (id: string) => plan.sections.find(s => s.identifier === id)?.content ?? '';
-    const historyMsgs = (): LLMMessage[] => {
-      const histPlan: PromptPlan = { ...plan, sections: [{ identifier: 'chatHistory', name: 'Chat History', kind: 'history', role: 'system', content: '', marker: true, systemPrompt: true, dynamic: true }], examples: [], aroundMain: [], newChatPrompt: '' };
-      return layoutPrompt(histPlan, { mode: 'classic' }).messages;
-    };
-    const exampleText = () => plan.examples.map(e => e.messages.map(m => m.content).join('\n')).join('\n');
-    const out: LLMMessage[] = [];
-    // a literal prompt's content: a string, or ST content parts (text and pictures) that become `blocks`
-    // (content.ts); macros are filled in the text, not in a tool's result
-    const literal = (content: OrderedPrompt['content'] | undefined, fill: boolean): Pick<LLMMessage, 'content' | 'blocks'> => {
-      const text = (s: unknown) => (fill ? this.substitute(String(s ?? '')) : String(s ?? ''));
-      if (!Array.isArray(content)) return { content: text(content) };
-      const parts = content.filter(p => p && typeof p === 'object').map(p => (p.type === 'text' ? { ...p, text: text(p.text) } : p));
-      return parts.some(p => p.type !== 'text') ? fromSTMessage({ content: parts }) : { content: parts.map(p => p.text).join('\n') };
-    };
-    for (const item of opts.order) {
-      if (typeof item !== 'string') {
-        const cache = item.cache ? { cache: true } : {};
-        const thinking = item.role === 'assistant' ? { ...(item.reasoning ? { reasoning: String(item.reasoning) } : {}), ...(item.reasoning_signature ? { reasoningSignature: String(item.reasoning_signature) } : {}) } : {};
-        if (item.role === 'tool') out.push({ role: 'tool', ...literal(item.content, false), tool_call_id: String(item.tool_call_id ?? ''), ...cache });
-        else if (item.tool_calls?.length) {
-          out.push({ role: item.role, ...literal(item.content, true), tool_calls: item.tool_calls.map((c, i) => ({
-            id: String(c.id ?? `call_${i}`), name: String(c.function?.name ?? c.name ?? ''), arguments: String(c.function?.arguments ?? c.arguments ?? ''),
-          })), ...thinking, ...cache });
-        } else out.push({ role: item.role, ...literal(item.content, true), ...thinking, ...cache });
-        continue;
-      }
-      switch (item) {
-        case 'world_info_before':
-          if (sectionOverride.worldInfoBefore ?? plan.lore.worldInfoBefore) out.push({ role: 'system', content: sectionOverride.worldInfoBefore ?? plan.lore.worldInfoBefore });
-          break;
-        case 'world_info_after':
-          if (sectionOverride.worldInfoAfter ?? plan.lore.worldInfoAfter) out.push({ role: 'system', content: sectionOverride.worldInfoAfter ?? plan.lore.worldInfoAfter });
-          break;
-        case 'persona_description':
-          if (sectionOverride.personaDescription ?? this.config.persona?.description) out.push({ role: 'system', content: sectionOverride.personaDescription ?? this.substitute(this.config.persona?.description ?? '') });
-          break;
-        case 'char_description':
-          if (sectionOverride.charDescription ?? this.character.data.description) out.push({ role: 'system', content: sectionOverride.charDescription ?? this.substitute(this.character.data.description ?? '') });
-          break;
-        case 'char_personality':
-          if (sectionOverride.charPersonality ?? this.character.data.personality) out.push({ role: 'system', content: sectionOverride.charPersonality ?? sectionText('charPersonality') ?? this.substitute(this.character.data.personality) });
-          break;
-        case 'scenario':
-          if (sectionOverride.scenario ?? this.character.data.scenario) out.push({ role: 'system', content: sectionOverride.scenario ?? (sectionText('scenario') || this.substitute(this.character.data.scenario)) });
-          break;
-        case 'dialogue_examples': {
-          const t = exampleText();
-          if (t) out.push({ role: 'system', content: t });
-          break;
-        }
-        case 'chat_history':
-          out.push(...historyMsgs());
-          break;
-        case 'user_input':
-          if (userInput) out.push({ role: 'user', content: userInput });
-          break;
-      }
-    }
-    return dropEmptyMessages(out);
+    await this.countAhead(() => lay(assemble(input(true)).plan));
+    const messages = lay(assemble(input(false)).plan);
+    if (data.bias?.trim()) messages.push({ role: 'assistant', content: data.bias });
+    return messages;
   }
 
-  /** Assemble without layout (and without the prompt-ready events), for custom prompt building. */
   /** Texts of files attached to messages (ST appendFileContent reads them when it builds the prompt). */
   private readonly fileTexts = new Map<string, string>();
   private async loadFileTexts(chat: ChatMessage[]): Promise<void> {
@@ -735,38 +860,32 @@ export class ChatSession {
     }));
   }
 
-  private async buildPromptPlanOnly(type: GenerationType, chat: ChatMessage[]): Promise<PromptSnapshot & { assembled: AssembleResult }> {
-    await this.deps.tokenizerReady?.(this.config.tokenizerModel);
-    const books = await this.loadLore(false);
-    await this.loadFileTexts(chat);
-    const { injections, around } = await this.activeInjections();
-    const assembled = assemble({
-      promptReasoning: this.config.promptReasoning,
-      replayReasoning: this.replayReasoning,
-      type,
-      character: this.character,
-      userName: this.config.userName,
-      persona: this.config.persona,
-      chat,
-      metadata: this.header.chat_metadata,
-      chatId: this.chatId,
-      preset: this.config.preset,
-      books,
-      regex: this.regexScripts(),
-      vars: this.vars,
-      wiSettings: this.config.wi,
-      fileText: url => this.fileTexts.get(url),
-      injections,
-      model: this.config.model,
-      maxContext: this.config.maxContext,
-      tokenizerModel: this.config.tokenizerModel,
-      maxTokens: this.config.maxTokens,
-      customMacros: this.deps.customMacros?.(),
-    });
-    for (const a of around) assembled.plan.aroundMain.push({ position: a.position, role: a.role, content: a.content, label: `Extension: ${a.key}`, key: a.key });
-    return { type, layout: 'classic', plan: assembled.plan, result: layoutPrompt(assembled.plan, { mode: 'classic' }), messages: [], tools: [], at: Date.now(), assembled };
+  /** Settles what WORLDINFO_SCAN_DONE listeners added or removed, and keeps the trace. */
+  private recordLoreTrace(trace: WIScanTrace, activated: WIScanResult['activated'], info: Omit<LoreTraceRecord, 'at' | 'trace'>): void {
+    const final = new Set(activated.map(e => `${e.world}#${e.uid}`));
+    for (const [key, t] of Object.entries(trace.entries)) {
+      if (t.activated && !final.has(key)) Object.assign(t, { activated: false, via: undefined, reason: 'removed' });
+    }
+    for (const e of activated) {
+      const key = `${e.world}#${e.uid}`;
+      if (!trace.entries[key]?.activated) trace.entries[key] = { world: e.world, uid: e.uid, comment: e.comment ?? '', activated: true, via: 'extension', loop: trace.loops };
+    }
+    this.loreTraces.push({ at: Date.now(), trace, ...info });
+    if (this.loreTraces.length > LORE_TRACES_KEPT) this.loreTraces.splice(0, this.loreTraces.length - LORE_TRACES_KEPT);
+    this.notify();
   }
 
+  /**
+   * Scans the world info for the chat as it is, as the next user input would see it (no keyword
+   * activations carried over), without sending or changing anything; the trace is kept with the others.
+   */
+  async traceLore(): Promise<LoreTraceRecord | undefined> {
+    await this.buildPrompt('normal', this.messages, { isDryRun: true, trace: true, freshLore: true });
+    return this.loreTraces.at(-1);
+  }
+
+  /** the interceptors' copies of messages, and the message each was copied from */
+  private readonly copiedFrom = new WeakMap<ChatMessage, ChatMessage>();
   /**
    * ST runGenerationInterceptors: extensions see a copy of the messages this prompt is built from and
    * may edit it; null when one of them aborted the generation.
@@ -775,6 +894,7 @@ export class ChatSession {
     const interceptors = this.deps.interceptors?.() ?? [];
     if (!interceptors.length) return chat;
     const copy = chat.map(m => ({ ...m }));
+    copy.forEach((m, i) => this.copiedFrom.set(m, chat[i]));
     let aborted = false;
     for (const fn of interceptors) {
       let stop = false;
@@ -1034,6 +1154,9 @@ export class ChatSession {
       const swipedId = swiping ? messageContext(last).id : undefined;
       const chatForPrompt = await this.intercept(swiping ? this.messages.slice(0, -1).filter(m => m.extra?.mytavern?.responseId !== swipedId) : this.messages, type);
       if (!chatForPrompt) return '';
+      // ST asks the PromptManager for the request's prompts here: an extension that wrapped
+      // getPromptCollection (xiaobaix's prompt injection, and others like it) adds its injections
+      try { await this.deps.promptManagerInjections?.(type); } catch (err) { console.error('[session] prompt manager injections failed', err); }
       if (swiping) {
         targetIndex = this.messages.length - 1;
         swipeId = addSwipe(last!, '', { api: this.config.api, model: this.config.model });
@@ -1050,6 +1173,7 @@ export class ChatSession {
 
       const snapshot = await this.buildPrompt(type, chatForPrompt, { quietPrompt: opts.quietPrompt, skipWIAN: opts.skipWIAN });
       this.lastPrompt = snapshot;
+      try { await this.deps.promptBuilt?.({ snapshot, type, mesId: targetIndex >= 0 ? targetIndex : this.messages.length, session: this }); } catch (err) { console.error('[session] promptBuilt failed', err); }
 
       if (type === 'impersonate' || type === 'quiet') {
         const { messages, request } = await this.settingsReady(snapshot.messages, type, opts.jsonSchema, undefined, {
@@ -1108,8 +1232,9 @@ export class ChatSession {
         if (!s) return;
         if (e.type === 'text') {
           s.text += e.delta;
+          this.emitReasoningDone(s);
           void this.events.emit(tavern_events.STREAM_TOKEN_RECEIVED, s.base + s.text);
-        } else if (e.type === 'reasoning') s.reasoning += e.delta;
+        } else if (e.type === 'reasoning') { if (!s.reasoningStarted) s.reasoningStarted = Date.now(); s.reasoning += e.delta; }
         else if (e.type === 'usage') {
           if (e.input && this.lastPrompt) this.promptUsage = { prompt: this.lastPrompt, model: this.lastPromptModel, input: e.input };
         } else if (e.type === 'tool_delta') {
@@ -1118,11 +1243,14 @@ export class ChatSession {
           const draft = { index: e.index, id: e.id, name: e.name, args: e.args, status: 'streaming' as const };
           if (at < 0) drafts.push(draft); else drafts[at] = draft;
         } else if (e.type === 'tool_start') {
+          (s.runningTools ??= []).push(e.call);
           s.activeTool = e.call;
-          // calls run in the order they were written: this one leaves the drafts, the rest wait
+          // calls start in the order they were written: this one leaves the drafts, the rest wait
           s.drafts = s.drafts?.slice(1).map(d => ({ ...d, status: 'pending' as const }));
         } else if (e.type === 'tool_end') {
-          s.activeTool = undefined;
+          // the guard over a tool's requests stays up while any call still runs
+          s.runningTools = s.runningTools?.filter(c => c !== e.call);
+          s.activeTool = s.runningTools?.at(-1);
           const step = s.steps[s.steps.length - 1] ?? (s.steps.push({}), s.steps[s.steps.length - 1]);
           (step.toolCalls ??= []).push(e.call);
         } else if (e.type === 'step') {
@@ -1188,7 +1316,9 @@ export class ChatSession {
             const stepChat = await this.intercept(this.messages.filter(m => m !== currentTarget && isActiveMessage(m, this.messages)), 'normal');
             if (!stepChat) this.abort?.abort();
             signal.throwIfAborted();
-            currentSnapshot = await this.buildPrompt('normal', stepChat!);
+            // the PromptManager wrap sees this step like a generation of its own
+            try { await this.deps.promptManagerInjections?.('normal'); } catch (err) { console.error('[session] prompt manager injections failed', err); }
+            currentSnapshot = await this.buildPrompt('normal', stepChat!, { trace: false });
             if (!currentSnapshot.plan.sections.some(s => s.marker && s.kind === 'history')) throw new Error('Chat History must be enabled to continue a tool operation');
           }
           const ready = await this.settingsReady(currentSnapshot.messages, index ? 'normal' : type, opts.jsonSchema, currentSnapshot.availableTools ?? [], {
@@ -1323,6 +1453,7 @@ export class ChatSession {
     } finally {
       releasePreparation?.();
       this.wasStopped = signal.aborted;
+      if (this.streaming) this.emitReasoningDone(this.streaming);
       this.streaming = null;
       this.generating = false;
       this.abort = null;
@@ -1484,9 +1615,76 @@ export class ChatSession {
     return [msg, ...(meta && !meta.intermediate ? replyRecords(this.messages, meta.id, op => op === meta.operationId) : [])];
   }
 
-  /** The tool call running now: what it writes to world books, presets and cards is recorded on it. */
+  /**
+   * The tool call running now: what it writes to world books, presets and cards is recorded on it. Calls
+   * that write run one at a time; read-only ones may run together, and this is the newest of them.
+   */
   get activeToolCall(): AgentToolCall | undefined {
     return this.streaming?.activeTool;
+  }
+
+  /** Every tool call running now, oldest first: more than one only for read-only calls running together. */
+  get runningToolCalls(): AgentToolCall[] {
+    return this.streaming?.runningTools ?? [];
+  }
+
+  /** A subagent's call running inside the active tool call (runSubagent), for the user to see what asks. */
+  innerToolCall: AgentToolCall | undefined;
+  /** every subagent call running now (read-only ones run together) */
+  private innerRunning: AgentToolCall[] = [];
+
+  /**
+   * myTavern: a subagent, run from inside the tool call running now. It is a fresh conversation —
+   * `system` and `prompt`, nothing of the chat — on the chat's connection and request settings, with the
+   * chat's tools (`exclude` left out), and it goes on until it answers without calling a tool, the step
+   * limit, or the reply is stopped. Its calls run inside the active call: what they change is recorded on
+   * that call, and undone with it. Its requests are logged with source `agent`. `onCall` hears each of
+   * its calls start and end. Returns its final answer and every step.
+   */
+  async runSubagent(opts: { system: string; prompt: string; exclude?: string[]; maxSteps?: number; onCall?: (call: AgentToolCall) => void }): Promise<{ text: string; steps: AgentStep[]; usage: { input?: number; output?: number; cached?: number }; stopped: boolean }> {
+    const parent = this.streaming?.activeTool;
+    const signal = this.abort?.signal;
+    if (!parent || !signal || this.innerToolCall) throw new Error('A subagent runs only from a tool call of the AI, and not from inside another subagent');
+    const exclude = new Set(opts.exclude ?? []);
+    const tools = this.config.toolMode === 'off' ? [] : (await this.tools('normal')).filter(t => !exclude.has(t.name));
+    const s = this.streaming!;
+    const refresh = () => { this.ui?.streaming(s.index); this.notify(); };
+    let calls = 0;
+    const progress = (current?: string) => { parent.progress = { calls, ...(current ? { current } : {}) }; refresh(); };
+    progress();
+    try {
+      const result = await runAgent({
+        tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
+        messages: [{ role: 'system', content: opts.system }, { role: 'user', content: opts.prompt }],
+        tools, toolMode: this.config.toolMode,
+        textGuide: tools.length ? toolGuide(tools) : undefined,
+        host: { signal }, stream: (req, sig) => this.deps.stream(req, sig, { source: 'agent' }),
+        request: { ...this.config.request, max_tokens: this.config.request.max_tokens ?? this.config.maxTokens },
+        maxSteps: opts.maxSteps ?? this.config.maxSteps, contextLimit: this.config.maxContext, signal,
+        onEvent: e => {
+          if (e.type === 'tool_start') {
+            this.innerRunning.push(e.call);
+            this.innerToolCall = e.call;
+            calls++;
+            const t = tools.find(x => x.name === e.call.name);
+            let label = e.call.name;
+            try { label = String(t?.formatMessage ? t.formatMessage(e.call.args) : e.call.name); } catch { /* the name will do */ }
+            progress(label.slice(0, 160));
+            opts.onCall?.(e.call);
+          } else if (e.type === 'tool_end') {
+            this.innerRunning = this.innerRunning.filter(c => c !== e.call);
+            this.innerToolCall = this.innerRunning.at(-1);
+            opts.onCall?.(e.call);
+          } else if (e.type === 'step' && e.index > 0) progress();
+        },
+      });
+      return { text: result.text, steps: result.steps, usage: result.usage, stopped: signal.aborted };
+    } finally {
+      this.innerToolCall = undefined;
+      this.innerRunning = [];
+      delete parent.progress;
+      refresh();
+    }
   }
 
   /** Aborts when the generation running now stops. */
@@ -1496,9 +1694,13 @@ export class ChatSession {
 
   /** Remove the messages that match, keeping the rest in order; returns how many went. */
   private dropMessages(test: (m: ChatMessage) => boolean): number {
-    const kept = this.messages.filter(m => !test(m));
-    const dropped = this.messages.length - kept.length;
-    if (dropped) this.messages.splice(0, this.messages.length, ...kept);
+    const indices: number[] = [];
+    const kept = this.messages.filter((m, i) => (test(m) ? (indices.push(i), false) : true));
+    const dropped = indices.length;
+    if (dropped) {
+      this.messages.splice(0, this.messages.length, ...kept);
+      try { this.deps.messagesDropped?.(indices, this); } catch (err) { console.error('[session] messagesDropped failed', err); }
+    }
     return dropped;
   }
 
@@ -1507,6 +1709,7 @@ export class ChatSession {
     if (to < 0 || to >= this.messages.length || index < 0 || index >= this.messages.length) return;
     const [m] = this.messages.splice(index, 1);
     this.messages.splice(to, 0, m);
+    try { this.deps.messagesSwapped?.(index, to, this); } catch (err) { console.error('[session] messagesSwapped failed', err); }
     this.touch();
     this.ui?.moved(index, to);
     await this.events.emit(tavern_events.MESSAGE_UPDATED, Math.min(index, to));

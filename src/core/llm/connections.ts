@@ -20,6 +20,8 @@ export const COMPLETION_SOURCES: CompletionSource[] = [
   { id: 'deepseek', label: 'DeepSeek', provider: 'openai', url: 'https://api.deepseek.com/v1', keyLabel: 'DeepSeek API Key', modelLabel: 'DeepSeek Model', keyUrl: 'https://platform.deepseek.com/', proxy: true },
   { id: 'makersuite', label: 'Google AI Studio', provider: 'gemini', url: 'https://generativelanguage.googleapis.com', keyLabel: 'Google AI Studio API Key', modelLabel: 'Google Model', keyUrl: 'https://aistudio.google.com/apikey', proxy: true },
   { id: 'moonshot', label: 'Moonshot AI', provider: 'openai', url: 'https://api.moonshot.cn/v1', keyLabel: 'Moonshot AI API Key', modelLabel: 'Moonshot AI Model', keyUrl: 'https://platform.moonshot.cn/', proxy: true },
+  // OpenCode Go subscription: one OpenAI-compatible address for every model (Console translates models whose native API differs)
+  { id: 'opencode-go', label: 'OpenCode Go', provider: 'openai', url: 'https://opencode.ai/inference/go/openai/v1', keyLabel: 'OpenCode Go API Key', modelLabel: 'OpenCode Go Model', keyUrl: 'https://opencode.ai/console/go' },
   { id: 'openrouter', label: 'OpenRouter', provider: 'openai', url: 'https://openrouter.ai/api/v1', keyLabel: 'OpenRouter API Key', modelLabel: 'OpenRouter Model', keyUrl: 'https://openrouter.ai/settings/keys' },
   { id: 'siliconflow', label: 'SiliconFlow', provider: 'openai', url: 'https://api.siliconflow.cn/v1', keyLabel: 'SiliconFlow API Key', modelLabel: 'SiliconFlow Model', keyUrl: 'https://cloud.siliconflow.cn/', endpoints: [
     { id: 'cn', label: 'China (siliconflow.cn)', url: 'https://api.siliconflow.cn/v1' },

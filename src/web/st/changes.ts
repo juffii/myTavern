@@ -125,7 +125,7 @@ async function carryOut(step: RevertStep, vars: ChatVars | undefined): Promise<v
     }
   } else if (kind === 'world') await renameWorldInfo(name, step.to);
   else if (kind === 'preset') {
-    const { renamePreset } = await import('./th/preset');
+    const { renamePreset } = await import('./data');
     if (!(await renamePreset(name, step.to))) await api.renamePreset(name, step.to);
   }
 }
@@ -276,6 +276,22 @@ const messageAt = (index: number) => {
 };
 
 /**
+ * Undo what the tool calls of these messages changed and what scripts recorded on them, as myTavern
+ * does before it regenerates, swipes or deletes messages. With `ask` (the default) as the agent
+ * settings say (ask, always or never undo); without, undone at once. `swipes`: every swipe's
+ * changes, not only the shown one's. False when the user cancels.
+ */
+export async function rollbackChanges(messageIds: number[], { ask = true, swipes = false, action }: { ask?: boolean; swipes?: boolean; action?: string } = {}): Promise<boolean> {
+  if (!st.session) throw new Error(t('No chat is open'));
+  const messages = messageIds.map(messageAt).filter((m): m is ChatMessage => !!m);
+  if (ask) return offerRollback(messages, { action: action ?? t('continue'), swipes });
+  const changes = changesOf(messages, { swipes });
+  if (!changes.length) return true;
+  await applyRollback(changes, openChatVars(), false);
+  return true;
+}
+
+/**
  * Tavern Helper (myTavern): run `run` and record on a message (its shown swipe) what it changed in the
  * chat's variables, character cards, world books and presets, so that regenerating, swiping or
  * deleting the message undoes it like the changes of its tool calls. The variables are compared
@@ -302,18 +318,3 @@ export async function recordChanges<T>(messageId: number, run: () => T | Promise
   }
 }
 
-/**
- * Tavern Helper (myTavern): undo what the tool calls of these messages changed and what scripts
- * recorded on them, as myTavern does before it regenerates, swipes or deletes messages. With `ask`
- * (the default) as the agent settings say (ask, always or never undo); without, undone at once.
- * `swipes`: every swipe's changes, not only the shown one's. False when the user cancels.
- */
-export async function rollbackChanges(messageIds: number[], { ask = true, swipes = false, action }: { ask?: boolean; swipes?: boolean; action?: string } = {}): Promise<boolean> {
-  if (!st.session) throw new Error(t('No chat is open'));
-  const messages = messageIds.map(messageAt).filter((m): m is ChatMessage => !!m);
-  if (ask) return offerRollback(messages, { action: action ?? t('continue'), swipes });
-  const changes = changesOf(messages, { swipes });
-  if (!changes.length) return true;
-  await applyRollback(changes, openChatVars(), false);
-  return true;
-}

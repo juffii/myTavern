@@ -1,9 +1,9 @@
 /** Backgrounds drawer (#Backgrounds): pick the global background or lock one to the chat. */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { st, chatMetadata } from '../st/state';
 import { applyBackground, bgUrl } from '../st/theme';
+import { backgroundList, refreshBackgrounds, subscribeBackgrounds } from '../st/backgrounds';
 import { eventSource, event_types } from '../st/bus';
-import { api } from '../api';
 import { saveSettings, useApp } from '../store';
 import { Select, useVersion } from './kit';
 import { t } from '../i18n';
@@ -11,10 +11,10 @@ import { t } from '../i18n';
 export function BackgroundsPanel() {
   useVersion();
   const session = useApp(s => s.session);
-  const [list, setList] = useState<string[]>([]);
+  const list = useSyncExternalStore(subscribeBackgrounds, backgroundList);
   const [filter, setFilter] = useState('');
   useEffect(() => {
-    void api.backgrounds().then(setList).catch(() => setList([]));
+    void refreshBackgrounds();
   }, []);
   const s = st.settings;
   if (!s) return null;
@@ -66,6 +66,7 @@ export function BackgroundsPanel() {
             key={n}
             className={`bg_example ${n === current ? 'selected-background' : ''} ${locked === bgUrl(n) ? 'locked' : ''}`}
             title={n}
+            {...{ bgfile: n }}
             style={{ backgroundImage: `url("/thumbnail?type=bg&file=${encodeURIComponent(n)}")` }}
             onClick={() => void choose(n, false)}
             onContextMenu={e => {

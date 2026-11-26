@@ -9,10 +9,25 @@ import path from 'node:path';
 import { readCardFromPng, writeCardToPng } from './png';
 import { convertWorldInfoToCharacterBook, normalizeCard, normalizeWorldBook } from '../core/st/card';
 import { normalizeQuickReplySet, type QuickReplySet } from '../core/quick-reply';
+import { normalizePreset } from '../core/st/preset';
+import { stDefaultPreset } from './st';
 import { parseChatJsonl, serializeChatJsonl } from '../core/st/chat';
 import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, UsageStats, WorldBook } from '../core/st/types';
 
 export class PathError extends Error {}
+
+/** ST's own Default.json, read once: the prompts a preset without a prompt list is repaired to. */
+let presetDefaults: Preset | null | undefined;
+const presetDefault = (): Preset | null => {
+  if (presetDefaults === undefined) {
+    try {
+      presetDefaults = stDefaultPreset();
+    } catch {
+      presetDefaults = null;
+    }
+  }
+  return presetDefaults;
+};
 
 /** Join a user-supplied file name under `base`, refusing traversal. */
 export function safeJoin(base: string, ...names: string[]): string {
@@ -97,6 +112,8 @@ const IMAGE_TYPES: Record<string, string> = {
 };
 
 export const contentTypeFor = (file: string) => IMAGE_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+/** What the background gallery lists, and the only files an upload may add to it. */
+export const BACKGROUND_FILE = /\.(png|jpe?g|webp|gif|bmp|mp4|webm)$/i;
 
 /** Backups go to `<dataDir>/backups/<kind>/<sub>/<name>.<hour stamp><ext>` — one per hour per file. */
 async function backupFile(full: string, backupRoot: string | undefined, kind: string, sub = ''): Promise<void> {
@@ -163,6 +180,11 @@ export function buildCardJson(character: Character, previous?: any): any {
     data: d,
     create_date: character.create_date ?? prev.create_date,
   };
+}
+
+/** ST calculateDataSize: the length of a card's data values as text. */
+export function dataSize(data: object | undefined): number {
+  return data && typeof data === 'object' ? Object.values(data).reduce((n, v) => n + String(v).length, 0) : 0;
 }
 
 /** Words of Latin-script text plus each CJK character (Chinese has no spaces to count words by). */
@@ -267,31 +289,44 @@ export class STData {
     return (await fsp.readdir(dir)).filter(f => f.toLowerCase().endsWith('.png'));
   }
 
-  /** Number of chats of a character and when the latest was written. */
-  protected async chatStats(avatar: string): Promise<{ chatCount: number; dateLastChat: number }> {
+  /** Number of chats of a character, their total size (ST chat_size) and when the latest was written. */
+  protected async chatStats(avatar: string): Promise<{ chatCount: number; chatSize: number; dateLastChat: number }> {
     const chatDir = this.chatDir(avatar);
-    let chatCount = 0;
-    let dateLastChat = 0;
+    let chatCount = 0, chatSize = 0, dateLastChat = 0;
     if (fs.existsSync(chatDir)) {
       for (const cf of await fsp.readdir(chatDir)) {
         if (!cf.endsWith('.jsonl')) continue;
         chatCount++;
         const st = await fsp.stat(path.join(chatDir, cf));
+        chatSize += st.size;
         dateLastChat = Math.max(dateLastChat, st.mtimeMs);
       }
     }
-    return { chatCount, dateLastChat };
+    return { chatCount, chatSize, dateLastChat };
   }
 
+  /** Parsed cards by file, kept while the file's size and time are the same (ST's character data cache). */
+  private cardCache = new Map<string, { mtimeMs: number; size: number; raw: any; character: Character }>();
+
+  /** A card file's JSON as written and as myTavern reads it, parsed once per change of the file. */
+  async readCard(avatar: string): Promise<{ raw: any; character: Character; stat: fs.Stats }> {
+    const full = this.avatarPath(avatar);
+    const stat = await fsp.stat(full);
+    const hit = this.cardCache.get(full);
+    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return { raw: hit.raw, character: hit.character, stat };
+    const raw = readCardFromPng(await fsp.readFile(full));
+    const character = normalizeCard(raw, avatar);
+    this.cardCache.set(full, { mtimeMs: stat.mtimeMs, size: stat.size, raw, character });
+    return { raw, character, stat };
+  }
+
+  /** Every card in full (ST loads them all: performance.lazyLoadCharacters is off by default), with its list fields. */
   async listCharacters(): Promise<CharacterSummary[]> {
     const out: CharacterSummary[] = [];
     for (const f of await this.characterFiles()) {
       try {
-        const full = this.avatarPath(f);
-        const buf = await fsp.readFile(full);
-        const c = normalizeCard(readCardFromPng(buf), f);
-        const { chatCount, dateLastChat } = await this.chatStats(f);
-        const stat = await fsp.stat(full);
+        const { character: c, stat } = await this.readCard(f);
+        const { chatCount, chatSize, dateLastChat } = await this.chatStats(f);
         out.push({
           avatar: f,
           name: c.name,
@@ -300,12 +335,14 @@ export class STData {
           fav: !!c.data.extensions?.fav && String(c.data.extensions.fav) !== 'false',
           dateLastChat,
           chatCount,
+          chat_size: chatSize,
           creator: c.data.creator ?? '',
           version: c.data.character_version ?? '',
-          create_date: c.create_date ?? '',
+          create_date: c.create_date || new Date(Math.round(stat.ctimeMs)).toISOString(),
           date_added: stat.birthtimeMs || stat.ctimeMs,
           chat: c.chat ?? '',
-          data_size: JSON.stringify(c.data).length,
+          data_size: dataSize(c.data),
+          card: c,
         } as CharacterSummary);
       } catch (err) {
         console.warn(`[st] skipping character ${f}:`, (err as Error).message);
@@ -314,13 +351,42 @@ export class STData {
     return out.sort((a, b) => b.dateLastChat - a.dateLastChat || a.name.localeCompare(b.name));
   }
 
+  /**
+   * ST processCharacter: a card as ST's /api/characters/all and /get send it, the card JSON with its avatar,
+   * `json_data` and list fields.
+   */
+  async stCharacter(avatar: string): Promise<Record<string, any>> {
+    const { character: c, stat } = await this.readCard(avatar);
+    const { chatSize, dateLastChat } = await this.chatStats(avatar);
+    const json = buildCardJson(c);
+    return {
+      ...json,
+      avatar,
+      json_data: JSON.stringify(json),
+      date_added: stat.ctimeMs,
+      create_date: c.create_date || new Date(Math.round(stat.ctimeMs)).toISOString(),
+      chat_size: chatSize,
+      date_last_chat: dateLastChat,
+      data_size: dataSize(c.data),
+    };
+  }
+
   async readRawCard(avatar: string): Promise<any> {
     const buf = await fsp.readFile(this.avatarPath(avatar));
     return readCardFromPng(buf);
   }
 
   async getCharacter(avatar: string): Promise<Character> {
-    return normalizeCard(await this.readRawCard(avatar), avatar);
+    return structuredClone((await this.readCard(avatar)).character);
+  }
+
+  /** ST's /api/characters/all: every card as stCharacter gives it. */
+  async stCharacters(): Promise<Record<string, any>[]> {
+    const out = await Promise.all((await this.characterFiles()).map(f => this.stCharacter(f).catch(err => {
+      console.error(`Could not process character: ${f}`, err);
+      return null;
+    })));
+    return out.filter((c): c is Record<string, any> => !!c?.name);
   }
 
   avatarPath(avatar: string): string {
@@ -350,6 +416,7 @@ export class STData {
     await this.embedWorldBook(card.data);
     if (backup) await backupFile(full, this.backupRoot, 'characters');
     await writeAtomic(full, writeCardToPng(image, buildCardJson(card, previous)));
+    this.cardCache.delete(full);
   }
 
   /** Create a new character file; returns the avatar file name actually used. */
@@ -363,7 +430,35 @@ export class STData {
     const card = { ...character, avatar: name, data: { ...character.data } };
     await this.embedWorldBook(card.data);
     await writeAtomic(path.join(dir, name), writeCardToPng(img, buildCardJson(card)));
+    this.cardCache.delete(path.join(dir, name));
     return name;
+  }
+
+  /**
+   * ST writeCharacterData: `card` (ST's card JSON, as it is) into `<name>.png`, over `image`, else the file's own
+   * picture, else the default one. The card's linked world book is ST's to embed (charaFormatData).
+   */
+  async writeRawCard(name: string, card: any, image?: Buffer, { backup = true } = {}): Promise<string> {
+    const dir = this.dir('characters');
+    await fsp.mkdir(dir, { recursive: true });
+    const file = `${sanitizeFileName(name)}.png`;
+    const full = safeJoin(dir, file);
+    // the card's picture where it is now (a library may show it from elsewhere)
+    const current = this.avatarPath(file);
+    const img = image ?? (fs.existsSync(current) ? await fsp.readFile(current) : await this.defaultAvatar());
+    if (fs.existsSync(full) && backup) await backupFile(full, this.backupRoot, 'characters');
+    await writeAtomic(full, writeCardToPng(img, card));
+    this.cardCache.delete(full);
+    await fsp.mkdir(this.chatDir(file), { recursive: true });
+    return file;
+  }
+
+  /** ST getPngName: `name`, or `name1`, `name2`… when a card has that file name. */
+  freeCardName(name: string): string {
+    const base = sanitizeFileName(name);
+    let next = base;
+    for (let i = 1; fs.existsSync(this.avatarPath(`${next}.png`)); i++) next = `${base}${i}`;
+    return next;
   }
 
   async replaceCharacterImage(avatar: string, image: Buffer, { backup = true } = {}): Promise<void> {
@@ -371,12 +466,14 @@ export class STData {
     const card = await this.readRawCard(avatar);
     if (backup) await backupFile(full, this.backupRoot, 'characters');
     await writeAtomic(full, writeCardToPng(image, card));
+    this.cardCache.delete(full);
   }
 
   async deleteCharacter(avatar: string, deleteChats: boolean): Promise<void> {
     const full = this.avatarPath(avatar);
     await backupFile(full, this.backupRoot, 'characters');
     await fsp.unlink(full);
+    this.cardCache.delete(full);
     if (deleteChats) await this.deleteChats(avatar);
   }
 
@@ -405,6 +502,7 @@ export class STData {
     const card = { ...original, name: name.trim(), avatar: next, data: { ...original.data, name: name.trim() } };
     await backupFile(source, this.backupRoot, 'characters');
     await writeAtomic(this.avatarPath(next), writeCardToPng(image, buildCardJson(card, raw)));
+    this.cardCache.delete(this.avatarPath(next));
     if (next !== avatar) {
       const from = this.chatDir(avatar), to = this.chatDir(next);
       if (fs.existsSync(from)) await fsp.rename(from, to);
@@ -431,7 +529,7 @@ export class STData {
   }
 
   /** SillyTavern's default avatar (public/img/ai4.png). */
-  protected defaultAvatar(): Promise<Buffer> {
+  defaultAvatar(): Promise<Buffer> {
     return fsp.readFile(path.resolve(import.meta.dirname, '../../public/img/ai4.png'));
   }
 
@@ -464,7 +562,17 @@ export class STData {
   async listBackgrounds(): Promise<string[]> {
     const dir = this.dir('backgrounds');
     if (!fs.existsSync(dir)) return [];
-    return (await fsp.readdir(dir)).filter(f => /\.(png|jpe?g|webp|gif|bmp|mp4|webm)$/i.test(f)).sort((a, b) => a.localeCompare(b));
+    return (await fsp.readdir(dir)).filter(f => BACKGROUND_FILE.test(f)).sort((a, b) => a.localeCompare(b));
+  }
+
+  /** Stores an uploaded background under its own (sanitized) name, replacing one of the same name, as ST does. */
+  async saveBackground(file: string, data: Buffer): Promise<string> {
+    const name = sanitizeFileName(file);
+    if (!BACKGROUND_FILE.test(name)) throw new Error(`Not a background image or video: ${file}`);
+    const dir = this.dir('backgrounds');
+    await fsp.mkdir(dir, { recursive: true });
+    await writeAtomic(safeJoin(dir, name), data);
+    return name;
   }
 
   // ---- chats ----------------------------------------------------------------
@@ -626,18 +734,40 @@ export class STData {
     return (await fsp.readdir(dir)).filter(f => f.endsWith('.json')).map(f => f.replace(/\.json$/, '')).sort((a, b) => a.localeCompare(b));
   }
 
+  /** Every chat completion preset by name (ST's openai_settings); unreadable ones are left out. */
+  async allPresets(): Promise<Record<string, Preset>> {
+    const names = await this.listPresets();
+    const out: Record<string, Preset> = {};
+    for (const [i, preset] of (await Promise.all(names.map(n => this.getPreset(n)))).entries()) if (preset) out[names[i]] = preset;
+    return out;
+  }
+
   async getPreset(name: string): Promise<Preset | null> {
     const full = safeJoin(this.dir('OpenAI Settings'), `${name}.json`);
     if (!fs.existsSync(full)) return null;
-    return JSON.parse(await fsp.readFile(full, 'utf8')) as Preset;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await fsp.readFile(full, 'utf8'));
+    } catch (err) {
+      // a truncated or hand-broken file: it reads as "no such preset" instead of failing every caller
+      console.warn(`[myTavern] preset "${name}" is not valid JSON, ignored: ${(err as Error).message}`);
+      return null;
+    }
+    // preset files are user files; the editors read prompts / prompt_order straight through, so the shape is
+    // completed here (as ST's prompt manager does when it loads one), with ST's Default.json as the fallback
+    return normalizePreset(raw, presetDefault());
   }
 
   async savePreset(name: string, data: Preset): Promise<string> {
+    // ST's /api/presets/save refuses an empty body and an unusable name, nothing else: whatever the file
+    // holds is stored, and reading it back is what completes its shape
+    if (!data) throw new PathError('no preset to save');
     const dir = this.dir('OpenAI Settings');
     await fsp.mkdir(dir, { recursive: true });
     const clean = sanitizeFileName(name);
     const full = safeJoin(dir, `${clean}.json`);
     await backupFile(full, this.backupRoot, 'presets');
+    // written as it came, like ST's /api/presets/save: reading it back is what completes its shape
     await writeAtomic(full, JSON.stringify(data, null, 4));
     return clean;
   }

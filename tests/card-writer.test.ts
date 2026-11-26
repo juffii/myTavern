@@ -11,7 +11,6 @@ import { readCardFromPng } from '../src/server/png';
 import { normalizeWorldEntry, convertWorldInfoToCharacterBook, convertCharacterBook } from '../src/core/st/card';
 import type { WorldEntry } from '../src/core/st/types';
 import { folderOf } from '../src/core/worldinfo/folders';
-import { escapeRegExp } from 'lodash-es';
 
 describe('settings block', () => {
   it('splits only the first block and keeps a body that starts with ---', () => {
@@ -104,30 +103,8 @@ describe('regexes, scripts, prompts, card info', () => {
   });
 });
 
-describe('play-test variable diff', () => {
-  it('shows an empty object being filled or emptied by its children only', async () => {
-    const { variableDiff } = await import('../examples/lyra/src/play');
-    const stat = (线索: object) => ({ stat_data: { 案件: { 线索 }, 体能: 70 } });
-    expect(variableDiff(stat({}), stat({ 芯片: '加密' }))).toEqual(['+ 案件.线索.芯片: "加密"']);
-    expect(variableDiff(stat({ 芯片: '加密' }), stat({}))).toEqual(['- 案件.线索.芯片']);
-    expect(variableDiff({ stat_data: { 体能: 75 } }, { stat_data: { 体能: 70, 新: {} } })).toEqual(['~ 体能: 75 → 70', '+ 新: {}']);
-  });
-  it('reports the prompt cache between turns', async () => {
-    const { cacheLines } = await import('../examples/lyra/src/play');
-    expect(cacheLines(null, 1)[0]).toContain('This is the first turn');
-    expect(cacheLines(null, 3)).toEqual([]);
-    const at = { message: 2, role: 'system', context: '世界观\n状态：', previous: '平静', current: '紧张', previousSource: 'worldbook entry 书/状态', currentSource: 'worldbook entry 书/状态' };
-    const broken = cacheLines({ matchedTokens: 300, totalTokens: 1200, complete: false, at }, 2).join('\n');
-    expect(broken).toContain('~300 tokens (25%)');
-    expect(broken).toContain('after "…世界观 状态："');
-    expect(broken).toContain('"平静…" (worldbook entry 书/状态)');
-    expect(broken).toContain("comes before the previous turn's player input");
-    expect(cacheLines({ matchedTokens: 900, totalTokens: 1200, complete: true, at }, 2).join('\n')).toContain('The card and preset add no cache misses');
-  });
-});
-
 describe('the built card', () => {
-  it('carries its knowledge base behind an index, the tool script and a preset with the identity', async () => {
+  it('carries its docs behind an index, the tool script and a preset with the identity', async () => {
     const { buildCard } = await import('../examples/lyra/build');
     const { card, world, preset } = await buildCard();
     expect(world.length).toBeGreaterThan(50);
@@ -137,16 +114,29 @@ describe('the built card', () => {
     for (const e of docs) {
       expect([e.comment, e.constant, e.key]).toEqual([e.comment, false, []]);
       expect(e.content.startsWith('Purpose: '), e.comment).toBe(true);
-      // every entry sits in a folder and is listed under it
+      // every entry sits in a folder and is listed under it, folders nested by indentation
       const folder = folderOf(e);
       expect(folder, e.comment).not.toBe('');
-      expect(index.content).toMatch(new RegExp(`^${escapeRegExp(folder)}/\\n(?:  .*\\n)*?  ${escapeRegExp(e.comment)}: `, 'm'));
+      const parts = folder.split('/');
+      const lines = index.content.split('\n');
+      // the nearest line above at each shallower indentation is that level's folder (names repeat across folders)
+      const folders = (at: number) => {
+        const found: string[] = [];
+        for (let i = parts.length - 1, j = at; i >= 0; i--) {
+          const pad = '  '.repeat(i);
+          do j--; while (j > 0 && !(lines[j].startsWith(pad) && lines[j][pad.length] !== ' '));
+          found.unshift(lines[j].trim().replace(/\/$/, ''));
+        }
+        return found.join('/');
+      };
+      const listed = lines.flatMap((l, i) => (l.startsWith(`${'  '.repeat(parts.length)}${e.comment}: `) ? [i] : []));
+      expect(listed.map(folders), e.comment).toContain(folder);
     }
     expect(index.content).not.toMatch(/\{\{|<%/);
     expect(card.data.name).toBe('Lyra');
     expect(card.data.character_book.entries).toHaveLength(world.length);
     expect(card.data.extensions.tavern_helper.scripts[0]).toMatchObject({ name: 'Lyra tools', enabled: true });
-    for (const tool of ['search', 'playtest', 'preview_prompt', 'read_chat', 'run_command', 'shell']) expect(card.data.extensions.tavern_helper.scripts[0].content).toMatch(new RegExp(`name: ["']${tool}["']`));
+    for (const tool of ['Read', 'Write', 'Edit', 'Delete', 'Move', 'Glob', 'Grep', 'Export', 'Import', 'TodoWrite', 'SlashCommand', 'Bash', 'Eval', 'Agent', 'WebSearch', 'WebFetch']) expect(card.data.extensions.tavern_helper.scripts[0].content).toMatch(new RegExp(`name: ["']${tool}["']`));
     const prompts = (preset!.prompts as Array<{ identifier: string; marker?: boolean; content?: string }>);
     for (const id of ['chatHistory', 'worldInfoBefore']) expect(prompts.find(p => p.identifier === id)).toMatchObject({ marker: true });
     expect(prompts.filter(p => !p.marker).every(p => p.content?.trim())).toBe(true);

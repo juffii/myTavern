@@ -57,9 +57,6 @@ describe.skipIf(!has)('real SillyTavern data', async () => {
         chat: () => messages,
         metadata: () => metadata,
         globals: () => globals,
-        characterVars: () => ({}),
-        presetVars: () => ({}),
-        scriptVars: () => ({}),
         changed: () => {},
       });
       const regex = [

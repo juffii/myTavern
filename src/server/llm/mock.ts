@@ -2,7 +2,8 @@
  * Offline mock provider: streams a canned reply and exercises tool calls,
  * so the whole pipeline can be tested without spending API credits.
  * Calls the first extension-provided native tool once per input, then replies; an input
- * `[[mock-tool <name> <JSON arguments>]]` calls that tool with those arguments instead.
+ * `[[mock-tool <name> <JSON arguments>]]` calls that tool with those arguments instead, and several
+ * such blocks in one input are several calls in one step.
  */
 import type { LLMRequest, LLMStreamEvent } from '../../core/llm/types';
 
@@ -12,11 +13,13 @@ export async function* streamMock(req: LLMRequest, signal: AbortSignal): AsyncGe
   const lastUser = [...req.messages].reverse().find(m => m.role === 'user' && !m.content.startsWith('<'))?.content ?? '';
   const lastUserIndex = req.messages.findLastIndex(m => m.role === 'user' && !m.content.startsWith('<'));
   const hadTools = req.messages.slice(lastUserIndex + 1).some(m => m.role === 'tool' || m.content.includes('<tool_result'));
-  const scripted = lastUser.trim().match(/^\[\[mock-tool (\S+) ([\s\S]*)\]\]$/);
-  const tool = scripted ? req.tools?.find(t => t.name === scripted[1]) : req.tools?.[0];
+  const input = lastUser.trim();
+  const blocks = /^\[\[mock-tool /.test(input) ? [...input.matchAll(/\[\[mock-tool (\S+) ([\s\S]*?)\]\](?=\s*(?:\[\[mock-tool |$))/g)] : [];
+  const scripted = blocks.map(b => ({ tool: req.tools?.find(t => t.name === b[1]), args: b[2] })).filter(s => s.tool);
+  const tool = blocks.length ? scripted[0]?.tool : req.tools?.[0];
   yield { type: 'reasoning', delta: 'Mock reasoning: deciding what happens next.' };
-  if (scripted && tool && !hadTools) {
-    yield { type: 'tool_call', index: 0, id: `mock_${Date.now()}`, name: tool.name, argsDelta: scripted[2] };
+  if (scripted.length && !hadTools) {
+    for (const [i, s] of scripted.entries()) yield { type: 'tool_call', index: i, id: `mock_${Date.now()}_${i}`, name: s.tool!.name, argsDelta: s.args };
     yield { type: 'usage', input: 1200, output: 30, cached: 800 };
     yield { type: 'done', finishReason: 'tool_calls' };
     return;

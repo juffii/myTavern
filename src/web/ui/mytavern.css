@@ -713,39 +713,13 @@ body.mt-delete-mode #chat .mes.selected {
   opacity: 1;
 }
 
-/* script buttons look like ST's quick reply bar (Tavern Helper puts them there) */
-#TH-script-buttons {
-  display: flex;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  opacity: 0.7;
-  transition: opacity var(--animation-duration-2x);
-}
-#TH-script-buttons:hover,
-#TH-script-buttons:focus-within {
-  opacity: 1;
-}
-#TH-script-buttons:empty {
-  display: none;
-}
-#TH-script-buttons .qr--button {
-  color: var(--SmartThemeBodyColor);
-  border: 1px solid var(--SmartThemeBorderColor);
-  border-radius: 10px;
-  padding: 3px 5px;
-  margin: 3px 0;
+.mt-chat-opening {
   display: flex;
   align-items: center;
   justify-content: center;
-  text-align: center;
-  position: relative;
-}
-#TH-script-buttons .qr--button:hover {
-  background-color: #4d4d4d;
+  gap: 8px;
+  padding: 48px 12px;
+  opacity: 0.75;
 }
 
 #mt-welcome-host {
@@ -761,6 +735,17 @@ body.mt-delete-mode #chat .mes.selected {
   max-width: 600px;
   background-color: var(--SmartThemeBlurTintColor);
   border-radius: 10px;
+}
+.mt-fatal-where {
+  opacity: 0.7;
+  font-size: 0.9em;
+  margin-bottom: 8px;
+}
+.mt-fatal pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow: auto;
 }
 
 /* ---- panels ------------------------------------------------------------------------------- */
@@ -1127,6 +1112,10 @@ input.mt-num {
   border-radius: 8px;
   padding: 6px;
   min-width: 0;
+}
+.select_chat_block_wrapper .select_chat_block > .avatar {
+  /* ST's .avatar grows (flex: 1) as wide as the text beside it */
+  flex: none;
 }
 .select_chat_block_mes {
   opacity: 0.7;
@@ -1683,13 +1672,98 @@ input.mt-num {
 .mt-wi-page-num {
   width: 5em;
 }
+/* why an entry was or was not activated (worldinfo-trace.tsx) */
+.mt-wi-c-scan {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85em;
+}
+.mt-wi-trace-on { --mt-trace: #66bb6a; }
+.mt-wi-trace-near { --mt-trace: #ffa726; }
+.mt-wi-trace-off { --mt-trace: var(--SmartThemeEmColor); }
+.mt-wi-c-scan.mt-wi-trace-on,
+.mt-wi-c-scan.mt-wi-trace-near {
+  color: var(--mt-trace);
+}
+.mt-wi-c-scan.mt-wi-trace-off {
+  opacity: 0.6;
+}
+.mt-wi-scan-dot {
+  display: none;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--mt-trace);
+}
+.mt-wi-trace {
+  margin: 4px 0 8px;
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.mt-wi-trace-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mt-wi-trace-badge {
+  border: 1px solid var(--mt-trace);
+  color: var(--mt-trace);
+  border-radius: 10px;
+  padding: 0 8px;
+  font-size: 0.85em;
+}
+.mt-wi-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.mt-wi-trace-row {
+  border-left: 3px solid var(--mt-trace);
+  padding: 2px 8px;
+}
+.mt-wi-trace-row.mt-wi-trace-off {
+  opacity: 0.75;
+}
+.mt-wi-trace-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mt-wi-trace-time,
+.mt-wi-trace-detail,
+.mt-wi-trace-where {
+  font-size: 0.85em;
+  opacity: 0.75;
+}
+.mt-wi-trace-match {
+  margin-top: 2px;
+  font-size: 0.9em;
+}
+.mt-wi-trace-snippet {
+  font-family: var(--monoFontFamily, monospace);
+  font-size: 0.9em;
+  opacity: 0.85;
+  word-break: break-word;
+}
+.mt-wi-trace-note {
+  font-size: 0.85em;
+  opacity: 0.8;
+}
 .mt-wi-page .mt-wi-folder-field {
   min-width: 10em;
 }
 /* the details list: one grid for the header and every row */
 .mt-wi-grid {
   display: grid;
-  grid-template-columns: minmax(10em, 1fr) 5.5em 3.2em 6.5em 8.5em 3.5em 4.5em 4.5em 4em 4.5em 4.5em;
+  grid-template-columns: minmax(10em, 1fr) 5.5em 3.2em 6.5em 8.5em 3.5em 4.5em 4.5em 4em 4.5em 4.5em 7em;
   align-items: center;
   column-gap: 6px;
   padding-inline: 10px 6px;
@@ -2104,7 +2178,7 @@ input.mt-num {
 /* narrower drawers drop columns; narrow ones hide the tree behind a button */
 @container wi-list (max-width: 860px) {
   .mt-wi-grid {
-    grid-template-columns: minmax(8em, 1fr) 3.2em 6.5em 8.5em 3.5em 4.5em 4em;
+    grid-template-columns: minmax(8em, 1fr) 3.2em 6.5em 8.5em 3.5em 4.5em 4em 6.5em;
   }
   .mt-wi-c-type,
   .mt-wi-c-lifecycle,
@@ -2122,8 +2196,12 @@ input.mt-num {
   }
   .mt-wi-c-position,
   .mt-wi-c-depth,
-  .mt-wi-c-role {
+  .mt-wi-c-role,
+  .mt-wi-c-scan {
     display: none;
+  }
+  .mt-wi-scan-dot {
+    display: inline-block;
   }
 }
 @container wi-list (max-width: 420px) {
@@ -2417,6 +2495,65 @@ input.mt-num {
 }
 .mt-approval-key { opacity: 0.7; font-variant-numeric: tabular-nums; }
 .mt-approval .mt-approval-reason { margin: 0; width: 100%; }
+.mt-approval-option.disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* a write's change list in the approval panel (st/permissions.ts) */
+.mt-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 45vh;
+  overflow: auto;
+}
+.mt-change {
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 6px;
+  min-width: 0;
+}
+.mt-change-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  cursor: pointer;
+  min-width: 0;
+}
+.mt-change-head input { margin: 0; flex: none; }
+.mt-change-kind {
+  flex: none;
+  font-size: 0.8em;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+}
+.mt-change-kind.add { color: #66bb6a; }
+.mt-change-kind.edit { color: #ffa726; }
+.mt-change-kind.remove { color: #ef5350; }
+.mt-change-group { flex: none; font-size: 0.85em; opacity: 0.65; }
+.mt-change-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-change-stats { flex: none; font-size: 0.85em; font-variant-numeric: tabular-nums; }
+.mt-change-stats .add { color: #66bb6a; }
+.mt-change-stats .del { color: #ef5350; }
+.mt-change-fold { flex: none; opacity: 0.6; transition: transform 0.15s; transform: rotate(-90deg); }
+.mt-change.open .mt-change-fold { transform: none; }
+.mt-change-diff {
+  display: none;
+  border-top: 1px solid var(--SmartThemeBorderColor);
+  background: var(--black30a, rgba(0, 0, 0, 0.3));
+  font-family: var(--monoFontFamily, monospace);
+  font-size: calc(var(--mainFontSize) * 0.8);
+  padding: 2px 0;
+}
+.mt-change.open .mt-change-diff { display: block; }
+.mt-diff-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 0 8px 0 4px;
+}
+.mt-diff-mark { display: inline-block; width: 1.2em; opacity: 0.6; user-select: none; }
+.mt-diff-line.add { background: rgba(102, 187, 106, 0.18); }
+.mt-diff-line.del { background: rgba(239, 83, 80, 0.18); }
+.mt-diff-fold { padding: 0 8px; opacity: 0.55; font-style: italic; }
 
 /* the rollback dialog: what the tool calls changed, as lists */
 .mt-rollback {
@@ -2428,4 +2565,114 @@ input.mt-num {
 .mt-rollback ul {
   margin: 0;
   padding-left: 1.4em;
+}
+
+/* ---- phones -------------------------------------------------------------------------------- */
+
+@media screen and (max-width: 1000px) {
+  /* one drawer more than ST (the agent panel): the icons shrink with the screen so all of them fit */
+  #top-settings-holder > .drawer {
+    min-width: 0;
+  }
+  #top-settings-holder .drawer-icon {
+    font-size: min(var(--topBarIconSize), calc(100dvw / 14));
+    padding: 1px 0;
+  }
+}
+
+/* world info explorer on a touch screen: finger-sized rows; a long press is the menu, not the system's */
+@media (pointer: coarse) {
+  .mt-wi-item {
+    height: 38px;
+  }
+  .mt-wi-tree-row {
+    padding-block: 8px;
+  }
+  .mt-wi-item,
+  .mt-wi-tree-row {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+@media screen and (max-width: 1000px) {
+  /* an open entry gets the drawer: the active books and the global settings above step aside */
+  #wi-holder:has(.mt-wi-explorer.entry-open) #wiTopBlock,
+  #wi-holder:has(.mt-wi-explorer.entry-open) #world_popup > hr {
+    display: none;
+  }
+  .mt-wi-explorer.entry-open {
+    height: calc(100dvh - 180px);
+  }
+}
+/* a narrow explorer: the path gets a row of its own below the buttons and the search box */
+@container wi-explorer (max-width: 480px) {
+  .mt-wi-addressbar {
+    flex-wrap: wrap;
+  }
+  .mt-wi-search {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .mt-wi-crumbs {
+    order: 1;
+    flex-basis: 100%;
+  }
+  /* the whole path again: the row has room for it */
+  .mt-wi-crumb:not(.current),
+  .mt-wi-crumb-sep {
+    display: block;
+  }
+  .mt-wi-crumb.current {
+    max-width: 60%;
+  }
+}
+/* a narrow entry page: two fields a row; keywords, folder, groups, filters and the content across */
+@container wi-list (max-width: 520px) {
+  .mt-wi-page .flex-container:has(> .world_entry_form_control),
+  .mt-wi-page .world_entry_edit > .flex-container.flexGap10 {
+    flex-wrap: wrap;
+  }
+  .mt-wi-page .world_entry_form_control,
+  .mt-wi-page .world_entry_edit > .flex-container.flexGap10 > div {
+    flex: 1 1 calc(50% - 10px);
+    min-width: 0;
+  }
+  .mt-wi-page .world_entry_form_control :is(select, input:not([type='checkbox'])) {
+    width: 100%;
+  }
+  .mt-wi-page .keyprimary,
+  .mt-wi-page .keysecondary,
+  .mt-wi-page .mt-wi-folder-field,
+  .mt-wi-page .world_entry_thin_controls .world_entry_form_control,
+  .mt-wi-page .world_entry_edit > .flex-container.flexGap10 > .flex4 {
+    flex-basis: 100%;
+  }
+  /* the content's label and counts, then the recursion checks, above the text */
+  .mt-wi-page .world_entry_thin_controls label > small > span {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .mt-wi-page .world_entry_thin_controls label > small > span > .flex-container {
+    flex-basis: 100%;
+  }
+}
+@media screen and (max-width: 1000px) {
+  /* a chat file's long name keeps to one line */
+  .select_chat_block_wrapper .select_chat_block {
+    text-align: left;
+  }
+  .select_chat_block > .flex-container {
+    min-width: 0;
+  }
+  .mt-chat-file-name {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    min-width: 0;
+  }
+  .mt-chat-file-name small {
+    flex-shrink: 0;
+  }
 }

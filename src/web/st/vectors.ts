@@ -8,11 +8,14 @@
  *   ST's `vectors_rearrangeChat` interceptor.
  * - World Info: entries set to "vectorized" (or all, if enabled) are embedded per book, and the ones
  *   most similar to the latest messages are force-activated for the generation.
+ * - Files: each Data Bank file and each file attached to a message is embedded into its own
+ *   collection (`file_<hash of its URL>`). The Data Bank chunks most similar to the latest messages go
+ *   into the prompt as one extension prompt (`4_vectors_data_bank`); a large attached file is replaced
+ *   in this prompt by its most similar chunks.
  *
  * Settings live in `extension_settings.vectors` with ST's field names, so imported settings carry
  * over. Vectors are stored and embedded by the server (src/server/vectors.ts, ST's /api/vector).
- * myTavern has no Data Bank or file attachments, so the file options of ST's extension are absent;
- * the summary uses the main API or a connection of its own (no Extras or WebLLM).
+ * The summary uses the main API or a connection of its own (no Extras or WebLLM).
  */
 import { st, extensionSettings } from './state';
 import { eventSource, event_types } from './bus';
@@ -24,9 +27,13 @@ import { api } from '../api';
 import { postProcess, type PostProcessing } from '@core/prompt/postprocess';
 import { COMPLETION_SOURCES, type InlineConnection } from '@core/llm/connections';
 import { t } from '../i18n';
+import { trimToEndSentence, trimToStartSentence } from '@core/stscript-values';
+import { getDataBankAttachments, getDataBankAttachmentsForSource, getFileAttachment } from './data-bank';
+import { slashCommandReturnHelper } from './slash-return';
 
 export const VECTORS = 'vectors';
 export const EXTENSION_PROMPT_TAG = '3_vectors';
+export const EXTENSION_PROMPT_TAG_DB = '4_vectors_data_bank';
 
 const toast = (kind: 'info' | 'success' | 'warning' | 'error', text: string, title = t('Vector Storage')) => (window as any).toastr?.[kind]?.(text, title);
 
@@ -77,6 +84,24 @@ export interface VectorSettings {
   enabled_world_info: boolean;
   enabled_for_all: boolean;
   max_entries: number;
+  // files
+  enabled_files: boolean;
+  translate_files: boolean;
+  /** message attachments: size (KB) above which a file is chunked and retrieved */
+  size_threshold: number;
+  chunk_size: number;
+  chunk_count: number;
+  overlap_percent: number;
+  only_custom_boundary: boolean;
+  // Data Bank
+  size_threshold_db: number;
+  chunk_size_db: number;
+  chunk_count_db: number;
+  overlap_percent_db: number;
+  file_template_db: string;
+  file_position_db: number;
+  file_depth_db: number;
+  file_depth_role_db: number;
 }
 
 export const DEFAULT_SETTINGS: VectorSettings = {
@@ -122,6 +147,21 @@ export const DEFAULT_SETTINGS: VectorSettings = {
   enabled_world_info: false,
   enabled_for_all: false,
   max_entries: 5,
+  enabled_files: false,
+  translate_files: false,
+  size_threshold: 10,
+  chunk_size: 5000,
+  chunk_count: 2,
+  overlap_percent: 0,
+  only_custom_boundary: false,
+  size_threshold_db: 5,
+  chunk_size_db: 2500,
+  chunk_count_db: 5,
+  overlap_percent_db: 0,
+  file_template_db: 'Related information:\n{{text}}',
+  file_position_db: 0,
+  file_depth_db: 4,
+  file_depth_role_db: 0,
 };
 
 /** Sources myTavern embeds with, as ST names them. */
@@ -476,7 +516,7 @@ function onChatEvent(): void {
 // ---- prompt (ST rearrangeChat) ------------------------------------------------------------------------
 
 /** ST getQueryText: the latest `query` messages, newest first. */
-async function getQueryText(chat: ChatMessage[], initiator: 'chat' | 'world-info'): Promise<string> {
+async function getQueryText(chat: ChatMessage[], initiator: 'file' | 'chat' | 'world-info'): Promise<string> {
   const s = vectorSettings();
   const hashed = chat
     .map((m, index) => { const text = substitute(String(m.mes ?? '').trim()); return { text, hash: getStringHash(text), index }; })
@@ -521,6 +561,8 @@ export async function rearrangeChat(chat: ChatMessage[], _contextSize: number, _
     if (type === 'quiet') return;
     const s = vectorSettings();
     session.setExtensionPrompt(EXTENSION_PROMPT_TAG, '', s.position, s.depth, s.include_wi, s.depth_role);
+    session.setExtensionPrompt(EXTENSION_PROMPT_TAG_DB, '', s.file_position_db, s.file_depth_db, s.include_wi, s.file_depth_role_db);
+    if (s.enabled_files) await processFiles(chat);
     if (s.enabled_world_info) await activateWorldInfo(chat);
     if (!s.enabled_chats) return;
     const id = chatId();
@@ -612,6 +654,220 @@ async function activateWorldInfo(chat: ChatMessage[]): Promise<void> {
   await eventSource.emit(event_types.WORLDINFO_FORCE_ACTIVATE, hits);
 }
 
+// ---- files and the Data Bank (ST processFiles, ingestDataBankAttachments, vectorizeFile) ----------------
+
+interface FileAttachment { url: string; name: string; size: number; text?: string; created?: number }
+
+/** ST getFileCollectionId */
+export const getFileCollectionId = (fileUrl: string) => `file_${getStringHash(fileUrl)}`;
+
+/** ST processFiles: Data Bank chunks into the prompt, large message attachments replaced by their relevant chunks. */
+async function processFiles(chat: ChatMessage[]): Promise<void> {
+  try {
+    const s = vectorSettings();
+    if (!s.enabled_files) return;
+    const dataBankCollectionIds = await ingestDataBankAttachments();
+    if (dataBankCollectionIds.length) {
+      const queryText = await getQueryText(chat, 'file');
+      await injectDataBankChunks(queryText, dataBankCollectionIds);
+    }
+    for (let i = 0; i < chat.length; i++) {
+      const message = chat[i];
+      const files = (Array.isArray(message?.extra?.files) ? message.extra.files : []) as FileAttachment[];
+      if (!files.length) continue;
+      // the files' text goes before the message when the prompt is built (ST appendFileContent)
+      const texts = await Promise.all(files.map(async f => (typeof f.text === 'string' ? f.text : f.url ? String(await getFileAttachment(f.url) ?? '') : '')));
+      const allFileText = texts.filter(Boolean).join('\n\n').trim();
+      // Convert kilobytes to string length
+      if (allFileText.length < s.size_threshold * 1024) continue;
+
+      const queryText = await getQueryText(chat, 'file');
+      const retrieved: FileAttachment[] = [];
+      for (const [k, file] of files.entries()) {
+        const collectionId = getFileCollectionId(file.url);
+        const hashesInCollection = await getSavedHashes(collectionId);
+        let fileChunks = '';
+        if (hashesInCollection.length || (texts[k] && await vectorizeFile(texts[k], file.name, collectionId, s.chunk_size, s.overlap_percent))) {
+          fileChunks = await retrieveFileChunks(queryText, collectionId);
+        }
+        retrieved.push({ ...file, text: fileChunks });
+      }
+      // this prompt's copy of the message carries the chunks in place of the files' text
+      chat[i] = { ...message, extra: { ...message.extra, files: retrieved } };
+    }
+  } catch (error) {
+    console.error('Vectors: Failed to retrieve files', error);
+  }
+}
+
+/** ST ingestDataBankAttachments: embed the enabled Data Bank files not embedded yet; returns their collection ids. */
+export async function ingestDataBankAttachments(source?: string): Promise<string[]> {
+  const s = vectorSettings();
+  // Exclude disabled files
+  const dataBank: FileAttachment[] = source ? getDataBankAttachmentsForSource(source, false) : getDataBankAttachments(false);
+  const dataBankCollectionIds: string[] = [];
+  for (const file of dataBank) {
+    const collectionId = getFileCollectionId(file.url);
+    const hashesInCollection = await getSavedHashes(collectionId);
+    dataBankCollectionIds.push(collectionId);
+    if (hashesInCollection.length) continue;
+    const fileText = String(await getFileAttachment(file.url) ?? '');
+    console.log(`Vectors: Retrieved file ${file.name} from Data Bank`);
+    // Use chunk size from settings if file is larger than threshold
+    const chunkSize = file.size > s.size_threshold_db * 1024 ? s.chunk_size_db : -1;
+    await vectorizeFile(fileText, file.name, collectionId, chunkSize, s.overlap_percent_db);
+  }
+  return dataBankCollectionIds;
+}
+
+function collectionsText(queryResults: Record<string, QueryResult>): string {
+  let textResult = '';
+  for (const collectionId in queryResults) {
+    const metadata = queryResults[collectionId].metadata?.filter(x => x.text)?.sort((a, b) => a.index - b.index)?.map(x => x.text)?.filter(onlyUnique) || [];
+    textResult += metadata.join('\n') + '\n\n';
+  }
+  return textResult;
+}
+
+/** ST injectDataBankChunks */
+async function injectDataBankChunks(queryText: string, collectionIds: string[]): Promise<void> {
+  try {
+    const s = vectorSettings();
+    const queryResults = await memoized(`db|${collectionIds.join(',')}|${settingsKey()}|${s.chunk_count_db}|${queryText}`, () => queryMultipleCollections(collectionIds, queryText, s.chunk_count_db, s.score_threshold));
+    console.debug(`Vectors: Retrieved ${collectionIds.length} Data Bank collections`, queryResults);
+    const textResult = collectionsText(queryResults);
+    if (!textResult) {
+      console.debug('Vectors: No Data Bank chunks found');
+      return;
+    }
+    const insertedText = substitute(s.file_template_db.replace(/\{\{text\}\}/gi, () => textResult));
+    st.session?.setExtensionPrompt(EXTENSION_PROMPT_TAG_DB, insertedText, s.file_position_db, s.file_depth_db, s.include_wi, s.file_depth_role_db);
+  } catch (error) {
+    console.error('Vectors: Failed to insert Data Bank chunks', error);
+  }
+}
+
+/** ST retrieveFileChunks */
+async function retrieveFileChunks(queryText: string, collectionId: string): Promise<string> {
+  const s = vectorSettings();
+  const queryResults = await memoized(`file|${collectionId}|${settingsKey()}|${s.chunk_count}|${queryText}`, () => queryCollection(collectionId, queryText, s.chunk_count));
+  console.debug(`Vectors: Retrieved ${queryResults.hashes.length} file chunks for collection ${collectionId}`, queryResults);
+  return queryResults.metadata.filter(x => x.text).sort((a, b) => a.index - b.index).map(x => x.text).filter(onlyUnique).join('\n');
+}
+
+/** ST overlapChunks: each chunk with half the overlap from its neighbours, trimmed to sentence boundaries. */
+function overlapChunks(chunk: string, index: number, chunks: string[], overlapSize: number): string {
+  const halfOverlap = Math.floor(overlapSize / 2);
+  const nextChunk = chunks[index + 1];
+  const prevChunk = chunks[index - 1];
+  const nextOverlap = (nextChunk ? trimToEndSentence(nextChunk.substring(0, halfOverlap)) : '') || '';
+  const prevOverlap = (prevChunk ? trimToStartSentence(prevChunk.substring(prevChunk.length - halfOverlap)) : '') || '';
+  return [prevOverlap, chunk, nextOverlap].filter(x => x).join(' ');
+}
+
+/** ST vectorizeFile: split a file into chunks (with overlap) and embed them into its collection. */
+export async function vectorizeFile(fileText: string, fileName: string, collectionId: string, chunkSize: number, overlapPercent: number): Promise<boolean> {
+  const toastr = (window as any).toastr;
+  let notice: any = null;
+  try {
+    const s = vectorSettings();
+    const translate = (globalThis as any).translate;
+    if (s.translate_files && typeof translate === 'function') {
+      console.log(`Vectors: Translating file ${fileName} to English...`);
+      fileText = await translate(fileText, 'en');
+    }
+    const size = batchSize();
+    const toastBody = $('<span>').text(t('This may take a while. Please wait...'));
+    const escapedName = $('<span>').text(fileName).html();
+    notice = toastr?.info(toastBody, t`Ingesting file ${escapedName}`, { closeButton: false, escapeHtml: false, timeOut: 0, extendedTimeOut: 0 });
+    const overlapSize = Math.round(chunkSize * overlapPercent / 100);
+    // Overlap should not be included in chunk size. It will be later compensated by overlapChunks
+    chunkSize = overlapSize > 0 ? chunkSize - overlapSize : chunkSize;
+    const applyOverlap = (x: string, y: number, z: string[]) => (overlapSize > 0 ? overlapChunks(x, y, z, overlapSize) : x);
+    const chunks = s.only_custom_boundary && s.force_chunk_delimiter
+      ? fileText.split(s.force_chunk_delimiter).map(applyOverlap)
+      : splitRecursive(fileText, chunkSize, chunkDelimiters()).map(applyOverlap);
+    console.debug(`Vectors: Split file ${fileName} into ${chunks.length} chunks with ${overlapPercent}% overlap`, chunks);
+    const items = chunks.map((chunk, index) => ({ hash: getStringHash(chunk), text: chunk, index }));
+    for (let i = 0; i < items.length; i += size) {
+      toastBody.text(t`${i}/${items.length} (${Math.round((i / items.length) * 100)}%) chunks processed`);
+      await insertVectorItems(collectionId, items.slice(i, i + size));
+    }
+    invalidateQueries();
+    if (notice) toastr.clear(notice);
+    console.log(`Vectors: Inserted ${chunks.length} vector items for file ${fileName} into ${collectionId}`);
+    return true;
+  } catch (error) {
+    if (notice) toastr.clear(notice);
+    toastr?.error(errorText(error), t('Failed to vectorize file'), { preventDuplicates: true });
+    console.error('Vectors: Failed to vectorize file', error);
+    return false;
+  }
+}
+
+/** ST purgeFileVectorIndex */
+export async function purgeFileVectorIndex(fileUrl: string): Promise<void> {
+  try {
+    if (!vectorSettings().enabled_files) return;
+    console.log(`Vectors: Purging file vector index for ${fileUrl}`);
+    const collectionId = getFileCollectionId(fileUrl);
+    await purgeVectorIndex(collectionId);
+    invalidateQueries();
+    console.log(`Vectors: Purged vector index for collection ${collectionId}`);
+  } catch (error) {
+    console.error('Vectors: Failed to purge file', error);
+  }
+}
+
+/** The Data Bank's files and the open chat's attached files. */
+function allFiles(): { dataBank: FileAttachment[]; chatAttachments: FileAttachment[] } {
+  const dataBank: FileAttachment[] = getDataBankAttachments();
+  const chatAttachments: FileAttachment[] = (st.session?.messages ?? []).filter(x => Array.isArray(x.extra?.files)).flatMap(x => x.extra!.files as FileAttachment[]);
+  return { dataBank, chatAttachments };
+}
+
+/** ST onVectorizeAllFilesClick */
+export async function vectorizeAllFiles(): Promise<void> {
+  try {
+    const s = vectorSettings();
+    const { dataBank, chatAttachments } = allFiles();
+    const chunkSizeOf = (file: FileAttachment) => {
+      if (chatAttachments.includes(file)) return file.size > s.size_threshold * 1024 ? s.chunk_size : -1;
+      if (dataBank.includes(file)) return file.size > s.size_threshold_db * 1024 ? s.chunk_size_db : -1;
+      return -1;
+    };
+    const overlapOf = (file: FileAttachment) => (chatAttachments.includes(file) ? s.overlap_percent : dataBank.includes(file) ? s.overlap_percent_db : 0);
+    let allSuccess = true;
+    for (const file of [...dataBank, ...chatAttachments]) {
+      const text = String(await getFileAttachment(file.url) ?? '');
+      const collectionId = getFileCollectionId(file.url);
+      const hashes = await getSavedHashes(collectionId);
+      if (hashes.length) {
+        console.log(`Vectors: File ${file.name} is already vectorized`);
+        continue;
+      }
+      if (!await vectorizeFile(text, file.name, collectionId, chunkSizeOf(file), overlapOf(file))) allSuccess = false;
+    }
+    if (allSuccess) toast('success', t('All files vectorized'), t('Vectorization successful'));
+    else toast('warning', t('Some files failed to vectorize. Check browser console for more details.'));
+  } catch (error) {
+    console.error('Vectors: Failed to vectorize all files', error);
+    toast('error', t('Failed to vectorize all files'), t('Vectorization failed'));
+  }
+}
+
+/** ST onPurgeFilesClick */
+export async function purgeAllFiles(): Promise<void> {
+  try {
+    const { dataBank, chatAttachments } = allFiles();
+    for (const file of [...dataBank, ...chatAttachments]) await purgeFileVectorIndex(file.url);
+    toast('success', t('All files purged'), t('Purge successful'));
+  } catch (error) {
+    console.error('Vectors: Failed to purge all files', error);
+    toast('error', t('Failed to purge all files'), t('Purge failed'));
+  }
+}
+
 // ---- stats & purge -----------------------------------------------------------------------------------
 
 export async function purgeChat(): Promise<void> {
@@ -654,7 +910,7 @@ export async function viewStats(): Promise<void> {
   }
 }
 
-// ---- slash commands (ST's, without the Data Bank ones) ------------------------------------------------
+// ---- slash commands (ST's) ---------------------------------------------------------------------------
 
 function installSlashCommands(): void {
   const numberSetting = (name: string, key: 'score_threshold' | 'query' | 'max_entries', valid: (n: number) => boolean, warning: string) =>
@@ -669,7 +925,7 @@ function installSlashCommands(): void {
   numberSetting('vector-threshold', 'score_threshold', n => n >= 0 && n <= 1, t('The score threshold must be a number from 0 to 1'));
   numberSetting('vector-query', 'query', n => n > 0, t('Query messages must be greater than 0'));
   numberSetting('vector-max-entries', 'max_entries', n => n > 0, t('Max entries must be greater than 0'));
-  const boolSetting = (name: string, key: 'enabled_chats' | 'enabled_world_info') =>
+  const boolSetting = (name: string, key: 'enabled_chats' | 'enabled_world_info' | 'enabled_files') =>
     registerSlashCommand(name, (_args, value) => {
       const raw = String(value ?? '').trim();
       if (raw) saveVectorSettings({ [key]: /^(true|on|yes|1)$/i.test(raw) });
@@ -677,7 +933,33 @@ function installSlashCommands(): void {
     });
   boolSetting('vector-chats-state', 'enabled_chats');
   boolSetting('vector-worldinfo-state', 'enabled_world_info');
-  registerSlashCommand('vector-files-state', () => 'false');
+  boolSetting('vector-files-state', 'enabled_files');
+
+  registerSlashCommand('db-ingest', async () => {
+    await ingestDataBankAttachments();
+    return '';
+  }, ['databank-ingest', 'data-bank-ingest']);
+  registerSlashCommand('db-purge', async () => {
+    for (const file of getDataBankAttachments() as FileAttachment[]) await purgeFileVectorIndex(file.url);
+    return '';
+  }, ['databank-purge', 'data-bank-purge']);
+  registerSlashCommand('db-search', async (args, query) => {
+    const s = vectorSettings();
+    const clampScore = (v: number) => (Number.isNaN(v) ? null : Math.min(1, Math.max(0, v)));
+    const threshold = clampScore(Number(args?.threshold ?? s.score_threshold));
+    const validateCount = (v: number) => (Number.isNaN(v) || !Number.isInteger(v) || v < 1 ? null : v);
+    const count = validateCount(Number(args?.count)) ?? s.chunk_count_db;
+    const source = String(args?.source ?? '');
+    const attachments: FileAttachment[] = source ? getDataBankAttachmentsForSource(source, false) : getDataBankAttachments(false);
+    const collectionIds = await ingestDataBankAttachments(String(source));
+    const queryResults = await queryMultipleCollections(collectionIds, String(query), count, threshold as number);
+    const urls = Object.keys(queryResults)
+      .map(x => attachments.find(y => getFileCollectionId(y.url) === x))
+      .filter((x): x is FileAttachment => !!x)
+      .map(x => x.url);
+    if (args.return === 'chunks') return collectionsText(queryResults);
+    return slashCommandReturnHelper.doReturn(args.return ?? 'object', urls, { objectToStringFunc: (list: string[]) => list.join('\n') });
+  }, ['databank-search', 'data-bank-search']);
 }
 
 // ---- install ---------------------------------------------------------------------------------------------
@@ -694,5 +976,6 @@ export function installVectors(): void {
   eventSource.on(event_types.CHAT_CHANGED, () => { invalidateQueries(); onChatEvent(); });
   eventSource.on(event_types.CHAT_DELETED, (name: string) => { if (vectorSettings().enabled_chats && name) void purgeVectorIndex(String(name)).catch(() => {}); });
   eventSource.on(event_types.GROUP_CHAT_DELETED, (name: string) => { if (vectorSettings().enabled_chats && name) void purgeVectorIndex(String(name)).catch(() => {}); });
+  eventSource.on(event_types.FILE_ATTACHMENT_DELETED, (url: string) => purgeFileVectorIndex(String(url)));
   installSlashCommands();
 }

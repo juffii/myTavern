@@ -12,7 +12,7 @@ import * as css from '@adobe/css-tools';
 import hljs from 'highlight.js/lib/common';
 import { RegexPlacement } from '@core/st/types';
 import { chatDepths } from '@core/st/history';
-import { st, chat, powerUser, extensionSettings } from './state';
+import { st, chat, powerUser } from './state';
 import { copyText, escapeHtml, escapeRegex } from './util';
 import { MessageFormatter, setMessageFormatting } from './message-formatter';
 import { t } from '../i18n';
@@ -319,15 +319,9 @@ export function getMessageTextHTML(message: any, messageId: number): string {
   return messageFormatting(message.extra?.display_text || message.mes, message.name, !!message.is_system, !!message.is_user, messageId, overrides, false);
 }
 
-/** Tavern Helper: a code block holding a front-end page */
-export function isFrontend(content: string): boolean {
-  return ['html>', '<head>', '<body'].some(tag => content.includes(tag));
-}
-
 export function highlightCode(element: HTMLElement): void {
-  // TH "取消前端代码高亮": front-end blocks become iframes, highlighting them is wasted work
-  const skipFrontend = extensionSettings().tavern_helper?.render?.optimize_hljs !== false;
-  if (element.classList.contains('hljs') || (skipFrontend && isFrontend(element.textContent ?? ''))) return;
+  // already highlighted (Tavern Helper's "don't highlight frontend code" wraps hljs.highlightElement itself)
+  if (element.classList.contains('hljs')) return;
   try {
     hljs.highlightElement(element);
   } catch { /* unknown language */ }

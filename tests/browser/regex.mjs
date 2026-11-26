@@ -31,7 +31,7 @@ try {
   });
   const bootstrap = await fetch(`${url}/api/bootstrap`).then(r => r.json());
   assert.equal(path.resolve(bootstrap.st.dir), stDir, 'Only fixture data may be modified');
-  const avatar = bootstrap.characters[0].avatar;
+  const avatar = bootstrap.characters.find(c => c.name === 'RegexTest').avatar;
   const script = (id, patch = {}) => normalizeRegexScript({ id, scriptName: id, findRegex: '/Hello/g', replaceString: 'Welcome', placement: [2], markdownOnly: true, ...patch });
   await fetch(`${url}/api/settings`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
@@ -49,7 +49,7 @@ try {
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto(url);
   await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
-  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(0));
+  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(window.SillyTavern.getContext().characters.findIndex(c => c.name === 'RegexTest')));
   await page.locator('#extensions-settings-button .drawer-toggle').click();
   await page.locator('#regex_container > .inline-drawer > .inline-drawer-toggle').click();
   const panel = page.locator('.mt-regex-panel');
@@ -157,7 +157,7 @@ try {
   // Refresh restores saved global, preset and character scripts and switch presets.
   await page.reload();
   await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
-  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(0));
+  await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(window.SillyTavern.getContext().characters.findIndex(c => c.name === 'RegexTest')));
   await page.locator('#extensions-settings-button .drawer-toggle').click();
   await page.locator('#regex_container > .inline-drawer > .inline-drawer-toggle').click();
   await settled();

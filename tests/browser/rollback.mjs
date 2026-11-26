@@ -44,7 +44,7 @@ try {
   await page.goto(url);
   await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
   await page.evaluate(async () => {
-    await window.SillyTavern.getContext().selectCharacterById(0);
+    await window.SillyTavern.getContext().selectCharacterById(window.SillyTavern.getContext().characters.findIndex(c => c.name === 'RollbackTest'));
     const ctx = window.SillyTavern.getContext();
     ctx.chat.splice(1);
     ctx.chatMetadata.variables = {};
@@ -136,13 +136,16 @@ try {
   await rollbackDialog.waitFor();
   await rollbackDialog.locator('.popup-button-ok').click();
   // the branch is open once its own messages are there (between the two chats, none is open)
-  await page.waitForFunction(() => { const c = window.SillyTavern.getContext(); return c.getCurrentChatId()?.startsWith('Branch #') && c.chat.length > 0; }, null, { timeout: 30000 });
+  // named as ST 1.19 names branches: "<chat> - Branch #N"
+  await page.waitForFunction(file => { const c = window.SillyTavern.getContext(); return c.getCurrentChatId() === `${file} - Branch #1` && c.chat.length > 0; }, before.file, { timeout: 30000 });
+  assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.main_chat), before.file, 'the branch links back to its chat');
   assert.equal(await lore(), 'CHANGED_3');
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chat.length), at + 1);
   assert.equal(await todo(), 3);
   const original = await fetch(`${url}/api/chats/${encodeURIComponent('RollbackTest.png')}/${encodeURIComponent(before.file)}`).then(r => r.json());
   assert.equal(original.messages.length, before.length);
   assert.equal(original.header.chat_metadata.variables.todo, 4);
+  assert.deepEqual(original.messages[at].extra.branches, [`${before.file} - Branch #1`], 'the message records its branch, as ST does');
 
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true }));

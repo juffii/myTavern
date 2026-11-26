@@ -1,5 +1,6 @@
 /**
- * Refresh the files myTavern takes from a SillyTavern release: its stylesheets, the images and sounds
+ * Refresh the files myTavern takes from a SillyTavern release: its stylesheets, the HTML templates of the
+ * built-in extensions ported from its code (Data Bank), the images and sounds
  * they and the UI use, the zh-cn / zh-tw locales, the export names of ST's modules (for third-party
  * extensions), ST's lib.js and constants.js, the model lists of its connection panel, and the default
  * chat completion preset ST gives every new user.
@@ -30,7 +31,7 @@ const ENTRY = [
   'style.css', 'css/jquery-ui.min.css', 'css/st-tailwind.css', 'css/toggle-dependent.css', 'css/world-info.css', 'css/extensions-panel.css',
   'css/mobile-styles.css', 'css/macros.css', 'css/file-form.css', 'css/popup.css', 'css/promptmanager.css', 'css/tags.css', 'css/animations.css',
   'css/scrollable-button.css', 'css/streaming-display.css', 'css/backgrounds.css', 'css/select2-overrides.css',
-  'scripts/extensions/quick-reply/style.css', 'scripts/extensions/regex/style.css',
+  'scripts/extensions/quick-reply/style.css', 'scripts/extensions/regex/style.css', 'scripts/extensions/attachments/style.css',
 ];
 /** imports of files ST serves from elsewhere, and where they go */
 const MOVED: Record<string, string> = { '/lib/dialog-polyfill.css': 'css/dialog-polyfill.css' };
@@ -63,6 +64,17 @@ for (const entry of ENTRY) copyStyle(entry);
 // ---- images and sounds at ST's URLs (public/) ----------------------------------------------------------
 for (const image of images) write(path.join(root, 'public/img', image), fs.readFileSync(path.join(pub, 'img', image)));
 write(path.join(root, 'public/sounds/message.mp3'), fs.readFileSync(path.join(pub, 'sounds/message.mp3')));
+// the tab icon, which style.css also shows at /favicon.ico
+write(path.join(root, 'public/favicon.ico'), fs.readFileSync(path.join(pub, 'favicon.ico')));
+// the HTML templates of the built-in extensions myTavern ports from ST's own code (served at ST's URLs)
+// (Image Generation's index.js is myTavern's copy of ST's: it is not refreshed from here)
+for (const ext of ['attachments', 'stable-diffusion']) {
+  const dir = path.join(pub, 'scripts/extensions', ext);
+  for (const file of fs.readdirSync(dir).filter(f => f.endsWith('.html'))) write(path.join(root, 'public/scripts/extensions', ext, file), fs.readFileSync(path.join(dir, file)));
+}
+write(path.join(root, 'public/scripts/extensions/stable-diffusion/style.css'), fs.readFileSync(path.join(pub, 'scripts/extensions/stable-diffusion/style.css')));
+// ST's own templates for the parts of ST myTavern ports (prompt itemization, the API key manager)
+for (const file of ['itemizationChat.html', 'itemizationText.html', 'secretKeyManager.html', 'secretKeyManagerListItem.html']) write(path.join(root, 'public/scripts/templates', file), fs.readFileSync(path.join(pub, 'scripts/templates', file)));
 
 // ---- locales: the languages myTavern has its own strings for -----------------------------------------
 const languages = fs.readdirSync(path.join(root, 'src/web/strings')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5));
@@ -92,6 +104,8 @@ write(path.join(serverST, 'modules.json'), JSON.stringify({ version, modules }) 
 write(path.join(serverST, 'lib.js'), read(path.join(pub, 'lib.js')));
 write(path.join(serverST, 'constants.js'), read(path.join(pub, 'scripts/constants.js')));
 write(path.join(serverST, 'default-preset.json'), read(path.join(st, 'default/content/presets/openai/Default.json')));
+// ComfyUI workflows ST puts in a new user's user/workflows
+for (const file of ['Default_Comfy_Workflow.json', 'Char_Avatar_Comfy_Workflow.json']) write(path.join(serverST, 'workflows', file), read(path.join(st, 'default/content', file)));
 
 // model choices of ST's connection panel, with their labels and order
 const html = read(path.join(pub, 'index.html'));

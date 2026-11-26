@@ -92,6 +92,7 @@ export async function generateGroup(session: ChatSession, id: string, type: Gene
         const card = await getCharacterFull(avatar); st.character = card; st.thisChid = st.characters.findIndex(c => c.avatar === avatar);
         await configureSessionCharacter(session, await joinedCard(group, card, session));
         session.config.messageAvatar = avatar; session.config.generationId = batch;
+        await eventSource.emit(event_types.GROUP_MEMBER_DRAFTED, st.thisChid);
         const start = session.messages.length;
         out = await session.generate(type === 'regenerate' ? 'normal' : type, { ...opts, groupSingle: true, userInput: '', signal: controller.signal });
         const index = session.messages.length > start ? session.messages.length - 1 : type === 'swipe' || type === 'continue' ? session.messages.length - 1 : -1;

@@ -109,13 +109,63 @@ const EMPTY: any[] = [];
 export const chat = (): any[] => (promptState.session?.messages as any[]) ?? EMPTY;
 export const chatMetadata = (): Record<string, any> => (promptState.session?.header.chat_metadata as any) ?? {};
 
+/**
+ * ST extensions.js `extension_settings` defaults: the saved settings are laid over these, so built-in
+ * extensions find their objects (`extension_settings.sd.character_prompts`, …). Left out are the keys
+ * myTavern keeps its own way (regex, connection profiles, expressions, vectors, variables).
+ */
+const ST_EXTENSION_DEFAULTS = (): Record<string, any> => ({
+  apiUrl: 'http://localhost:5100',
+  apiKey: '',
+  autoConnect: false,
+  notifyUpdates: false,
+  disabledExtensions: [],
+  expressionOverrides: [],
+  memory: {},
+  note: { default: '', chara: [], wiAddition: [] },
+  caption: { refine_mode: false },
+  dice: {},
+  tts: {},
+  sd: { prompts: {}, character_prompts: {}, character_negative_prompts: {} },
+  chromadb: {},
+  translate: {},
+  objective: {},
+  quickReply: {},
+  randomizer: { controls: [], fluctuation: 0.1, enabled: false },
+  speech_recognition: {},
+  rvc: {},
+  hypebot: {},
+  attachments: [],
+  character_attachments: {},
+  disabled_attachments: [],
+  gallery: { folders: {}, sort: 'dateAsc' },
+});
+const withDefaults = new WeakSet<object>();
+
 export const extensionSettings = (): Record<string, any> => {
   const s = promptState.settings;
   if (!s) return {};
   s.extensionSettings ??= {};
-  s.extensionSettings.variables ??= { global: {} };
-  s.extensionSettings.variables.global ??= {};
-  return s.extensionSettings;
+  const ext = s.extensionSettings;
+  if (!withDefaults.has(ext)) {
+    withDefaults.add(ext);
+    for (const [key, value] of Object.entries(ST_EXTENSION_DEFAULTS())) if (!(key in ext)) ext[key] = value;
+  }
+  ext.variables ??= { global: {} };
+  ext.variables.global ??= {};
+  // ST keeps the global regex scripts in extension_settings.regex; myTavern saves them as `regex` in its
+  // settings. Not enumerable, so saving extension_settings doesn't copy them there.
+  if (!Object.getOwnPropertyDescriptor(ext, 'regex')?.get) {
+    if (Array.isArray(ext.regex) && !Array.isArray(s.regex)) s.regex = ext.regex;
+    delete ext.regex;
+    Object.defineProperty(ext, 'regex', {
+      configurable: true,
+      enumerable: false,
+      get: () => (Array.isArray(s.regex) ? s.regex : (s.regex = [])),
+      set: (value: unknown) => { s.regex = Array.isArray(value) ? value : []; },
+    });
+  }
+  return ext;
 };
 
 export const powerUser = (): Record<string, any> => st.settings?.powerUser ?? {};
@@ -155,7 +205,7 @@ export function shallowCharacter(c: CharacterSummary): STCharacter {
 /** ST characters entry for a fully loaded character */
 export function fullCharacter(c: Character, chatFile?: string): STCharacter {
   const d = c.data;
-  return {
+  const entry: STCharacter = {
     name: c.name,
     avatar: c.avatar,
     chat: chatFile ?? c.chat ?? '',
@@ -174,17 +224,40 @@ export function fullCharacter(c: Character, chatFile?: string): STCharacter {
     data: d,
     shallow: false,
   };
+  // ST's card JSON as read from the file; made when asked for, as most never read it
+  Object.defineProperty(entry, 'json_data', {
+    get() { return JSON.stringify({ ...entry, json_data: undefined }); },
+    // a plain field in ST, which extensions also write
+    set(value) { Object.defineProperty(entry, 'json_data', { value, writable: true, enumerable: false, configurable: true }); },
+    enumerable: false, configurable: true,
+  });
+  return entry;
 }
 
-/** Rebuild `characters` from the store's list, keeping full data for the open character. */
+/** The list's fields of a card (ST processCharacter's) on its `characters` entry. */
+function withListFields(entry: STCharacter, c: CharacterSummary): STCharacter {
+  return Object.assign(entry, {
+    date_added: c.date_added,
+    date_last_chat: c.dateLastChat,
+    chat_size: c.chat_size ?? 0,
+    data_size: c.data_size ?? 0,
+    create_date: c.create_date || entry.create_date,
+  });
+}
+
+/**
+ * ST getCharacters: `characters` from the store's list, every card in full as ST loads them by default
+ * (a list entry without its card stays shallow). The open card keeps its loaded entry.
+ */
 export function syncCharacters(list: CharacterSummary[]): void {
   const open = st.character;
-  const out: STCharacter[] = [];
-  for (const c of list) {
-    const prev = st.characters.find(x => x.avatar === c.avatar);
-    if (open && c.avatar === open.avatar) out.push(prev && !prev.shallow ? prev : fullCharacter(open, st.session?.file));
-    else out.push(prev && !prev.shallow ? prev : shallowCharacter(c));
-  }
+  const out = list.map(c => {
+    if (open && c.avatar === open.avatar) {
+      const prev = st.characters.find(x => x.avatar === c.avatar);
+      return withListFields(prev && !prev.shallow ? prev : fullCharacter(open, st.session?.file), c);
+    }
+    return c.card ? withListFields(fullCharacter(c.card), c) : shallowCharacter(c);
+  });
   st.characters.splice(0, st.characters.length, ...out);
   st.thisChid = open ? out.findIndex(x => x.avatar === open.avatar) : undefined;
   if (st.thisChid === -1) st.thisChid = undefined;

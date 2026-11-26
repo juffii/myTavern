@@ -1,8 +1,0 @@
-Overview and interface.md
-Runtime environment.md
-Connections and APIs.md
-Tools and permissions.md
-Extensions and expressions.md
-Context management.md
-Chats and data.md
-FAQ.md

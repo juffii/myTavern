@@ -1,0 +1,9 @@
+Managing extensions.md
+Regex.md
+Quick Replies.md
+Prompt Template/
+Tavern Helper/
+Character expressions.md
+Vector storage.md
+Image generation.md
+Context Manager.md

@@ -55,3 +55,4 @@ import 'select2/dist/css/select2.min.css';
 import './css/select2-overrides.css';
 import './extensions/quick-reply/style.css';
 import './extensions/regex/style.css';
+import './extensions/attachments/style.css';

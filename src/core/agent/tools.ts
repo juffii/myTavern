@@ -9,6 +9,11 @@ export interface AgentTool {
   displayName?: string;
   guide?: string;
   stealth?: boolean;
+  /**
+   * The call only reads (writes nothing, runs nothing for the user to undo): consecutive read-only calls of
+   * one step run at the same time. A function decides by the call's arguments.
+   */
+  readOnly?: boolean | ((args: any) => boolean);
   shouldRegister?: () => boolean | Promise<boolean>;
   formatMessage?: (args: any) => string | Promise<string>;
   run(args: any, host: ToolHost): unknown | Promise<unknown>;

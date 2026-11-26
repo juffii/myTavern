@@ -1,7 +1,7 @@
 /**
  * Page globals that SillyTavern provides and extensions rely on (`$`/`jQuery` and `toastr` come from
  * ./page-libs.ts): `_`, `YAML`, `z`, `showdown`, `DOMPurify`, `hljs`,
- * plus `SillyTavern`, `TavernHelper` and `EjsTemplate`, and ST's document-level UI behaviour
+ * plus `SillyTavern`, and ST's document-level UI behaviour
  * (inline drawers, drawer toggles) that extension settings panels depend on.
  */
 import lodash from 'lodash';
@@ -9,22 +9,26 @@ import YAML from 'yaml';
 import * as zod from 'zod';
 import showdown from 'showdown';
 import DOMPurify from 'dompurify';
+import Fuse from 'fuse.js';
+import localforage from 'localforage';
+import Handlebars from 'handlebars';
+import DiffMatchPatch from 'diff-match-patch';
+import SVGInject from '@iconfu/svg-inject';
+import moment from 'moment';
+import * as Popper from '@popperjs/core';
+import droll from 'droll';
 import { hljs, installSanitizerHooks } from './format';
 import { installSillyTavernGlobal } from './context';
-import { buildTavernHelper } from './th';
-import { demacroOnPrompt, demacroOnRender } from './th/chat';
-import { installPromptTemplate } from './ejs';
 import { installQuickReply } from './quick-reply';
 import { installContextManager } from './context-manager';
 import { installVectors } from './vectors';
 import { st } from './state';
-import { installFrontendRenderer } from './frames';
-import { installOptimize } from './th/optimize';
 import { eventSource, event_types } from './bus';
 import { bindInput, configureSlashExtensions } from './slash';
 import { installTheme } from './theme';
 import { extensionEnabled, captureLoadedExtensions } from './extensions';
 import { installSTModules } from './st-modules';
+import { installStreamingProcessor } from './streaming-processor';
 
 type W = Window & Record<string, any>;
 
@@ -39,6 +43,9 @@ export function installGlobals(): void {
   w.showdown = showdown;
   w.DOMPurify = DOMPurify;
   w.hljs = hljs;
+  // ST lib.js initLibraryShims: the libraries old extensions use as globals (kept when a page already has one)
+  const shims: Record<string, unknown> = { Fuse, localforage, Handlebars, diff_match_patch: DiffMatchPatch, SVGInject, moment, Popper, droll };
+  for (const [name, lib] of Object.entries(shims)) if (!(name in w)) w[name] = lib;
   Object.assign(w.toastr.options, {
     positionClass: 'toast-top-center',
     closeButton: false,
@@ -57,18 +64,18 @@ export function installGlobals(): void {
   installSanitizerHooks();
   installSillyTavernGlobal();
   installSTModules();
+  installStreamingProcessor();
   captureLoadedExtensions();
   configureSlashExtensions();
-  if (extensionEnabled('JS-Slash-Runner')) w.TavernHelper = buildTavernHelper();
-  if (extensionEnabled('ST-Prompt-Template')) installPromptTemplate();
-  // TH macro-likes: after the template engine (makeFirst) and before front-end iframes render
-  for (const e of [event_types.CHARACTER_MESSAGE_RENDERED, event_types.USER_MESSAGE_RENDERED, event_types.MESSAGE_UPDATED, event_types.MESSAGE_SWIPED]) {
-    if (extensionEnabled('JS-Slash-Runner')) eventSource.on(e, (id: number | string) => demacroOnRender(Number(id)));
-  }
-  if (extensionEnabled('JS-Slash-Runner')) { eventSource.on(event_types.GENERATE_AFTER_DATA, demacroOnPrompt); installFrontendRenderer(); installOptimize(); }
   if (extensionEnabled('quick-reply')) installQuickReply();
   if (extensionEnabled('context-manager')) installContextManager();
   if (extensionEnabled('vectors')) installVectors();
+  // ST script.js: the Data Bank scrapers are registered at start-up, whether or not the Data Bank is on
+  void import('./scrapers').then(m => m.initScrapers()).catch(err => console.error('[myTavern] Data Bank scrapers failed to start', err));
+  // ST initSecrets: the key state, and the key manager behind `.manage-api-keys` buttons
+  void import('./secrets').then(m => m.initSecrets()).catch(err => console.error('[myTavern] Could not read the API key state', err));
+  if (extensionEnabled('stable-diffusion')) void loadImageGeneration();
+  if (extensionEnabled('attachments')) void import('./attachments').then(m => m.init()).catch(err => console.error('[myTavern] Data Bank failed to start', err));
   // ST WorldInfoBuffer.externalActivations: entries an extension activates for the next scan
   eventSource.on(event_types.WORLDINFO_FORCE_ACTIVATE, (entries: Array<{ world?: string; uid?: number }>) => {
     for (const e of Array.isArray(entries) ? entries : []) if (e?.world && e.uid !== undefined) st.session?.forceLore(String(e.world), Number(e.uid));
@@ -120,4 +127,19 @@ function installDocumentHandlers(): void {
       this.click();
     }
   });
+}
+
+/**
+ * ST's Image Generation extension, its own code (public/scripts/extensions/stable-diffusion), loaded at
+ * ST's URL like an extension: it imports ST's modules, which myTavern provides.
+ */
+async function loadImageGeneration(): Promise<void> {
+  const base = '/scripts/extensions/stable-diffusion';
+  try {
+    if (!document.querySelector(`link[href="${base}/style.css"]`)) $('head').append(`<link rel="stylesheet" type="text/css" href="${base}/style.css">`);
+    const module = await import(/* @vite-ignore */ `${base}/index.js`);
+    await module.init();
+  } catch (err) {
+    console.error('[myTavern] Image Generation failed to start', err);
+  }
 }

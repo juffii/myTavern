@@ -33,6 +33,8 @@ export class ChatCompletionService {
       return { content: data.json_schema ? JSON.parse(content) : content, reasoning: message.reasoning_content ?? message.reasoning ?? '', ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}) };
     }
     if (!response.body) throw new Error('Missing response stream');
+    // ST resolves to the generator function (custom-request.js `return async function* streamData()`):
+    // callers iterate `generator()`, and script.js stores it as streamingProcessor.generator
     return async function* () {
       const reader = response.body!.getReader(), decoder = new TextDecoder();
       let buffer = '', text = ''; const swipes: string[] = [], state: Record<string, any> = { reasoning: '', images: [], signature: '', toolSignatures: {}, toolCalls: [] };
@@ -50,6 +52,8 @@ export class ChatCompletionService {
               const delta = choice.delta ?? choice.message ?? {}, content = typeof delta.content === 'string' ? delta.content : '';
               if (choice.index > 0) swipes[choice.index - 1] = (swipes[choice.index - 1] ?? '') + content; else text += content;
               state.reasoning += delta.reasoning_content ?? delta.reasoning ?? delta.thinking ?? '';
+              // the reasoning's signature (Claude), sent back with the message for tool calls to keep their thinking
+              if (typeof delta.signature === 'string') state.signature += delta.signature;
               for (const part of delta.tool_calls ?? []) { const call = state.toolCalls[part.index ?? 0] ??= { id: part.id, type: 'function', function: { name: '', arguments: '' } }; if (part.id) call.id = part.id; call.function.name += part.function?.name ?? ''; call.function.arguments += part.function?.arguments ?? ''; }
             }
             yield { text, swipes: [...swipes], state: { ...state }, logprobs: json.choices?.[0]?.logprobs ?? null };

@@ -28,8 +28,6 @@ const entries = [
 ];
 await data.saveWorld('Templates', { entries: Object.fromEntries(entries.map((entry, uid) => [uid, normalizeWorldEntry({ uid, constant: true, disable: true, ...entry }, uid)])) });
 for (const [folder, manifest] of Object.entries({
-  'ST-Prompt-Template': { display_name: 'Prompt Template', version: '1.17.8.1', author: 'Template Author', homePage: 'https://github.com/zonde306/ST-Prompt-Template' },
-  'JS-Slash-Runner': { display_name: 'Tavern Helper', version: '4.0', author: 'Helper Author' },
   'Unsupported': { display_name: 'Unsupported Extension', author: 'Other Author', homePage: 'javascript:alert(1)' },
 })) {
   const dir = path.join(extensionsDir, folder); fs.mkdirSync(dir, { recursive: true });
@@ -116,7 +114,7 @@ try {
   assert.equal(missing.status, 404);
   assert(!(missing.headers.get('content-type') || '').includes('text/html'));
   await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-    activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', extensionSettings: { variables: { global: {} }, disabledExtensions: ['third-party/OffExt'], EjsTemplate: { unknown_field: 'preserve', cache_hasher: 'h64ToString' } },
+    activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', extensionSettings: { variables: { global: {} }, disabledExtensions: ['third-party/OffExt'] },
   }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE to an installed Chromium browser');
@@ -126,14 +124,14 @@ try {
   await page.route('https://testingcf.jsdelivr.net/**', route => route.fulfill({ status: 200, contentType: route.request().url().endsWith('.css') ? 'text/css' : 'text/javascript', body: '' }));
   const errors = []; page.on('pageerror', error => errors.push(error.stack || String(error)));
   await page.goto(url);
-  await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0 && window.EjsTemplate);
+  await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
   // Third-party extensions load before the app is ready, through myTavern's stand-ins for ST's modules.
   await page.waitForFunction(() => window.__modern?.activated);
   assert.equal(await page.evaluate(() => window.__stOnlyRan), undefined, 'Extensions installed in SillyTavern are not loaded');
   const modern = await page.evaluate(() => { const { read, ...rest } = window.__modern; return { ...rest, initial: { ...rest.initial, chid: String(rest.initial.chid) } }; });
   assert.deepEqual(modern.initial, { length: 0, chid: 'undefined', name2: '' });
   assert.match(modern.version, /^SillyTavern:\d+\.\d+\.\d+:myTavern$/);
-  assert(modern.names.includes('third-party/JS-Slash-Runner') && modern.names.includes('third-party/ModernExt') && modern.names.includes('third-party/OffExt'), modern.names.join());
+  assert(modern.names.includes('third-party/ModernExt') && modern.names.includes('third-party/OffExt'), modern.names.join());
   assert.equal(modern.same, true);
   assert.deepEqual(modern.types, ['function', 1, 'function', 36, true, 'object', 'function', 2, 'function', 'function']);
   assert.equal(modern.hello, 'Hi World (translated)');
@@ -144,20 +142,52 @@ try {
   assert.equal(await slash('/modern-ping hi'), 'pong hi');
   assert.deepEqual(await page.evaluate(() => ({ broken: window.__brokenRan, needs: window.__needsMissingRan, off: window.__offRan })), { broken: true, needs: undefined, off: undefined });
   assert.equal(await slash('/extension-state OffExt'), 'false');
-  assert.equal(await slash('/extension-exists ST-Prompt-Template'), 'true');
+  assert.equal(await slash('/extension-exists ModernExt'), 'true');
   assert.equal(await slash('/extension-exists memory'), 'false');
+  // ST's background gallery as appearance extensions use it (NVWA Liquid Glass installs and switches
+  // its own wallpapers): list, upload a FormData body, refresh the gallery, set the global background.
+  const backgrounds = await page.evaluate(async () => {
+    const bg = await import('/scripts/backgrounds.js');
+    const c = window.SillyTavern.getContext();
+    const list = async () => (await fetch('/api/backgrounds/all', { method: 'POST', headers: c.getRequestHeaders(), body: '{}' })).json();
+    const before = await list();
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 4;
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const upload = async name => {
+      const form = new FormData(); form.append('avatar', new File([blob], name, { type: 'image/png' }));
+      const response = await fetch('/api/backgrounds/upload', { method: 'POST', headers: c.getRequestHeaders({ omitContentType: true }), body: form });
+      return [response.status, await response.text()];
+    };
+    const uploaded = await upload('Ext Wall.png'), rejected = (await upload('page.html'))[0];
+    const after = await list();
+    await bg.getBackgrounds();
+    const thumb = !!document.querySelector('#bg_menu_content .bg_example[bgfile="Ext Wall.png"]');
+    bg.loadBackgroundSettings({ background: { ...bg.background_settings, name: 'Ext Wall.png', url: `url("${bg.getBackgroundPath('Ext Wall.png')}")` } });
+    return {
+      before: before.images, config: before.config, uploaded, rejected, after: after.images, thumb,
+      applied: document.getElementById('bg1').style.backgroundImage, settings: bg.background_settings.name, headers: c.getRequestHeaders({ omitContentType: true }),
+    };
+  });
+  assert.deepEqual(backgrounds, {
+    before: [], config: { width: 480, height: 270 }, uploaded: [200, 'Ext Wall.png'], rejected: 400, after: [{ filename: 'Ext Wall.png', isAnimated: false }], thumb: true,
+    applied: 'url("/backgrounds/Ext%20Wall.png")', settings: 'Ext Wall.png', headers: { 'X-CSRF-Token': 'disabled' },
+  });
+  for (let i = 0; (await fetch(`${url}/api/settings`).then(r => r.json())).background?.name !== 'Ext Wall.png'; i++) {
+    assert(i < 50, 'loadBackgroundSettings saves the global background');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   await page.evaluate(() => window.SillyTavern.getContext().selectCharacterById(0));
   // Live bindings: what the extension imported follows the chat that was opened.
   await page.waitForFunction(() => window.__modern.changed?.name2 === 'ExtensionsTest');
   assert.deepEqual(await page.evaluate(() => window.__modern.read()), { length: 1, chid: 0, name2: 'ExtensionsTest' });
   // generate_interceptor edits this prompt's copy of the chat only.
   const [streamRequest] = await Promise.all([
-    page.waitForRequest(request => request.url().endsWith('/api/llm/stream')),
+    page.waitForRequest(request => request.url().endsWith('/api/backends/chat-completions/generate')),
     page.evaluate(() => window.SillyTavern.getContext().generate('normal')),
   ]);
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chat.length), 2);
   assert.equal((await page.evaluate(() => window.__modern.intercepted)).type, 'normal');
-  assert(streamRequest.postDataJSON().request.messages.some(m => m.content === 'INTERCEPTED_NOTE'), 'Interceptor note must reach the prompt');
+  assert(streamRequest.postDataJSON().mytavern.request.messages.some(m => m.content === 'INTERCEPTED_NOTE'), 'Interceptor note must reach the prompt');
   assert(!(await page.evaluate(() => window.SillyTavern.getContext().chat.some(m => m.mes === 'INTERCEPTED_NOTE'))), 'Interceptor must not change the saved chat');
   await page.evaluate(() => window.SillyTavern.getContext().deleteLastMessage());
   // ST semantics extensions such as RUBY rely on: the chat book's name, entry fields set from STscript, raw generation.
@@ -174,7 +204,7 @@ try {
   });
   assert.deepEqual(lore, { none: '', book: 'Ruby Book', again: 'Ruby Book', listed: true, entry: { comment: 'out', disable: true, constant: true, preventRecursion: true, excludeRecursion: false, position: 4, depth: 0, keysecondary: ['a', 'b'], role: 1, content: 'line one', notAField: undefined } });
   const [rawRequest, raw] = await Promise.all([
-    page.waitForRequest(request => request.url().endsWith('/api/llm/stream')),
+    page.waitForRequest(request => request.url().endsWith('/api/backends/chat-completions/generate')),
     page.evaluate(async () => {
       const c = window.SillyTavern.getContext(), seen = { commands: 0 }, marker = { role: 'user', content: 'RAW {{char}}' };
       const onCommands = () => { seen.commands++; };
@@ -186,124 +216,14 @@ try {
     }),
   ]);
   assert.deepEqual({ ...raw, text: raw.text.startsWith('（模拟回复）') }, { commands: 0, sameObjects: true, text: true, substituted: 'RAW ExtensionsTest' });
-  const rawBody = rawRequest.postDataJSON().request;
+  const rawBody = rawRequest.postDataJSON().mytavern.request;
   assert.deepEqual({ messages: rawBody.messages.map(m => [m.role, m.content]), temperature: rawBody.temperature, max_tokens: rawBody.max_tokens }, { messages: [['system', 'RAW SYSTEM'], ['user', 'RAW ExtensionsTest']], temperature: 0.42, max_tokens: 77 });
-  await page.locator('#extensions-settings-button .drawer-toggle').click();
   const settled = () => page.waitForFunction(() => !window.jQuery('#rm_extensions_block').find('*').addBack().is(':animated'));
-  await page.locator('#prompt_template_settings .inline-drawer-toggle').click(); await settled();
-  const panel = page.locator('#prompt_template_settings');
-  assert.equal(await panel.locator('input[type=checkbox]').count(), 18);
-  for (const id of ['pt_compile_workers', 'pt_sandbox', 'pt_code_editor']) assert(await page.locator(`#${id}`).isEnabled());
-  assert(await page.locator('#pt_cache_hasher').isDisabled());
-  assert.equal(await page.locator('#pt_cache_hasher').inputValue(), 'h64ToString');
-  await page.locator('#pt_cache_enabled').selectOption('2');
-  await page.locator('#pt_cache_size_counter').fill('128');
-  await page.locator('#pt_inject_loader_enabled').check();
-  await page.waitForFunction(() => window.EjsTemplate.getFeatures().cache_size === 128);
-  assert.equal(await page.locator('#pt_cache_size').inputValue(), '128');
-  const apiResult = await page.evaluate(async () => {
-    const pt = window.EjsTemplate;
-    const held = window.SillyTavern.getContext().extensionSettings.EjsTemplate;
-    pt.getFeatures(); pt.getFeatures(); pt.setFeatures({ debug_enabled: false });
-    const sourceOptions = { delimiter: '%' };
-    const compiled = await pt.compileTemplate('<%= value %>', { options: sourceOptions });
-    const circularContext = {}; circularContext.self = circularContext;
-    const cyclic = await pt.compileTemplate('<%= value %>', { options: { cache: true, context: circularContext } });
-    if (await cyclic({ value: 'CIRCULAR_CONTEXT' }) !== 'CIRCULAR_CONTEXT') throw Error('Compiler did not accept EJS context');
-    return { same: held === window.SillyTavern.getContext().extensionSettings.EjsTemplate, first: await compiled({ value: '<b>first</b>' }), second: await compiled({ value: 'second' }), sourceOptions, unknown: held.unknown_field };
-  });
-  assert.deepEqual(apiResult, { same: true, first: '<b>first</b>', second: 'second', sourceOptions: { delimiter: '%' }, unknown: 'preserve' });
-  await page.evaluate(() => { window.__before = 0; });
-  // Disabled generation must also skip GENERATE:BEFORE and its side effects.
-  const generate = () => page.evaluate(async () => {
-    const ctx = window.SillyTavern.getContext();
-    await ctx.eventSource.emit(ctx.event_types.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
-    const frozen = { role: 'assistant', content: '<% throw Error("frozen must not execute") %>', frozen: true, sourceId: 'frozen-test' };
-    const data = { messages: [{ role: 'system', content: 'main' }, { role: 'user', content: 'original tail' }, frozen] };
-    await ctx.eventSource.emit(ctx.event_types.CHAT_COMPLETION_SETTINGS_READY, data);
-    return { messages: data.messages, before: window.__before || 0, badProbability: !!window.__zeroProbability };
-  });
-  await page.locator('#pt_generate_enabled').uncheck();
-  const off = await generate(); assert.equal(off.before, 0); assert.equal(off.messages.length, 3);
-  await page.locator('#pt_generate_enabled').check();
-  const on = await generate();
-  assert.equal(on.before, 1); assert.equal(on.badProbability, false);
-  assert.deepEqual(on.messages.map(m => m.content), ['PREFIX', 'GEN_BEFORE main', 'REGEX', 'original tail', 'TARGET ExtensionsTest', '<% throw Error("frozen must not execute") %>']);
-  assert.equal(on.messages.at(-1).sourceId, 'frozen-test');
-  await page.locator('#pt_inject_loader_enabled').uncheck();
-  assert.equal((await generate()).messages.length, 3);
-  await page.locator('#pt_inject_loader_enabled').check();
-  // API settings changes must immediately update the React controls.
-  await page.evaluate(() => window.EjsTemplate.setFeatures({ depth_limit: 12, with_context_disabled: true }));
-  assert.equal(await page.locator('#pt_chat_depth_counter').inputValue(), '12');
-  const strict = await page.evaluate(() => window.EjsTemplate.evalTemplate('<%= value %>', { value: 'STRICT' })); assert.equal(strict, 'STRICT');
-  await page.evaluate(() => window.EjsTemplate.setFeatures({ with_context_disabled: false, render_enabled: false }));
-  const workers = []; page.on('worker', worker => workers.push(worker.url()));
-  await page.locator('#pt_compile_workers').check();
-  const workerResult = await page.evaluate(async () => {
-    const pt = window.EjsTemplate;
-    const values = await Promise.all(['A', 'B'].map(value => pt.evalTemplate('<%= await Promise.resolve(value) %>', { value })));
-    const custom = await pt.evalTemplate('[?= value ?]', { value: 'CUSTOM' }, { openDelimiter: '[', closeDelimiter: ']', delimiter: '?' });
-    const strict = await pt.evalTemplate('<%= value %>', { value: 'WORKER_STRICT' }, { strict: true });
-    let error; try { await pt.evalTemplate('<% if ( %>', {}, { logging: false }); } catch (e) { error = e.name; }
-    const recovered = await pt.evalTemplate('<%= value %>', { value: 'RECOVERED' });
-    return { values, custom, strict, error, recovered };
-  });
-  assert.deepEqual(workerResult, { values: ['A', 'B'], custom: 'CUSTOM', strict: 'WORKER_STRICT', error: 'SyntaxError', recovered: 'RECOVERED' });
-  assert(workers.some(url => /compiler.worker/.test(url)), 'Worker compile switch must start a real Worker');
-  await page.locator('#pt_sandbox').check();
-  const isolated = await page.evaluate(async () => {
-    const pt = window.EjsTemplate;
-    const env = { count: 0 };
-    const first = await pt.evalTemplate('<% window.__isolated = "inside"; count += 1 %><%= typeof fetch %>', env);
-    const second = await pt.evalTemplate('<%= typeof window.__isolated %>', {});
-    let error; try { await pt.evalTemplate('<% throw Error("isolated failure") %>', {}, { logging: false }); } catch (e) { error = e.message; }
-    const fn = await pt.compileTemplate('<% locals.calls++; return null; %>');
-    const data = { calls: 0 }; const result = await fn(data);
-    return { first, second, count: env.count, leaked: typeof window.__isolated, error: error.includes('isolated failure'), frames: document.querySelectorAll('.mt-template-sandbox').length, calls: data.calls, result };
-  });
-  assert.deepEqual(isolated, { first: 'undefined', second: 'undefined', count: 1, leaked: 'undefined', error: true, frames: 0, calls: 1, result: null });
-  const shared = await page.evaluate(async () => {
-    const c = window.SillyTavern.getContext();
-    const data = { messages: [{ role: 'system', content: '<% window.__batch = 41 %>first' }, { role: 'user', content: '<%= ++window.__batch %>' }] };
-    await c.eventSource.emit(c.event_types.CHAT_COMPLETION_SETTINGS_READY, data);
-    return { last: data.messages.find(m => m.role === 'user').content, leaked: typeof window.__batch, frames: document.querySelectorAll('.mt-template-sandbox').length };
-  });
-  assert.deepEqual(shared, { last: '42', leaked: 'undefined', frames: 0 });
-  await page.locator('#pt_sandbox').uncheck();
-  await page.locator('#pt_code_editor').check();
-
-  // The editor owns a cancellable draft and saves through the existing world-book persistence path.
+  // The in-chat fields and lifecycle sit with the entry's other header fields, and persist independently.
   await page.locator('#WIDrawerIcon').click();
   await page.locator('.mt-wi-tree-row[title="Templates"]').click();
   await page.locator('.mt-wi-item[data-key="e0"]').dblclick();
   const worldEntry = page.locator('.world_entry[data-uid="0"]');
-  const originalContent = await worldEntry.locator('#world_entry_content_0').inputValue();
-  await worldEntry.getByRole('button', { name: 'Code editor', exact: true }).click();
-  const editorInput = page.locator('.mt-world-code-editor .monaco-editor textarea');
-  await editorInput.waitFor(); await editorInput.focus();
-  await page.keyboard.press('Control+A'); await page.keyboard.insertText('CANCELLED');
-  await page.locator('.mt-modal').getByRole('button', { name: 'Cancel', exact: true }).click();
-  assert.equal(await worldEntry.locator('#world_entry_content_0').inputValue(), originalContent);
-  await worldEntry.getByRole('button', { name: 'Code editor', exact: true }).click();
-  await editorInput.waitFor(); await editorInput.focus();
-  const edited = 'EDITOR_SAVED';
-  await page.keyboard.press('Control+A'); await page.keyboard.insertText(edited);
-  await page.waitForFunction(() => document.querySelector('.mt-world-code-editor .view-lines')?.textContent.includes('EDITOR_SAVED'));
-  await page.locator('.mt-world-code-editor').getByLabel('Word wrap', { exact: true }).check();
-  await editorInput.focus();
-  const [savedResponse] = await Promise.all([
-    page.waitForResponse(response => response.url().endsWith('/api/worlds/Templates') && response.request().method() === 'PUT' && response.request().postDataJSON()?.entries?.[0]?.content === edited),
-    page.keyboard.press('Control+s'),
-  ]);
-  assert(savedResponse.ok());
-  assert.equal((await fetch(`${url}/api/worlds/Templates`).then(r => r.json())).entries[0].content, edited);
-  await page.waitForFunction(expected => document.getElementById('world_entry_content_0')?.value === expected, edited, { timeout: 3000 });
-  assert.equal(await worldEntry.locator('#world_entry_content_0').inputValue(), edited);
-  await page.waitForFunction(() => !document.querySelector('.mt-world-code-editor'));
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('st_monaco_editor_settings')).wordWrap), true);
-  await worldEntry.locator('#world_entry_content_0').fill(originalContent); await worldEntry.locator('#world_entry_content_0').blur();
-  // The in-chat fields and lifecycle sit with the entry's other header fields, and persist independently.
   const storedEntry = () => fetch(`${url}/api/worlds/Templates`).then(r => r.json()).then(book => book.entries[0]);
   const waitStored = async test => { for (let i = 0; i < 50 && !test(await storedEntry()); i++) await page.waitForTimeout(100); assert(test(await storedEntry()), JSON.stringify(await storedEntry())); };
   const originalPosition = (await storedEntry()).position;
@@ -370,23 +290,24 @@ try {
   await waitStored(e => !e.mytavern?.lifecycle && e.depth === 2);
   await position.selectOption(String(originalPosition));
   await waitStored(e => !e.mytavern?.lifecycle && e.position === originalPosition);
-  await page.locator('#extensions-settings-button .drawer-toggle').click(); await settled();
-  await page.screenshot({ path: path.join(fixture, 'template-desktop.png'), fullPage: true });
 
   // Manager uses native extension classes, retains separate installation scopes and links to settings.
+  await page.locator('#extensions-settings-button .drawer-toggle').click(); await settled();
   await page.locator('#extensions_details').press('Enter');
-  const manager = page.locator('#mt-extension-manager'); await manager.locator('[data-group="builtin"] [data-name="ST-Prompt-Template"]').waitFor();
-  const templateRow = await manager.locator('[data-group="builtin"] [data-name="ST-Prompt-Template"]').innerText();
-  assert(templateRow.includes('Enabled') && templateRow.includes('The installed "Prompt Template" won\'t load'), templateRow);
+  const manager = page.locator('#mt-extension-manager'); await manager.locator('[data-group="builtin"] [data-name="regex"]').waitFor();
   assert.equal(await manager.locator('[data-name="Unsupported"] a').count(), 0);
   assert.equal(await manager.locator('[data-name="StOnly"]').count(), 0, 'Extensions installed in SillyTavern are not listed');
   const status = async name => (await manager.locator(`[data-group="third-party"] [data-name="${name}"] .mt-ext-status`).innerText()).trim();
   const source = name => manager.locator(`[data-group="third-party"] [data-name="${name}"] .mt-ext-source`);
-  // An installed copy of a ported extension stays on disk, can be deleted, but never loads.
-  assert.equal(await status('ST-Prompt-Template'), 'Replaced by the built-in "Prompt Template", not loaded');
-  assert.equal(await manager.locator('[data-group="third-party"] [data-name="ST-Prompt-Template"]').getByLabel('Enable Prompt Template', { exact: true }).count(), 0);
+  // the source line renders when the version lookup of the row resolves: wait for it, not a race
+  await page.waitForFunction(() => String(document.querySelector('[data-group="third-party"] [data-name="ModernExt"] .mt-ext-source')?.textContent ?? '').includes('Not a Git install'), null, { timeout: 10000 });
   assert.match(await source('ModernExt').innerText(), /ModernExt · Not a Git install, cannot update/);
   assert.equal(await status('ModernExt'), 'Loaded');
+  // ST's update-check endpoint, which extensions themselves call (xiaobaix does on load): a
+  // manually installed folder has nothing to compare against, so it answers "up to date"
+  assert.deepEqual(await (await fetch(`${url}/api/extensions/version`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ extensionName: '/ModernExt', global: false }) })).json(),
+    { currentBranchName: '', currentCommitHash: '', isUpToDate: true, remoteUrl: '' });
+  assert.equal((await fetch(`${url}/api/extensions/version`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 400);
   assert.equal(await status('BrokenExt'), 'Failed to load: boom at load');
   assert.equal(await status('NeedsMissing'), 'Not loaded: Required extensions are unavailable or disabled: third-party/Nowhere');
   assert.equal(await status('OffExt'), 'Disabled');
@@ -426,68 +347,17 @@ try {
   await page.locator('dialog.popup .popup-button-ok').click();
   await manager.locator('[data-name="GitExt"]').waitFor({ state: 'detached' });
   assert(!fs.existsSync(path.join(extensionsDir, 'GitExt')), 'Deleting removes the folder');
-  await manager.locator('[data-group="builtin"] [data-name="JS-Slash-Runner"] button').click(); await settled();
-  assert(await page.locator('#tavern_helper_panel .th-panel').isVisible());
-  // Frontend runtime executes once, keeps existing frames on settings updates and releases listeners/tools.
-  await page.evaluate(async () => {
-    const html = '<html><body>Frontend<script>parent.__loads=(parent.__loads||0)+1;eventOn("frontend_test",()=>parent.__hits=(parent.__hits||0)+1);registerMacroLike(/FRONTEND_MACRO/g,()=>"OWNED_MACRO");SillyTavern.getContext().registerFunctionTool({name:"frontend_tool",description:"test",parameters:{},action:()=>"ok"});</script></body></html>';
-    window.__frontMessage = '```html\n' + html + '\n```';
-    await window.TavernHelper.createChatMessages([{ role: 'assistant', message: window.__frontMessage }]);
-  });
-  await page.waitForFunction(() => window.__loads === 1);
-  const firstFrame = await page.locator('iframe[id^="TH-message--"]').getAttribute('id');
-  await page.evaluate(async () => { const ctx = window.SillyTavern.getContext(); await ctx.eventSource.emit('frontend_test'); });
-  assert.equal(await page.evaluate(() => window.__hits), 1);
-  const macroResult = () => page.evaluate(async () => { const c = window.SillyTavern.getContext(); const data = { prompt: [{ role: 'user', content: 'FRONTEND_MACRO' }] }; await c.eventSource.emit(c.event_types.GENERATE_AFTER_DATA, data, false); return data.prompt[0].content; });
-  assert.equal(await macroResult(), 'OWNED_MACRO');
-  const rendererSwitch = page.locator('.th-row').filter({ hasText: 'Enable renderer' }).getByRole('switch');
-  const depthInput = page.locator('.th-depth-input');
-  await depthInput.fill('1');
-  assert.equal(await page.evaluate(() => window.__loads), 1);
-  assert.equal(await page.locator('iframe[id^="TH-message--"]').getAttribute('id'), firstFrame);
-  await rendererSwitch.press('Space');
-  assert.equal(await page.locator('iframe[id^="TH-message--"]').count(), 0);
-  assert(await page.locator('#chat .mes_text pre').isVisible());
-  const released = await page.evaluate(async () => { const c = window.SillyTavern.getContext(); await c.eventSource.emit('frontend_test'); return { hits: window.__hits, tool: c.ToolManager.tools.some(t => t.name === 'frontend_tool') }; });
-  assert.deepEqual(released, { hits: 1, tool: false });
-  assert.equal(await macroResult(), 'FRONTEND_MACRO');
-  await rendererSwitch.press('Enter'); await page.waitForFunction(() => window.__loads === 2);
-  await page.evaluate(() => window.TavernHelper.refreshOneMessage(1)); await page.waitForFunction(() => window.__loads === 3);
-  assert.equal(await macroResult(), 'OWNED_MACRO');
-  await page.evaluate(() => window.SillyTavern.getContext().eventSource.emit('frontend_test'));
-  assert.equal(await page.evaluate(() => window.__hits), 2, 'Repainting a message must not leave its old listener subscribed');
-  await page.evaluate(() => window.TavernHelper.createChatMessages([{ role: 'user', message: 'push frontend out of depth' }]));
-  assert.equal(await page.locator('iframe[id^="TH-message--"]').count(), 0);
-  await depthInput.fill('0'); await page.waitForFunction(() => window.__loads === 4);
-  await page.evaluate(() => window.TavernHelper.deleteChatMessages([1]));
-  assert.equal(await page.locator('iframe[id^="TH-message--"]').count(), 0);
-  const deleted = await page.evaluate(async () => { const c = window.SillyTavern.getContext(); await c.eventSource.emit('frontend_test'); return { hits: window.__hits, tool: c.ToolManager.tools.some(t => t.name === 'frontend_tool') }; });
-  assert.deepEqual(deleted, { hits: 2, tool: false });
-
-  await page.reload(); await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0 && window.EjsTemplate);
-  const persisted = await page.evaluate(() => window.EjsTemplate.getFeatures());
-  assert.equal(persisted.cache_enabled, 2); assert.equal(persisted.cache_size, 128); assert.equal(persisted.unknown_field, 'preserve'); assert.equal(persisted.depth_limit, 12);
-  assert.equal(persisted.compile_workers, true); assert.equal(persisted.code_editor, true); assert.equal(persisted.sandbox, false);
-  await page.locator('#extensions-settings-button .drawer-toggle').click();
-  await page.locator('#prompt_template_settings .inline-drawer-toggle').click(); await settled();
-  await page.setViewportSize({ width: 390, height: 844 }); await settled();
-  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Template panel overflows mobile');
-  await page.screenshot({ path: path.join(fixture, 'template-mobile.png'), fullPage: true });
-  await page.locator('#extensions_details').click(); await manager.locator('[data-group="builtin"] [data-name="ST-Prompt-Template"]').waitFor();
+  // closing the manager reloads the page
+  await Promise.all([page.waitForEvent('load'), page.keyboard.press('Escape')]);
+  await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#extensions-settings-button .drawer-toggle').click(); await settled();
+  await page.locator('#extensions_details').click(); await manager.locator('[data-group="builtin"] [data-name="regex"]').waitFor();
   assert(await manager.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Manager overflows mobile');
   await page.screenshot({ path: path.join(fixture, 'manager-mobile.png'), fullPage: true });
   await page.keyboard.press('Escape');
-  await page.locator('#pt_reset').click();
-  await page.locator('dialog.popup .popup-button-cancel').click();
-  assert.equal(await page.locator('#pt_cache_enabled').inputValue(), '2');
-  await page.locator('#pt_reset').click();
-  await page.locator('dialog.popup .popup-button-ok').click();
-  await page.waitForFunction(() => window.EjsTemplate.getFeatures().cache_enabled === 0);
-  assert.equal(await page.locator('#pt_chat_depth_counter').inputValue(), '-1');
-  assert.equal(await page.evaluate(() => window.EjsTemplate.getFeatures().unknown_field), 'preserve');
-  assert(await page.locator('#pt_enabled').isVisible(), 'Reset action must not collapse the drawer');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ extensions: 'settings, compile API, Worker compilation, sandbox lifecycle, Monaco save/cancel, generation switches, injection, frozen context, manager, git install/update/delete, frontend lifecycle, persistence, mobile', fixture, errors }));
+  console.log(JSON.stringify({ extensions: 'third-party loading, ST modules, backgrounds, interceptor, chat book, raw generation, entry fields, manager, git install/update/delete, mobile', fixture, errors }));
 } catch (error) {
   if (page) { await page.screenshot({ path: path.join(fixture, 'failure.png'), fullPage: true }); console.log('Extension browser state:', await page.evaluate(() => ({ content: document.getElementById('world_entry_content_0')?.value, text: document.body.innerText.slice(-700), loads: window.__loads, hits: window.__hits }))); }
   throw error;

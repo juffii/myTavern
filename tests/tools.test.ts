@@ -57,6 +57,38 @@ describe('ST tool registry and protocol', () => {
     expect(toolHistory({ name: 'A', is_user: false, mes: '', extra: { agent: { steps: result.steps } } })).toEqual([]);
   });
 
+  it('runs read-only calls of a step together, the others one at a time, and keeps the written order', async () => {
+    const log: string[] = [];
+    let running = 0, most = 0;
+    const tool = (name: string, readOnly: boolean | ((a: any) => boolean), ms: number) => ({
+      name, description: '', parameters: {}, readOnly,
+      run: async (a: { id: string }) => {
+        running++; most = Math.max(most, running); log.push(`start ${a.id}`);
+        await new Promise(r => setTimeout(r, ms));
+        running--; log.push(`end ${a.id}`);
+        return a.id;
+      },
+    });
+    const ends: string[] = [];
+    let requests = 0;
+    const result = await runAgent({ messages: [], toolMode: 'native', host: {}, request: {},
+      tools: [tool('read', true, 30), tool('write', false, 5), tool('maybe', (a: any) => a.id !== 'm2', 5)],
+      onEvent: e => { if (e.type === 'tool_end') ends.push(e.call.id); },
+      stream: async function* (): AsyncGenerator<LLMStreamEvent> {
+        if (requests++) { yield { type: 'done' }; return; }
+        const calls = [['r1', 'read'], ['r2', 'read'], ['m1', 'maybe'], ['w1', 'write'], ['r3', 'read'], ['m2', 'maybe']];
+        for (const [i, [id, name]] of calls.entries()) yield { type: 'tool_call', index: i, id, name, argsDelta: JSON.stringify({ id }) };
+        yield { type: 'done' };
+      } });
+    // r1, r2 and m1 run together (r1 and r2 take longer than m1, yet results stay in order); w1 waits for them; r3 and m2 (not read-only by its arguments) one by one
+    expect(most).toBe(3);
+    expect(log.slice(0, 3)).toEqual(['start r1', 'start r2', 'start m1']);
+    expect(log.indexOf('start w1')).toBeGreaterThan(log.indexOf('end r2'));
+    expect(log.indexOf('start m2')).toBeGreaterThan(log.indexOf('end r3'));
+    expect(ends).toEqual(['r1', 'r2', 'm1', 'w1', 'r3', 'm2']);
+    expect(result.steps[0].toolCalls?.map(c => c.result)).toEqual(['r1', 'r2', 'm1', 'w1', 'r3', 'm2']);
+  });
+
   it('leaves the messages of a sent request as they were sent', async () => {
     const sent: Array<{ req: LLMRequest; length: number }> = [];
     let prepared = 0;

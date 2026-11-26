@@ -7,11 +7,12 @@ import type { FileRec } from './store';
 
 /** characters of a tool result in the context (Chinese text is about a token a character) */
 export const OUTPUT_LIMIT = 20000;
-/** lines of a list_files listing before it folds to one level */
+/** lines of a Glob listing before it folds to one level */
 export const LIST_LINES = 400;
 /** what a spilled result shows of its start */
 const PREVIEW = 2000;
 export const SPILL_DIR = 'tool-results';
+let spills = 0;
 
 /** `text` cut to `max` characters at a line end where there is one in the second half. */
 export function headOf(text: string, max: number): string {
@@ -28,18 +29,23 @@ export async function spill(tool: string, text: string, save?: (path: string, te
   if (text.length <= OUTPUT_LIMIT) return text;
   const size = `The result is ${text.length} characters, over the ${OUTPUT_LIMIT} a tool result may take.`;
   if (save) {
-    const path = `${SPILL_DIR}/${tool}-${Date.now()}.txt`;
+    // calls running together may spill in the same millisecond
+    const path = `${SPILL_DIR}/${tool}-${Date.now()}-${++spills}.txt`;
     try {
       await save(path, text);
-      return `${size} The whole result is saved to workspace/${path} (in a shell command, ${path}): read the part you need with read_file offset/limit, or grep it.\nIts start:\n${headOf(text, PREVIEW)}\n…`;
+      return `${size} The whole result is saved to workspace/${path} (in a shell command, ${path}): read the part you need with Read offset/limit, or Grep it.\nIts start:\n${headOf(text, PREVIEW)}\n…`;
     } catch { /* fall through to the start only */ }
   }
   return `${headOf(text, OUTPUT_LIMIT)}\n… (${size} The rest is not shown: narrow the call.)`;
 }
 
+/** A line as Read shows it: its number (padded to `width`), a tab, the text — as cat -n does. */
+export const numbered = (n: number, line: string, width: number) => `${String(n).padStart(width)}\t${line}`;
+
 /**
- * Lines offset..offset+limit-1 of `text` (from 1; default all), at most OUTPUT_LIMIT characters of them,
- * with where to go on; null when offset is past the end. A line longer than the whole budget shows its start.
+ * Lines offset..offset+limit-1 of `text` (from 1; default all), numbered, at most OUTPUT_LIMIT characters
+ * of them, with where to go on; null when offset is past the end. A line longer than the whole budget
+ * shows its start.
  */
 export function readLines(text: string, offset?: number, limit?: number): string | null {
   const lines = text.split('\n');
@@ -47,16 +53,18 @@ export function readLines(text: string, offset?: number, limit?: number): string
   const start = Math.max(1, Math.floor(offset ?? 1));
   if (start > lines.length) return null;
   const end = Math.min(lines.length, start - 1 + Math.max(1, Math.floor(limit ?? lines.length)));
+  const width = String(end).length;
   const out: string[] = [];
   let used = 0, n = start;
-  while (n <= end && used + lines[n - 1].length + 1 <= OUTPUT_LIMIT) { out.push(lines[n - 1]); used += lines[n - 1].length + 1; n++; }
+  while (n <= end && used + width + lines[n - 1].length + 2 <= OUTPUT_LIMIT) { out.push(numbered(n, lines[n - 1], width)); used += width + lines[n - 1].length + 2; n++; }
   let note = '';
   if (!out.length) {
     // one line over the whole budget (minified code, a long paragraph)
     const line = lines[start - 1];
-    out.push(headOf(line, OUTPUT_LIMIT));
+    const head = headOf(line, OUTPUT_LIMIT);
+    out.push(numbered(start, head, width));
     n = start + 1;
-    note = `\n… (line ${start} is ${line.length} characters; its first ${out[0].length} are shown: find the part you need inside it with search)`;
+    note = `\n… (line ${start} is ${line.length} characters; its first ${head.length} are shown: Grep gives where a match is in such a line (char N); read around it with char_offset)`;
   }
   const last = n - 1;
   if (last < end) note += `\n… (lines ${last + 1}-${end} not shown: a read returns at most ${OUTPUT_LIMIT} characters; continue with offset: ${last + 1})`;
@@ -110,7 +118,7 @@ export function listing(files: FileRec[], prefix: string, dir: string): string[]
   }
   const lines = level.map(l => (folders.has(l) ? `${l}/ ${folders.get(l)}` : l));
   const first = [...folders.keys()][0];
-  const how = first ? `list a folder with path, such as ${dir.replace(/\/$/, '')}/${first}, or filter with match` : 'filter with match';
+  const how = first ? `list a folder, such as ${dir.replace(/\/$/, '')}/${first}, or narrow the pattern` : 'narrow the pattern';
   const shown = lines.slice(0, LIST_LINES);
   const out = [`(${full.length} lines in full, over the ${LIST_LINES} a listing shows: one level is shown; ${how})`, ...shown];
   if (lines.length > shown.length) out.push(`… ${lines.length - shown.length} more not shown: ${how}`);

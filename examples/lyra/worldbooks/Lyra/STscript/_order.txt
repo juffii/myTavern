@@ -1,3 +1,0 @@
-Basics.md
-Common commands.md
-Quick Replies.md

@@ -94,8 +94,8 @@ function ChatManager({ onClose }: { onClose: () => void }) {
                   <img src={api.avatarUrl(avatar || '')} alt="" />
                 </div>
                 <div className="flex-container flexFlowColumn flexNoGap flex1">
-                  <div className="select_chat_block_filename">
-                    {c.file} {session?.file === c.file ? <small className="mt-ok">{t('(current)')}</small> : null}
+                  <div className="select_chat_block_filename mt-chat-file-name">
+                    <span className="mt-ellipsis" title={c.file}>{c.file}</span> {session?.file === c.file ? <small className="mt-ok">{t('(current)')}</small> : null}
                   </div>
                   <small className="chat_messages_num">
                     {t`${c.messageCount} messages`} · {c.lastDate ? new Date(c.lastDate).toLocaleString() : ''} · {(c.size / 1024).toFixed(1)} KB

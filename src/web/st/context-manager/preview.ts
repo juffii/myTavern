@@ -1,13 +1,12 @@
 /** The next prompt by category against the context window, from a dry run with compression applied. */
 import { st } from '../state';
 import type { ChatSession, PromptSnapshot } from '@core/session';
-import { countTokens, isEstimating } from '@core/tokens';
+import { countsAreRough, countTokens, isEstimating } from '@core/tokens';
 import { estimating, settle } from '../token-counts';
 import { SUMMARY_MESSAGE_ID } from '@core/context/compress';
 import { changed, live } from './core';
 import { predictCache, type CachePrediction } from './cache';
 import { applyCompression, INJECTION_KEY, syncInjection } from './compress';
-import { previewPromptTemplates } from '../ejs';
 
 export interface ContextCategory { id: string; label: string; tokens: number }
 
@@ -55,7 +54,7 @@ function correction(session: ChatSession): number {
   let sent = estimates.get(u.prompt);
   if (sent === undefined) {
     sent = estimateTokens(session, u.prompt);
-    if (!isEstimating()) estimates.set(u.prompt, sent);
+    if (!isEstimating() && !countsAreRough(session.config.tokenizerModel)) estimates.set(u.prompt, sent);
   }
   return u.input - sent;
 }
@@ -68,8 +67,7 @@ export function promptTokens(session: ChatSession, snap: PromptSnapshot): number
 const toolTokens = (session: ChatSession, tools: NonNullable<PromptSnapshot['availableTools']>) =>
   countTokens(JSON.stringify(tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters }))), session.config.tokenizerModel);
 
-/** `templated`: the prompt with its templates evaluated, as it will be sent (what the cache prediction compares). */
-function describe(session: ChatSession, snap: PromptSnapshot, removed: number, templated?: PromptSnapshot['messages'] | null): ContextPreview {
+function describe(session: ChatSession, snap: PromptSnapshot, removed: number): ContextPreview {
   const sums = new Map<string, ContextCategory>();
   const add = (id: string, label: string, tokens: number) => {
     const cat = sums.get(id) ?? { id, label, tokens: 0 };
@@ -91,7 +89,7 @@ function describe(session: ChatSession, snap: PromptSnapshot, removed: number, t
     at: Date.now(), chat: session.file, tokens, maxContext: session.config.maxContext, maxTokens: session.config.maxTokens,
     categories: [...sums.values()].sort((a, b) => CATEGORY_ORDER.indexOf(a.id) - CATEGORY_ORDER.indexOf(b.id)),
     includedHistory: snap.result.includedHistory, totalHistory: snap.result.totalHistory, omittedHistory: snap.result.omittedHistory.length, messages: snap.result.messages.length, removed,
-    cache: (() => { try { return predictCache(session, templated ? { ...snap, messages: templated } : snap); } catch (err) { console.warn('[context-manager] cache prediction failed', err); return null; } })(),
+    cache: (() => { try { return predictCache(session, snap); } catch (err) { console.warn('[context-manager] cache prediction failed', err); return null; } })(),
   };
 }
 
@@ -110,9 +108,7 @@ async function buildPreview(): Promise<ContextPreview | null> {
     // counting a long prompt takes seconds: each step runs with estimates first while the worker counts (token-counts.ts)
     const applied = await settle(estimate => estimating(estimate, () => applyCompression(session, session.messages)));
     const snap = await settle(estimate => session.buildPrompt('normal', applied.chat, { isDryRun: true, estimate }));
-    // templates (EJS) run when a prompt is sent, not in a dry run: evaluate them here without side effects
-    const templated = await previewPromptTemplates(snap.messages);
-    const preview = await settle(estimate => estimating(estimate, () => describe(session, snap, applied.removed, templated)));
+    const preview = await settle(estimate => estimating(estimate, () => describe(session, snap, applied.removed)));
     if (st.session === session) live.preview = preview;
   } catch (err) {
     console.warn('[context-manager] preview failed', err);
@@ -148,5 +144,11 @@ export function refreshPreview(): Promise<ContextPreview | null> {
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
 export function schedulePreview(delay = 1200): void {
   clearTimeout(previewTimer);
-  previewTimer = setTimeout(() => void refreshPreview(), delay);
+  previewTimer = setTimeout(() => {
+    previewTimer = undefined;
+    void refreshPreview();
+  }, delay);
 }
+
+/** The chat or settings changed and the preview has not caught up: it is due or being built. */
+export const previewBehind = () => previewTimer !== undefined || previewRunning !== null;

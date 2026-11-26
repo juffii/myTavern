@@ -1,6 +1,0 @@
-Prompt order and insertion positions.md
-Worldbook activation.md
-Writing prompts.md
-Character definition and greetings.md
-Macros.md
-Regex.md

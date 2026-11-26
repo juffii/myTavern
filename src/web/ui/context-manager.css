@@ -47,14 +47,14 @@
 /* ---- windows ------------------------------------------------------------------------------- */
 
 .mt-ctx-window {
-  --th-dialog-header-color: var(--SmartThemeBodyColor);
+  --mt-dialog-header-color: var(--SmartThemeBodyColor);
 }
-.mt-ctx-window .th-dialog-header {
+.mt-ctx-window .mt-dialog-header {
   background: var(--SmartThemeBlurTintColor);
   border-bottom: 1px solid var(--SmartThemeBorderColor);
   padding: 6px 12px;
 }
-.mt-ctx-window .th-dialog-body > .mt-ctx-root {
+.mt-ctx-window .mt-dialog-body > .mt-ctx-root {
   flex: 1;
   min-height: 0;
   overflow: auto;

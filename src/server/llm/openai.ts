@@ -6,6 +6,7 @@ import { identifyConnection } from '../../core/llm/connection-id';
 import { OPENROUTER_WEBSITE_MODEL, openRouterRouting } from '../../core/llm/connections';
 import { SKIP_SIGNATURE, isGemini3Plus, signaturesOf } from './gemini';
 import { errorText, readSSE } from './sse';
+import { opencodeHeaders } from '../client-id';
 
 /** Content with an Anthropic-style cache breakpoint on its last text part (OpenRouter: Claude, Gemini, Qwen). */
 function withCacheControl(content: string | Array<Record<string, any>>, cacheControl: Record<string, string>, field = 'cache_control'): Array<Record<string, any>> | string {
@@ -125,8 +126,10 @@ function putReasoning(out: Record<string, unknown>, service: string, reasoning: 
 /**
  * Services that read the thinking of every earlier turn in a request with tools, and want the field on
  * each tool call: DeepSeek (400 without it), Kimi K2.7 and K3. K2.6 and the rest forget earlier turns' by themselves.
+ * OpenCode Go passes these models' `reasoning_content` through, so the same models get it there.
  */
-const keepsAllThinking = (service: string, model: string) => service === 'deepseek' || (service === 'moonshot' && /kimi-k(?:3|2\.7)/i.test(model));
+const keepsAllThinking = (service: string, model: string) => service === 'deepseek' || (service === 'moonshot' && /kimi-k(?:3|2\.7)/i.test(model))
+  || (service === 'opencode-go' && /^deepseek-|kimi-k(?:3|2\.7)/i.test(model));
 
 /** Qwen reads the thinking handed back only with `preserve_thinking`, on the models Alibaba documents it for. */
 const preservesThinking = (service: string, model: string) => service === 'alibaba' && /qwen(?:3\.[6-9]|[4-9])|kimi/i.test(model);
@@ -270,6 +273,8 @@ export function buildOpenAIHeaders(profile: ConnectionProfile, key: string | nul
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
   const { service } = identifyConnection(profile, req.model || profile.model);
   if (service === 'xai' && req.messages.length) headers['x-grok-conv-id'] = promptCacheKey(req.model || profile.model, req.messages);
+  // the stable prefix names the conversation, like xAI's conv id: same prefix, same upstream and warm cache
+  if (service === 'opencode-go') Object.assign(headers, opencodeHeaders(promptCacheKey(req.model || profile.model, req.messages)));
   if (service === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/mytavern';
     headers['X-Title'] = 'myTavern';
@@ -368,7 +373,8 @@ export async function* streamOpenAI(profile: ConnectionProfile, key: string | nu
 export async function listOpenAIModels(profile: ConnectionProfile, key: string | null, signal?: AbortSignal): Promise<string[]> {
   const url = profile.baseUrl.replace(/\/+$/, '') + '/models';
   const timeout = AbortSignal.timeout(30000);
-  const res = await fetch(url, { headers: { ...(profile.extraHeaders ?? {}), ...(key ? { Authorization: `Bearer ${key}` } : {}) }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  const own = identifyConnection(profile).service === 'opencode-go' ? opencodeHeaders() : {};
+  const res = await fetch(url, { headers: { ...own, ...(profile.extraHeaders ?? {}), ...(key ? { Authorization: `Bearer ${key}` } : {}) }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!res.ok) throw new Error(`${res.status} ${await errorText(res)}`);
   const j: any = await res.json();
   const models = j.data ?? j.models;

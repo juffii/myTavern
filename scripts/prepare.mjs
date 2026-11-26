@@ -32,7 +32,8 @@ const installStamp = 'node_modules/.mytavern-install';
 const depInputs = ['package.json', 'package-lock.json'];
 if (!fs.existsSync('node_modules') || read(installStamp) !== hash(depInputs)) {
   console.log('Installing dependencies...');
-  npm('install');
+  // audit and funding notices are about the dependency tree, not this install: `npm audit` shows them on demand
+  npm('install', '--no-audit', '--no-fund');
   // npm install may rewrite package-lock.json, so hash after it
   fs.writeFileSync(installStamp, hash(depInputs));
 }

@@ -61,11 +61,49 @@ export interface MacroEnv {
   outlets?: Record<string, string>;
   extensions?: string[];
   /** Extra macros registered at runtime (scripts, extensions). Keys are lower-case. */
-  custom?: Map<string, (args: string[], raw: string) => string>;
+  custom?: Map<string, CustomMacro>;
   /** Random source (0..1); defaults to Math.random */
   random?: () => number;
   /** Post-processing hook applied to every macro result (e.g. regex escaping for findRegex). */
   sanitize?: (value: string) => string;
+}
+
+/** A macro registered at runtime: resolved `args`, the raw body between the braces, and the call itself. */
+export type CustomMacro = (args: string[], raw: string, call: CustomMacroCall) => string;
+export interface CustomMacroCall {
+  name: string;
+  /** the arguments as written, before nested macros in them are resolved */
+  rawArgs: string[];
+  env: MacroEnv;
+  resolve: (text: string) => string;
+  /** where the macro starts in the text being evaluated */
+  offset: number;
+}
+
+/**
+ * ST MacroEngine `addPreProcessor` / `addPostProcessor`: text rewrites run before and after every
+ * evaluation, by ascending priority. `env` is the ST-shaped environment (MacroEnvBuilder) of the call.
+ */
+export interface MacroProcessor { handler: (text: string, env: Record<string, any>) => string; priority: number; source: string }
+export const macroProcessors: { pre: MacroProcessor[]; post: MacroProcessor[] } = { pre: [], post: [] };
+
+/** ST's MacroEnv (macros/engine/MacroEnv.types.js) for this environment and input. */
+export function stMacroEnv(env: MacroEnv, content: string): Record<string, any> {
+  return {
+    content,
+    contentHash: 0,
+    names: { user: env.user, char: env.char, group: env.group ?? env.char, groupNotMuted: env.group ?? env.char, notChar: env.user },
+    character: {
+      description: env.description, personality: env.personality, scenario: env.scenario, persona: env.persona,
+      charPrompt: env.charPrompt, charInstruction: env.charInstruction, mesExamplesRaw: env.mesExamplesRaw,
+      charDepthPrompt: env.charDepthPrompt, creatorNotes: env.creatorNotes, version: env.charVersion, firstMessage: env.firstMessage,
+      alternateGreetings: [],
+    },
+    system: { model: env.model ?? '' },
+    functions: { original: () => '', postProcess: (text: string) => text },
+    dynamicMacros: {},
+    extra: {},
+  };
 }
 
 type Handler = (ctx: CallContext) => string;
@@ -251,6 +289,8 @@ function seededRandom(seed: number): () => number {
 function splitChoices(args: string[]): string[] {
   if (args.length > 1) return args;
   const one = args[0] ?? '';
+  // `{{random:a::b::c}}`: `::` takes precedence over commas
+  if (one.includes('::')) return one.split('::').map(s => s.trim());
   // comma separated with `\,` escape
   return one
     .replace(/\\,/g, '\u0002')
@@ -330,6 +370,10 @@ function humanizeDuration(ms: number): string {
 // Built-in macros
 
 const builtins = new Map<string, Handler>();
+/** The names (lower-case) of the built-in macros, for ST's `macros.registry.hasMacro`. */
+export function builtinMacroNames(): string[] {
+  return [...builtins.keys()];
+}
 const reg = (names: string[], h: Handler) => names.forEach(n => builtins.set(n.toLowerCase(), h));
 
 reg(['user'], c => c.env.user);
@@ -643,7 +687,7 @@ function evaluate(text: string, env: MacroEnv, depth: number): string {
     const args = p.rawArgs.map(resolve);
     try {
       const value = custom
-        ? custom(args, node.body)
+        ? custom(args, node.body, { name: lname, rawArgs: p.rawArgs, env, resolve, offset: node.start })
         : handler!({ name: lname, args, rawArgs: p.rawArgs, env, resolve, offset: node.start });
       out += sanitize(env, value ?? '');
     } catch {
@@ -680,9 +724,17 @@ const LEGACY_ANGLE = /<(USER|BOT|CHAR|CHARIFNOTGROUP|GROUP)>/gi;
 /** Substitute macros in `text`. Equivalent of ST's `substituteParams`. */
 export function substituteMacros(text: string, env: MacroEnv): string {
   if (!text) return text ?? '';
+  const processed = macroProcessors.pre.length || macroProcessors.post.length;
+  const stEnv = processed ? Object.freeze(stMacroEnv(env, text)) : null;
+  for (const { handler } of macroProcessors.pre) {
+    try { text = String(handler(text, stEnv!) ?? ''); } catch (err) { console.warn('[macros] pre-processor failed', err); }
+  }
   let out = evaluate(text, env, 0);
   if (out.includes(TRIM_MARK)) out = out.replace(/(?:\r?\n)*\u0000\u0001TRIM\u0001\u0000(?:\r?\n)*/g, '');
   out = out.replace(LEGACY_ANGLE, (_m, tag: string) => (tag.toUpperCase() === 'USER' ? env.user : env.char));
+  for (const { handler } of macroProcessors.post) {
+    try { out = String(handler(out, stEnv!) ?? ''); } catch (err) { console.warn('[macros] post-processor failed', err); }
+  }
   return out;
 }
 

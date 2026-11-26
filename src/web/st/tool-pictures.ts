@@ -38,7 +38,7 @@ async function store(dataUrl: string, index: number): Promise<string> {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.path) throw new Error(body.error || 'saving the picture of a tool result failed');
-  return `/${body.path}`;
+  return body.path;
 }
 
 /** A tool's return value with its inline pictures stored; any other value as it is. */

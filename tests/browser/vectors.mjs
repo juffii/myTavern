@@ -77,7 +77,7 @@ try {
         source: 'custom', custom_url: embedUrl, custom_model: 'letters', enabled_chats: true, protect: 2, insert: 1, query: 1, score_threshold: 0,
         template: 'Past events:\n{{text}}', position: 0, message_chunk_size: 0, enabled_world_info: true, enabled_for_all: true, max_entries: 2,
       };
-      await ctx.selectCharacterById(0);
+      await ctx.selectCharacterById(ctx.characters.findIndex(c => c.name === 'VectorTest'));
       ctx.chat.splice(1);
     }, embedUrl);
     assert(await page.locator('#mt_vectors_settings').count(), 'settings panel is mounted');

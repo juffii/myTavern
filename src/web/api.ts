@@ -6,10 +6,12 @@ import type { ExtensionEntry, ExtensionVersion } from '@core/st/extensions';
 import type { UsageRecord } from '@core/context/usage';
 import type { CatalogModel, CatalogPage, PricingFile } from '@core/context/pricing';
 import { INLINE_PROFILE, type InlineConnection } from '@core/llm/connections';
+import { toSTWire, fromSTWire, wireFingerprint } from '@core/llm/st-wire';
 import type { CacheSourceStatus } from '@core/context/cache-rule-sources';
 import type { UserCacheRule } from '@core/context/cache-user-rules';
 import type { PermissionMode } from '@core/agent/permissions';
 import type { PermissionAccess, PermissionTarget } from '@core/st/types';
+import { changeItems, mergeApproved, type ChangeItem, type ReviewKind } from '@core/agent/review';
 import { t } from './i18n';
 
 /** Who made a request, recorded in the usage ledger (chat, quiet, script, compress …). */
@@ -17,6 +19,8 @@ export interface StreamMeta {
   source?: string;
   chat?: string;
   character?: string;
+  /** ST chat_completion_source of the connection, sent on the wire for extensions that branch on it */
+  stSource?: string;
 }
 
 export interface StreamStart {
@@ -83,6 +87,8 @@ export interface AppSettings {
   rollback?: 'ask' | 'always' | 'never';
   /** ask before tool calls read or change books, presets and cards, run commands, change messages (core/agent/permissions.ts) */
   permissionMode?: PermissionMode;
+  /** where AI tools search the web (server/search.ts); keys are secrets under ST's names, such as api_key_tavily */
+  webSearch?: { provider?: 'duckduckgo' | 'searxng' | 'tavily' | 'serper' | 'serpapi' | 'zai'; searxngUrl?: string };
   trustedScripts: string[];
   trustedPresetScripts: string[];
   allowedRegex: string[];
@@ -111,6 +117,8 @@ export interface Bootstrap {
   characters: CharacterSummary[];
   groups: ChatGroup[];
   presets: string[];
+  /** every chat completion preset (ST's openai_settings) */
+  presetData?: Record<string, Preset>;
   worlds: string[];
   userAvatars: string[];
   stUserName: string;
@@ -118,17 +126,43 @@ export interface Bootstrap {
 
 const enc = encodeURIComponent;
 
-let unguarded: typeof globalThis.fetch | undefined;
-/** The fetch from before st/permissions.ts guarded it: the app's own requests are not a tool's. */
-export function setUnguardedFetch(fn: typeof globalThis.fetch): void {
-  unguarded = fn;
-}
-const fetch: typeof globalThis.fetch = (input, init) => (unguarded ?? globalThis.fetch).call(globalThis, input, init);
+/** Marks the app's own requests for fetch-patching extensions to see. It proves nothing: see isAppRequest. */
+export const APP_REQUEST_HEADER = 'x-mytavern-app';
+
+/** The RequestInit objects the app itself built: only code holding one can pass it off as the app's. */
+const appInits = new WeakSet<object>();
+
+/**
+ * Whether a request is the app's own. The header is public, so any script could send it; the init
+ * object is not, so this checks that. A fetch hook that passes the init on keeps it the app's; one that
+ * rebuilds it makes it an ordinary request, which is then checked like any other.
+ */
+export const isAppRequest = (init?: RequestInit): boolean => !!init && appInits.has(init);
+
+/**
+ * The app's own requests go through the live `window.fetch`, so an extension that patches it (ST's
+ * request-level extensions) sees them like ST's own requests. st/permissions.ts does not check them as
+ * a tool's request (isAppRequest).
+ */
+const fetch: typeof globalThis.fetch = (input, init) => {
+  const headers = new Headers(init?.headers ?? {});
+  headers.set(APP_REQUEST_HEADER, '1');
+  const own: RequestInit = { ...init, headers };
+  appInits.add(own);
+  return globalThis.fetch.call(globalThis, input, own);
+};
 
 interface AccessGuard {
   check(target: PermissionTarget, access: PermissionAccess, detail?: string): Promise<void>;
   /** for synchronous reads: throws while the user has not answered yet */
   checkSync(target: PermissionTarget, access: PermissionAccess): void;
+  /** whether a write to `target` now is a tool call's that the user reviews first */
+  reviews?(target: PermissionTarget): boolean;
+  /**
+   * Shows the change list of a write; resolves with the parts the user applies (`whole`: all or none),
+   * rejects with a message for the model when they deny it.
+   */
+  review?(target: PermissionTarget, items: ChangeItem[], whole: boolean): Promise<string[]>;
 }
 let accessGuard: AccessGuard | null = null;
 /** Asks the user before a tool call does what the chat does not allow it yet (st/permissions.ts). */
@@ -138,12 +172,18 @@ export function guardAccess(guard: AccessGuard | null): void {
 /** Resolves when allowed (at once outside tool calls); rejects with a message for the model when denied. */
 export const checkAccess = (target: PermissionTarget, access: PermissionAccess, detail?: string): Promise<void> =>
   accessGuard ? accessGuard.check(target, access, detail) : Promise.resolve();
-export const checkAccessSync = (target: PermissionTarget, access: PermissionAccess): void => accessGuard?.checkSync(target, access);
 
 /** A server older than this page (started before an update and not restarted) lacks its newer endpoints. */
 function staleServer(res: Response): Error {
   const where = (() => { try { return new URL(res.url).pathname; } catch { return 'API'; } })();
   return new Error(t`The server doesn't provide ${where}: the myTavern server may still be running the version from before the update. Restart it (close it and run Start.bat or npm start again), then reload the page`);
+}
+
+/** The request never reached the server: the page stays usable after the server was stopped, and its raw
+ *  browser error ("Failed to fetch") says nothing. Rejection mapper for calls a user fires deliberately,
+ *  such as deleting an extension. */
+function unreachable(): Promise<never> {
+  return Promise.reject(new Error(t`Could not reach the myTavern server: it may have been stopped. Nothing was changed on disk — start the server again (Start.bat), reload this page and retry`));
 }
 
 async function json<T>(res: Response): Promise<T> {
@@ -174,13 +214,97 @@ let writeTracker: WriteTracker | null = null;
 export function trackWrites(fn: WriteTracker | null): void {
   writeTracker = fn;
 }
+/**
+ * The app's other pages (other tabs, a tool's tab among them) hear of every write to cards, world
+ * books and presets, so they drop what they keep of the old version (st/other-pages.ts).
+ */
+const otherPages = typeof BroadcastChannel === 'function' ? new BroadcastChannel('mytavern-writes') : null;
+export function onOtherPageWrite(fn: (write: ResourceWrite) => void): void {
+  otherPages?.addEventListener('message', e => fn(e.data as ResourceWrite));
+}
 const tracked = <A extends unknown[], T>(write: (first: NoInfer<A>[0]) => ResourceWrite, fn: (...args: A) => Promise<T>) =>
   async (...args: A): Promise<T> => {
     const w = write(args[0]);
+    const target = { kind: w.kind, name: w.type === 'create' ? '' : w.name };
     // asked first: what tracking reads before and after the write is the app's own doing
-    await checkAccess({ kind: w.kind, name: w.type === 'create' ? '' : w.name }, 'write');
-    return writeTracker ? writeTracker(w, () => fn(...args)) : fn(...args);
+    if (accessGuard?.reviews?.(target)) await reviewWrite(w, target, args);
+    else await checkAccess(target, 'write');
+    const result = await (writeTracker ? writeTracker(w, () => fn(...args)) : fn(...args));
+    otherPages?.postMessage(w);
+    return result;
   };
+
+/** A card, book or preset as it is now, or undefined. */
+async function currentDoc(kind: ResourceWrite['kind'], name: string): Promise<unknown> {
+  try {
+    return (kind === 'world' ? await api.world(name) : kind === 'preset' ? await api.preset(name) : await api.character(name)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const isDoc = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !(v instanceof Blob);
+
+/**
+ * The change list of a tool call's write, shown before it is made (st/permissions.ts): a save part by
+ * part, of which the user may apply some (the saved document then has only those); a delete, rename,
+ * new picture or new card as a whole.
+ */
+async function reviewWrite(w: ResourceWrite, target: PermissionTarget, args: unknown[]): Promise<void> {
+  const whole = (label: string, change: ChangeItem['change'], before: string, after: string): ChangeItem[] =>
+    [{ id: 'whole', label, group: '', change, before, after }];
+  let items: ChangeItem[];
+  let partial = false;
+  let before: unknown;
+  if (w.type === 'create') {
+    const card = args[0];
+    items = isDoc(card) ? changeItems('character', undefined, card)
+      : whole(typeof args[1] === 'string' ? t`Import ${args[1]}` : t`Copy of ${String(args[0])}`, 'add', '', typeof args[1] === 'string' ? args[1] : String(args[0]));
+  } else if (w.type === 'save' && isDoc(args[1])) {
+    before = await currentDoc(w.kind, w.name);
+    items = changeItems(w.kind, before, args[1]);
+    partial = true;
+  } else if (w.type === 'save') {
+    items = whole(t('Replaced with an imported file'), 'edit', w.name, typeof args[2] === 'string' ? args[2] : '');
+  } else if (w.type === 'delete') {
+    const doc = await currentDoc(w.kind, w.name);
+    items = doc ? changeItems(w.kind, doc, undefined) : whole(w.name, 'remove', w.name, '');
+  } else if (w.type === 'rename') {
+    items = whole(t('Name'), 'edit', w.name, String(args[1] ?? ''));
+  } else {
+    items = whole(t('Card image'), 'edit', t('(the current picture)'), t('(a new picture)'));
+  }
+  // a save that changes nothing
+  if (!items.length) return;
+  const approved = await accessGuard!.review!(target, items, !partial);
+  if (partial && approved.length < items.length) args[1] = mergeApproved(w.kind as ReviewKind, before, args[1], approved);
+}
+
+/**
+ * A closed chat leaves the screen at once and its last save finishes behind it (a remote link can take
+ * seconds). Whatever reads, renames or deletes that owner's chats (a card's or group's) waits for that
+ * save, so a reopened chat is current and a deleted one is not written back.
+ */
+const closingSaves = new Map<string, Set<Promise<unknown>>>();
+
+export function trackClosingSave(owner: string, save: Promise<unknown>): void {
+  const saves = closingSaves.get(owner) ?? new Set();
+  closingSaves.set(owner, saves);
+  const done: Promise<unknown> = save.catch(() => {}).finally(() => {
+    saves.delete(done);
+    if (!saves.size && closingSaves.get(owner) === saves) closingSaves.delete(owner);
+  });
+  saves.add(done);
+}
+
+export const hasClosingSaves = () => closingSaves.size > 0;
+
+/** `run` once the closing saves of `owner` (of everyone without one) are done. */
+async function afterSaves<T>(owner: string | null, run: () => Promise<T>): Promise<T> {
+  const waiting = owner === null ? [...closingSaves.values()].flatMap(saves => [...saves]) : [...(closingSaves.get(owner) ?? [])];
+  if (waiting.length) await Promise.all(waiting);
+  return run();
+}
 
 export const api = {
   bootstrap: () => fetch('/api/bootstrap').then(r => json<Bootstrap>(r)),
@@ -188,12 +312,12 @@ export const api = {
   groups: () => fetch('/api/groups', { cache: 'no-cache' }).then(r => json<ChatGroup[]>(r)),
   createGroup: (group: Partial<ChatGroup>) => post('/api/groups', group).then(r => json<ChatGroup>(r)),
   saveGroup: (group: ChatGroup) => put(`/api/groups/${enc(group.id)}`, group).then(r => json<ChatGroup>(r)),
-  deleteGroup: (id: string, chats = true) => fetch(`/api/groups/${enc(id)}?chats=${chats ? 1 : 0}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
-  groupChats: (id: string) => fetch(`/api/groups/${enc(id)}/chats`, { cache: 'no-cache' }).then(r => json<ChatSummary[]>(r)),
-  groupChat: (id: string, file: string) => fetch(`/api/groups/${enc(id)}/chats/${enc(file)}`, { cache: 'no-cache' }).then(r => json<ChatFile>(r)),
+  deleteGroup: (id: string, chats = true) => afterSaves(id, () => fetch(`/api/groups/${enc(id)}?chats=${chats ? 1 : 0}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r))),
+  groupChats: (id: string) => afterSaves(id, () => fetch(`/api/groups/${enc(id)}/chats`, { cache: 'no-cache' }).then(r => json<ChatSummary[]>(r))),
+  groupChat: (id: string, file: string) => afterSaves(id, () => fetch(`/api/groups/${enc(id)}/chats/${enc(file)}`, { cache: 'no-cache' }).then(r => json<ChatFile>(r))),
   saveGroupChat: (id: string, file: string, header: ChatHeader, messages: ChatMessage[]) => put(`/api/groups/${enc(id)}/chats/${enc(file)}`, { header, messages }).then(r => json<{ ok: true }>(r)),
-  renameGroupChat: (id: string, file: string, name: string) => post(`/api/groups/${enc(id)}/chats/${enc(file)}/rename`, { name }).then(r => json<{ file: string }>(r)),
-  deleteGroupChat: (id: string, file: string) => fetch(`/api/groups/${enc(id)}/chats/${enc(file)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
+  renameGroupChat: (id: string, file: string, name: string) => afterSaves(id, () => post(`/api/groups/${enc(id)}/chats/${enc(file)}/rename`, { name }).then(r => json<{ file: string }>(r))),
+  deleteGroupChat: (id: string, file: string) => afterSaves(id, () => fetch(`/api/groups/${enc(id)}/chats/${enc(file)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r))),
   groupChatExportUrl: (id: string, file: string, format: 'jsonl' | 'txt') => `/api/groups/${enc(id)}/chats/${enc(file)}/export?format=${format}`,
 
   // characters
@@ -220,13 +344,13 @@ export const api = {
     return fetch(`/api/characters/${enc(avatar)}/import`, { method: 'POST', body: form }).then(r => json<{ avatar: string; name: string; hasBook: boolean }>(r));
   }),
   duplicateCharacter: tracked(() => ({ type: 'create', kind: 'character' }), (avatar: string) => fetch(`/api/characters/${enc(avatar)}/duplicate`, { method: 'POST' }).then(r => json<{ avatar: string }>(r))),
-  renameCharacter: tracked(avatar => ({ type: 'rename', kind: 'character', name: avatar }), (avatar: string, name: string, chats: boolean = false) => post(`/api/characters/${enc(avatar)}/rename`, { name, chats }).then(r => json<{ avatar: string; settings: AppSettings }>(r))),
+  renameCharacter: tracked(avatar => ({ type: 'rename', kind: 'character', name: avatar }), (avatar: string, name: string, chats: boolean = false) => afterSaves(avatar, () => post(`/api/characters/${enc(avatar)}/rename`, { name, chats }).then(r => json<{ avatar: string; settings: AppSettings }>(r)))),
   replaceCharacterImage: tracked(avatar => ({ type: 'image', kind: 'character', name: avatar }), (avatar: string, file: Blob) => {
     const form = new FormData();
     form.append('file', file, 'avatar.png');
     return fetch(`/api/characters/${enc(avatar)}/image`, { method: 'PUT', body: form }).then(r => json<{ ok: true }>(r));
   }),
-  deleteCharacter: tracked(avatar => ({ type: 'delete', kind: 'character', name: avatar }), (avatar: string, deleteChats: boolean) => fetch(`/api/characters/${enc(avatar)}?chats=${deleteChats ? 1 : 0}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r))),
+  deleteCharacter: tracked(avatar => ({ type: 'delete', kind: 'character', name: avatar }), (avatar: string, deleteChats: boolean) => afterSaves(avatar, () => fetch(`/api/characters/${enc(avatar)}?chats=${deleteChats ? 1 : 0}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)))),
   avatarUrl: (avatar: string, full = false) => `/thumbnail?type=avatar&file=${enc(avatar)}${full ? '&full=1' : ''}`,
   characterExportUrl: (avatar: string, format: 'png' | 'json') => `/api/characters/${enc(avatar)}/export?format=${format}`,
 
@@ -244,24 +368,25 @@ export const api = {
   themes: () => fetch('/api/themes').then(r => json<Array<{ name: string; data: any }>>(r)),
   saveTheme: (name: string, data: Record<string, unknown>) => put(`/api/themes/${enc(name)}`, data).then(r => json<{ name: string }>(r)),
   deleteTheme: (name: string) => fetch(`/api/themes/${enc(name)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
-  extensions: () => fetch('/api/extensions').then(r => json<ExtensionEntry[]>(r)),
-  installExtension: (url: string, branch = '') => post('/api/extensions/install', { url, branch }).then(r => json<ExtensionEntry>(r)),
-  extensionVersion: (folder: string, fetchRemote = false) => fetch(`/api/extensions/${enc(folder)}/version${fetchRemote ? '?fetch=1' : ''}`).then(r => json<ExtensionVersion>(r)),
-  updateExtension: (folder: string) => post(`/api/extensions/${enc(folder)}/update`, {}).then(r => json<ExtensionVersion & { isUpToDate: boolean }>(r)),
-  deleteExtension: (folder: string) => fetch(`/api/extensions/${enc(folder)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
+  extensions: () => fetch('/api/extensions').then(r => json<ExtensionEntry[]>(r), unreachable),
+  installExtension: (url: string, branch = '') => post('/api/extensions/install', { url, branch }).then(r => json<ExtensionEntry>(r), unreachable),
+  extensionVersion: (folder: string, fetchRemote = false) => fetch(`/api/extensions/${enc(folder)}/version${fetchRemote ? '?fetch=1' : ''}`).then(r => json<ExtensionVersion>(r), unreachable),
+  updateExtension: (folder: string) => post(`/api/extensions/${enc(folder)}/update`, {}).then(r => json<ExtensionVersion & { isUpToDate: boolean }>(r), unreachable),
+  serverPlugins: () => fetch('/api/server-plugins').then(r => json<import('@core/st/extensions').PluginsState>(r), unreachable),
+  deleteExtension: (folder: string) => fetch(`/api/extensions/${enc(folder)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r), unreachable),
   quickReplies: () => fetch('/api/quick-replies').then(r => json<Array<{ name: string; data: any }>>(r)),
   saveQuickReplySet: (set: QuickReplySet, create = false) => (create ? post('/api/quick-replies', set) : put(`/api/quick-replies/${enc(set.name)}`, set)).then(r => json<QuickReplySet>(r)),
   renameQuickReplySet: (from: string, name: string) => post(`/api/quick-replies/${enc(from)}/rename`, { name }).then(r => json<QuickReplySet>(r)),
   deleteQuickReplySet: (name: string) => fetch(`/api/quick-replies/${enc(name)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
 
   // chats
-  chats: (avatar: string) => fetch(`/api/characters/${enc(avatar)}/chats`, { cache: 'no-cache' }).then(r => json<ChatSummary[]>(r)),
-  recentChats: (limit: number) => fetch(`/api/recent-chats?limit=${limit}`, { cache: 'no-cache' }).then(r => json<Array<ChatSummary & { avatar: string }>>(r)),
+  chats: (avatar: string) => afterSaves(avatar, () => fetch(`/api/characters/${enc(avatar)}/chats`, { cache: 'no-cache' }).then(r => json<ChatSummary[]>(r))),
+  recentChats: (limit: number) => afterSaves(null, () => fetch(`/api/recent-chats?limit=${limit}`, { cache: 'no-cache' }).then(r => json<Array<ChatSummary & { avatar: string }>>(r))),
   version: () => fetch('/version').then(r => json<{ pkgVersion: string }>(r)),
-  chat: (avatar: string, file: string) => fetch(`/api/chats/${enc(avatar)}/${enc(file)}`, { cache: 'no-cache' }).then(r => json<ChatFile>(r)),
+  chat: (avatar: string, file: string) => afterSaves(avatar, () => fetch(`/api/chats/${enc(avatar)}/${enc(file)}`, { cache: 'no-cache' }).then(r => json<ChatFile>(r))),
   saveChat: (avatar: string, file: string, header: ChatHeader, messages: ChatMessage[]) => put(`/api/chats/${enc(avatar)}/${enc(file)}`, { header, messages }).then(r => json<{ ok: true }>(r)),
-  renameChat: (avatar: string, file: string, name: string) => post(`/api/chats/${enc(avatar)}/${enc(file)}/rename`, { name }).then(r => json<{ file: string }>(r)),
-  deleteChat: (avatar: string, file: string) => fetch(`/api/chats/${enc(avatar)}/${enc(file)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)),
+  renameChat: (avatar: string, file: string, name: string) => afterSaves(avatar, () => post(`/api/chats/${enc(avatar)}/${enc(file)}/rename`, { name }).then(r => json<{ file: string }>(r))),
+  deleteChat: (avatar: string, file: string) => afterSaves(avatar, () => fetch(`/api/chats/${enc(avatar)}/${enc(file)}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r))),
   chatExportUrl: (avatar: string, file: string, format: 'jsonl' | 'txt') => `/api/chats/${enc(avatar)}/${enc(file)}/export?format=${format}`,
 
   // world info
@@ -287,7 +412,11 @@ export const api = {
   /** run a command on this computer (server/shell.ts); st/shell.ts asks the user first */
   shell: (command: string, timeout?: number, signal?: AbortSignal) =>
     fetch('/api/shell', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, timeout }), signal }).then(r => json<ShellResult>(r)),
-  workspaceFiles: () => fetch('/api/workspace', { cache: 'no-cache' }).then(r => json<{ dir: string; files: WorkspaceFile[] }>(r)),
+  /** every file of the workspace, or those under `dir`; `skip` leaves folders out by path */
+  workspaceFiles: (opts: { dir?: string; skip?: string[] } = {}) => {
+    const query = [...(opts.dir ? [`dir=${enc(opts.dir)}`] : []), ...(opts.skip ?? []).map(s => `skip=${enc(s)}`)].join('&');
+    return fetch(`/api/workspace${query ? `?${query}` : ''}`, { cache: 'no-cache' }).then(r => json<{ dir: string; files: WorkspaceFile[] }>(r));
+  },
   /** a text file of the workspace; null when there is none */
   workspaceRead: async (path: string) => {
     const res = await fetch(`/api/workspace/file?path=${enc(path)}`, { cache: 'no-cache' });
@@ -365,16 +494,46 @@ export const api = {
   },
 
   async *rawStream(target: string | InlineConnection, request: LLMRequest, signal?: AbortSignal, useSaved = false, meta: StreamMeta = {}): AsyncGenerator<LLMStreamEvent> {
-    const res = await fetch('/api/llm/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...(typeof target === 'string' ? { profileId: target } : { connection: target }), request, useSaved, meta }),
-      signal,
-    });
-    if (!res.ok || !res.body) {
-      yield { type: 'error', message: `${res.status} ${await res.text().catch(() => '')}`, status: res.status };
+    // An inline connection has no ST source of its own: the provider-neutral endpoint takes it.
+    if (typeof target !== 'string') {
+      yield* providerStream(target, request, signal, useSaved, meta);
       return;
     }
+    // The ST wire form, so a SillyTavern extension that rewrites generations by patching window.fetch
+    // (防截断, prompt injectors, tool shims …) sees this request exactly like ST's own. `mytavern`
+    // carries the untouched request: a fingerprint match lets the server keep every myTavern extra.
+    const wire = toSTWire(request);
+    const streamed = wire.stream !== false;
+    const payload = {
+      ...wire,
+      chat_completion_source: meta.stSource ?? 'custom',
+      mytavern: { profileId: target, useSaved, meta, request, fingerprint: wireFingerprint(wire) },
+    };
+    // globalThis.fetch on purpose: the app's own `fetch` keeps the pre-hook copy so hooks cannot see it.
+    const res = await globalThis.fetch('/api/backends/chat-completions/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      // the server reports a provider error as 502 with the provider's own status in the body
+      const text = await res.text().catch(() => '');
+      let error: any;
+      try { error = JSON.parse(text)?.error; } catch { /* not JSON */ }
+      if (error && typeof error === 'object' && error.message) yield { type: 'error', message: String(error.message), status: Number(error.status) || res.status };
+      else yield { type: 'error', message: `${res.status} ${text}`, status: res.status };
+      return;
+    }
+    if (!streamed) {
+      let json: any;
+      try { json = await res.json(); } catch (err) { yield { type: 'error', message: `Bad response: ${(err as Error).message}` }; return; }
+      if (json?.error) { yield wireError(json.error); return; }
+      for (const ev of wireEvents(json)) yield ev;
+      yield { type: 'done', finishReason: json?.choices?.[0]?.finish_reason ?? 'stop' };
+      return;
+    }
+    if (!res.body) { yield { type: 'error', message: 'Missing response stream' }; return; }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
@@ -392,9 +551,9 @@ export const api = {
             .filter(l => l.startsWith('data:'))
             .map(l => l.slice(5).replace(/^ /, ''))
             .join('\n');
-          if (!data) continue;
+          if (!data || data === '[DONE]') continue;
           try {
-            yield JSON.parse(data) as LLMStreamEvent;
+            for (const ev of wireEvents(JSON.parse(data))) yield ev;
           } catch { /* skip malformed */ }
         }
       }
@@ -403,3 +562,85 @@ export const api = {
     }
   },
 };
+
+/** The provider-neutral endpoint: used for inline connections (Tavern Helper custom_api, vectors). */
+async function* providerStream(target: InlineConnection, request: LLMRequest, signal: AbortSignal | undefined, useSaved: boolean, meta: StreamMeta): AsyncGenerator<LLMStreamEvent> {
+  const res = await fetch('/api/llm/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ connection: target, request, useSaved, meta }),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    yield { type: 'error', message: `${res.status} ${await res.text().catch(() => '')}`, status: res.status };
+    return;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf('\n\n')) !== -1) {
+        const chunk = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        const data = chunk.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n');
+        if (!data) continue;
+        try { yield JSON.parse(data) as LLMStreamEvent; } catch { /* skip malformed */ }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/** A wire error, keeping the provider's status (the agent loop falls back to text tools on a 400/422). */
+function wireError(error: any): LLMStreamEvent {
+  const status = Number(error?.status);
+  return { type: 'error', message: String(error?.message ?? error), ...(status ? { status } : {}) };
+}
+
+/** One OpenAI-style chunk (or a whole non-stream answer) as the session's events. */
+function* wireEvents(json: any): Generator<LLMStreamEvent> {
+  if (json?.error) { yield wireError(json.error); return; }
+  const extra = json?.mytavern;
+  if (extra?.type === 'usage') {
+    const { type: _t, ...usage } = extra;
+    yield { type: 'usage', ...usage };
+  } else if (extra?.type === 'image') {
+    yield { type: 'image', url: String(extra.url ?? '') };
+  } else if (extra?.type === 'done') {
+    yield { type: 'done', finishReason: extra.finishReason };
+  } else if (extra) {
+    if (extra.usage) yield { type: 'usage', ...extra.usage };
+    for (const url of extra.images ?? []) yield { type: 'image', url: String(url) };
+  }
+  // a non-stream answer carries both: the server's own usage (above) wins over the OpenAI copy
+  if (json?.usage && extra?.type !== 'usage' && !extra?.usage) {
+    yield {
+      type: 'usage',
+      input: Number(json.usage.prompt_tokens ?? 0) || undefined,
+      output: Number(json.usage.completion_tokens ?? 0) || undefined,
+      cached: Number(json.usage.prompt_tokens_details?.cached_tokens ?? 0) || undefined,
+    };
+  }
+  for (const choice of json?.choices ?? []) {
+    const delta = choice?.delta ?? choice?.message ?? {};
+    if (typeof delta.content === 'string' && delta.content) yield { type: 'text', delta: delta.content };
+    const reasoning = delta.reasoning_content ?? delta.reasoning ?? delta.thinking;
+    if (typeof reasoning === 'string' && reasoning) yield { type: 'reasoning', delta: reasoning };
+    if (typeof delta.signature === 'string' && delta.signature) yield { type: 'signature', delta: delta.signature };
+    for (const call of delta.tool_calls ?? []) {
+      yield {
+        type: 'tool_call',
+        index: Number(call?.index ?? 0),
+        ...(call?.id ? { id: String(call.id) } : {}),
+        ...(call?.function?.name ? { name: String(call.function.name) } : {}),
+        ...(typeof call?.function?.arguments === 'string' ? { argsDelta: call.function.arguments } : {}),
+      };
+    }
+  }
+}

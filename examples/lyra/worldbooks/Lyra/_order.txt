@@ -1,15 +1,6 @@
-Start/
-Tools/
-Design/
-Basics/
-Prompts/
-Worldbooks/
-Regex/
-MVU/
-EJS/
-Tavern Helper/
-UI/
-Presets/
-STscript/
-myTavern/
-Checklist/
+Getting started/
+Usage/
+Extensions/
+Scripting/
+Administration/
+Lyra/

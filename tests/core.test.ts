@@ -59,6 +59,8 @@ describe('macros', () => {
     const e = env({ random: () => 0 });
     expect(substituteMacros('{{random::a::b}}', e)).toBe('a');
     expect(substituteMacros('{{random:x,y}}', e)).toBe('x');
+    expect(substituteMacros('{{random: m :: n,o }}', e)).toBe('m');
+    expect(substituteMacros('{{random:A|B|C}}', e)).toBe('A|B|C');
     expect(substituteMacros('{{roll:1d6}}', e)).toBe('1');
     expect(['p', 'q']).toContain(substituteMacros('{{pick::p::q}}', e));
   });

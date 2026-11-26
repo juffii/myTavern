@@ -73,7 +73,11 @@ export function installBuiltinSlashCommands(register: Register): void {
   });
   for (const action of ['id', 'write', 'delete', 'rename', 'read']) register(`secret-${action}`, async (ctx, cmd) => {
     const { persistSettings } = await import('../store'); await persistSettings();
-    const result = await api.scriptSecret({ action, key: ctx.arg(cmd, 'key'), value: ctx.text(cmd), id: ctx.arg(cmd, 'id'), label: ctx.arg(cmd, 'label'), empty: truth(ctx.arg(cmd, 'empty')) });
+    const key = ctx.arg(cmd, 'key');
+    const result = await api.scriptSecret({ action, key, value: ctx.text(cmd), id: ctx.arg(cmd, 'id'), label: ctx.arg(cmd, 'label'), empty: truth(ctx.arg(cmd, 'empty')) });
+    if (action === 'write') await eventSource.emit(event_types.SECRET_WRITTEN, key);
+    else if (action === 'delete') await eventSource.emit(event_types.SECRET_DELETED, key);
+    else if (action === 'rename') await eventSource.emit(event_types.SECRET_EDITED, key);
     if (result.settings) { const { adoptSettings } = await import('../store'); await adoptSettings(result.settings); } return result.value;
   });
   register('preset', async (ctx, cmd) => {
@@ -122,12 +126,12 @@ export function installBuiltinSlashCommands(register: Register): void {
   });
   register('persona-create', async (ctx, cmd) => {
     const name = ctx.arg(cmd, 'name').trim(); if (!name) return '';
-    const { createPersona } = await import('./th/character'); const id = await createPersona(name, await personaFields(ctx, cmd));
+    const { createPersona } = await import('./personas'); const id = await createPersona(name, await personaFields(ctx, cmd));
     if (!falsity(ctx.arg(cmd, 'select', 'true'))) { const { selectPersona } = await import('../store'); await selectPersona(id); } return id;
   });
   register('persona-update', async (ctx, cmd) => {
     const target = persona(ctx.arg(cmd, 'persona')); if (!target) return '';
-    const { replacePersona } = await import('./th/character'); await replacePersona(target.avatar, await personaFields(ctx, cmd)); return target.avatar;
+    const { replacePersona } = await import('./personas'); await replacePersona(target.avatar, await personaFields(ctx, cmd)); return target.avatar;
   });
   register('persona-get', async (ctx, cmd) => {
     const target = persona(ctx.arg(cmd, 'persona')); if (!target) return '';
@@ -138,7 +142,7 @@ export function installBuiltinSlashCommands(register: Register): void {
   register('persona-delete', async (ctx, cmd) => {
     const target = persona(ctx.arg(cmd, 'persona')); if (!target) return 'false';
     if (!truth(ctx.arg(cmd, 'silent')) && await callGenericPopup(t`Delete the persona "${target.name}"?`, POPUP_TYPE.CONFIRM) !== POPUP_RESULT.AFFIRMATIVE) return 'false';
-    const { deletePersona } = await import('./th/character'); await deletePersona(target.avatar);
+    const { deletePersona } = await import('./personas'); await deletePersona(target.avatar);
     if (truth(ctx.arg(cmd, 'deleteAvatar'))) await api.deleteUserAvatar(target.avatar);
     if (st.settings!.powerUser.default_persona === target.avatar) { delete st.settings!.powerUser.default_persona; await st.saveSettings({ powerUser: st.settings!.powerUser }); }
     if (st.settings!.personaAvatar === target.avatar) { const { selectPersona } = await import('../store'); await selectPersona(st.settings!.personas[0]?.avatar ?? ''); } return 'true';
@@ -146,7 +150,7 @@ export function installBuiltinSlashCommands(register: Register): void {
   register('persona-duplicate', async (ctx, cmd) => {
     const target = persona(ctx.arg(cmd, 'persona')); if (!target) return '';
     const response = await fetch(api.userAvatarUrl(target.avatar, true)); const avatar = response.ok ? await response.blob() : undefined;
-    const { createPersona } = await import('./th/character'); const id = await createPersona(ctx.arg(cmd, 'name') || `${target.name} (copy)`, { ...target, avatar });
+    const { createPersona } = await import('./personas'); const id = await createPersona(ctx.arg(cmd, 'name') || `${target.name} (copy)`, { ...target, avatar });
     if (truth(ctx.arg(cmd, 'select'))) { const { selectPersona } = await import('../store'); await selectPersona(id); } return id;
   });
   register('persona-set', async (ctx, cmd) => {

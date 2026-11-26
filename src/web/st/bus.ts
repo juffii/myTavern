@@ -106,6 +106,12 @@ export const event_types = {
   PERSONA_UPDATED: 'persona_updated',
   PERSONA_RENAMED: 'persona_renamed',
   PERSONA_DELETED: 'persona_deleted',
+  TTS_JOB_STARTED: 'tts_job_started',
+  TTS_AUDIO_READY: 'tts_audio_ready',
+  TTS_JOB_COMPLETE: 'tts_job_complete',
+  ITEMIZED_PROMPTS_LOADED: 'itemized_prompts_loaded',
+  ITEMIZED_PROMPTS_SAVED: 'itemized_prompts_saved',
+  ITEMIZED_PROMPTS_DELETED: 'itemized_prompts_deleted',
   /** myTavern: a summary now replaces older messages (what the model saw of them is gone) */
   CONTEXT_COMPACTED: 'mytavern_context_compacted',
 } as const;

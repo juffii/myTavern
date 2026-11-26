@@ -21,8 +21,8 @@ export async function shell(command: string, opts: { timeout?: number } = {}): P
 }
 
 export const workspace = {
-  /** the folder on this computer, and its files */
-  list: (): Promise<{ dir: string; files: WorkspaceFile[] }> => api.workspaceFiles(),
+  /** the folder on this computer, and its files: all of them, or those under `dir`; `skip` leaves folders out by path */
+  list: (opts: { dir?: string; skip?: string[] } = {}): Promise<{ dir: string; files: WorkspaceFile[] }> => api.workspaceFiles(opts),
   read: (path: string): Promise<string | null> => api.workspaceRead(path),
   /** a picture (or any file) as a data URL, for a tool to return to the model; null when there is none */
   dataUrl: (path: string): Promise<string | null> => api.workspaceDataUrl(path),

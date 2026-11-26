@@ -1,0 +1,7 @@
+Connections/
+Characters/
+Chats/
+Prompts/
+World Info/
+Agent/
+Settings and appearance.md

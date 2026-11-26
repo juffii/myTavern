@@ -3,7 +3,7 @@
  * fields, keys, content, groups, timed effects and filters. The world info explorer
  * (worldinfo-explorer.tsx) shows it in place of the list when an entry is opened.
  */
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { WorldEntry } from '@core/st/types';
 import { lifecycleOf, setLifecycle, messageDepth } from '@core/prompt/lifecycle';
 import { folderOf, normalizeFolder } from '@core/worldinfo/folders';
@@ -13,9 +13,7 @@ import { TokenCount } from './token-count';
 import { t } from '../i18n';
 import { useApp } from '../store';
 import { Select2 } from './kit';
-import { settings as templateSettings } from '../st/ejs';
-
-const WorldInfoCodeEditor = lazy(() => import('./worldinfo-code-editor'));
+import { EntryTrace } from './worldinfo-trace';
 
 // ---- positions ------------------------------------------------------------------------------------------
 
@@ -62,9 +60,8 @@ const optNum = (v: string) => (v === '' ? null : Number(v));
 // ---- small inputs ------------------------------------------------------------------------------------------
 
 /** Local draft committed on blur, so typing doesn't re-sort or save on every keystroke. */
-function Draft({ value, onCommit, area, codeEditor, uid, ...rest }: { value: string; onCommit: (v: string) => void; area?: boolean; codeEditor?: boolean; uid?: number; id?: string; className?: string; placeholder?: string; rows?: number; name?: string; list?: string }) {
+function Draft({ value, onCommit, area, ...rest }: { value: string; onCommit: (v: string) => void; area?: boolean; id?: string; className?: string; placeholder?: string; rows?: number; name?: string; list?: string }) {
   const [v, setV] = useState(value);
-  const [editing, setEditing] = useState(false);
   useEffect(() => setV(value), [value]);
   // a row scrolled out of the list unmounts without a blur: keep what was typed
   const pending = useRef({ v, value, onCommit });
@@ -74,11 +71,7 @@ function Draft({ value, onCommit, area, codeEditor, uid, ...rest }: { value: str
     if (p.v !== p.value) p.onCommit(p.v);
   }, []);
   const props = { ...rest, value: v, onChange: (e: { target: { value: string } }) => setV(e.target.value), onBlur: () => v !== value && onCommit(v) };
-  return area ? <>
-    {codeEditor ? <button type="button" className="menu_button editor_maximize" title={t('Code editor')} aria-label={t('Code editor')} onClick={() => setEditing(true)}><i className="fa-solid fa-code" /></button> : null}
-    <textarea {...props} />
-    {editing ? <Suspense fallback={<span>{t('Loading the code editor…')}</span>}><WorldInfoCodeEditor value={v} uid={uid} onClose={() => setEditing(false)} onSave={next => { setV(next); onCommit(next); setEditing(false); }} /></Suspense> : null}
-  </> : <input type="text" {...props} />;
+  return area ? <textarea {...props} /> : <input type="text" {...props} />;
 }
 
 function Control({ label, children, className = 'flex1', title }: { label: ReactNode; children: ReactNode; className?: string; title?: string }) {
@@ -118,7 +111,7 @@ function NumberCell({ label, icon, value, placeholder, zeroEmpty, onChange }: { 
 
 // ---- the settings form ---------------------------------------------------------------------------------
 
-function EntryEdit({ entry, onChange, folders, onFolder }: EntryPageProps) {
+function EntryEdit({ entry, onChange, folders, onFolder }: Omit<EntryPageProps, 'book'>) {
   const characters = useApp(s => s.characters);
   const cf = entry.characterFilter ?? { isExclude: false, names: [], tags: [] };
   const sources: Array<[keyof WorldEntry, string]> = [
@@ -210,7 +203,7 @@ function EntryEdit({ entry, onChange, folders, onFolder }: EntryPageProps) {
                 </span>
               </small>
             </label>
-            <Draft area codeEditor={templateSettings().enabled && templateSettings().code_editor} uid={entry.uid} id={`world_entry_content_${entry.uid}`} className="text_pole mdHotkeys" rows={8} placeholder={isImageType(entryType(entry.comment ?? '')) ? t('A caption of the picture: sent as the text of its message') : t('What this keyword should mean to the AI, sent verbatim')} value={entry.content ?? ''} onCommit={v => onChange({ content: v })} />
+            <Draft area id={`world_entry_content_${entry.uid}`} className="text_pole mdHotkeys" rows={8} placeholder={isImageType(entryType(entry.comment ?? '')) ? t('A caption of the picture: sent as the text of its message') : t('What this keyword should mean to the AI, sent verbatim')} value={entry.content ?? ''} onCommit={v => onChange({ content: v })} />
           </div>
         </div>
       </div>
@@ -310,6 +303,8 @@ function EntryEdit({ entry, onChange, folders, onFolder }: EntryPageProps) {
 // ---- the entry page -----------------------------------------------------------------------------------------
 
 export interface EntryPageProps {
+  /** the entry's book */
+  book: string;
   entry: WorldEntry;
   onChange: (patch: Partial<WorldEntry>) => void;
   /** the book's folders, offered by the folder field */
@@ -335,7 +330,7 @@ export const roleLabel = (e: WorldEntry): string => (pictured(e) ? t('User') : [
 export const lifecycleLabel = (e: WorldEntry): string => (lifecycleOf(e) === 'persistent' ? t('Persistent') : t('Single turn'));
 
 /** The whole entry: title and switch, the fields ST shows in an entry's header, then its settings. */
-export function EntryPage({ entry, onChange, folders, onFolder }: EntryPageProps) {
+export function EntryPage({ book, entry, onChange, folders, onFolder }: EntryPageProps) {
   const status = entry.constant ? 'constant' : entry.vectorized ? 'vectorized' : 'normal';
   const inChat = inChatOf(entry);
   const inHistory = inHistoryOf(entry);
@@ -407,6 +402,7 @@ export function EntryPage({ entry, onChange, folders, onFolder }: EntryPageProps
             <input aria-label={t('Probability')} title={t('Probability')} className="text_pole margin0 mt-wi-page-num" type="number" min={0} max={100} disabled={!entry.useProbability} value={entry.probability} onChange={e => onChange({ probability: Number(e.target.value) })} />
           </Control>
         </div>
+        <EntryTrace book={book} uid={entry.uid} />
         <EntryEdit entry={entry} onChange={onChange} folders={folders} onFolder={onFolder} />
       </form>
     </div>

@@ -358,6 +358,23 @@ describe('custom request processing', () => {
     expect(conv).toBeTruthy(); expect(buildOpenAIHeaders(xai, 'k', { messages: turn('two') })['x-grok-conv-id']).toBe(conv);
     expect(buildOpenAIHeaders(custom, 'k', { messages: turn('one') })).not.toHaveProperty('x-grok-conv-id');
   });
+  it('names itself and the conversation to OpenCode Go', () => {
+    const go = { ...custom, source: 'opencode-go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', model: 'kimi-k3' };
+    const turn = (input: string): LLMMessage[] => [{ role: 'system', content: 'Rules', cache: true }, { role: 'user', content: input }];
+    const a = buildOpenAIHeaders(go, 'k', { messages: turn('one') });
+    expect(a['User-Agent']).toMatch(/^myTavern\/\d/);
+    expect(a['x-opencode-session']).toBeTruthy();
+    expect(buildOpenAIHeaders(go, 'k', { messages: turn('two') })['x-opencode-session']).toBe(a['x-opencode-session']);
+    expect(buildOpenAIHeaders(go, 'k', { messages: [{ role: 'system', content: 'Other rules', cache: true }, { role: 'user', content: 'one' }] })['x-opencode-session']).not.toBe(a['x-opencode-session']);
+    // a Custom connection to the same host is OpenCode too; the user's own headers win
+    expect(buildOpenAIHeaders({ ...custom, baseUrl: 'https://opencode.ai/inference/go/openai/v1' }, 'k', { messages: turn('one') })).toHaveProperty('x-opencode-session');
+    expect(buildOpenAIHeaders({ ...go, extraHeaders: { 'User-Agent': 'mine/1' } }, 'k', { messages: turn('one') })['User-Agent']).toBe('mine/1');
+    expect(buildOpenAIHeaders(custom, 'k', { messages: turn('one') })).not.toHaveProperty('x-opencode-session');
+    // DeepSeek through the gateway gets every tool turn's thinking back, as on DeepSeek's own API
+    const tools: LLMMessage[] = [{ role: 'user', content: 'a' }, { role: 'assistant', content: '', reasoning: 'r1', tool_calls: [{ id: '1', name: 'f', arguments: '{}' }] }, { role: 'tool', tool_call_id: '1', content: 'x' }, { role: 'user', content: 'b' }];
+    const sent = buildOpenAIBody({ ...go, model: 'deepseek-v4-pro' }, { messages: tools, tools: [{ name: 'f', description: '', parameters: {} }] }).messages as any[];
+    expect(sent[1].reasoning_content).toBe('r1');
+  });
   it('asks for stream usage where it is opt-in and reads every cache-hit field', () => {
     expect(buildOpenAIBody({ ...custom, baseUrl: 'https://api.moonshot.cn/v1' }, { messages: [] }).stream_options).toEqual({ include_usage: true });
     expect(buildOpenAIBody(custom, { messages: [] })).not.toHaveProperty('stream_options');

@@ -60,7 +60,10 @@ try {
   await list.waitFor();
   const row = id => list.locator(`li[data-pm-identifier="${id}"]`);
   const poolRow = id => page.locator(`.mt-pm-pool li[data-pm-unused="${id}"]`);
-  const poolIds = () => page.locator('.mt-pm-pool li[data-pm-unused]').evaluateAll(ls => ls.map(l => l.dataset.pmUnused));
+  // Loading the preset appends ST's default prompts it lacks (sanitizeServiceSettings); they wait in the
+  // unused prompts after the fixture's own, which are the ones this test moves around
+  const stDefaults = ['worldInfoBefore', 'personaDescription', 'charDescription', 'charPersonality', 'scenario', 'enhanceDefinitions', 'nsfw', 'worldInfoAfter', 'dialogueExamples', 'jailbreak'];
+  const poolIds = () => page.locator('.mt-pm-pool li[data-pm-unused]').evaluateAll((ls, skip) => ls.map(l => l.dataset.pmUnused).filter(id => !skip.includes(id)), stDefaults);
   const tool = icon => page.locator(`.mt-pm-toolbar .${icon}`);
   const ids = () => list.locator('li[data-pm-identifier]').evaluateAll(ls => ls.map(l => l.dataset.pmIdentifier));
   const expectOrder = async (expected, message) => {
@@ -96,7 +99,7 @@ try {
 
   await expectOrder(['main', 'note', 'chatHistory'], 'Initial order');
   const poolToggle = page.locator('.mt-pm-top .mt-pm-pool-toggle');
-  assert.equal(await poolToggle.locator('small').textContent(), '(1)', 'The unused prompts are counted in their header');
+  assert.equal(await poolToggle.locator('small').textContent(), `(${1 + stDefaults.length})`, 'The unused prompts are counted in their header');
   assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.mt-pm-top')).position), 'sticky', 'The toolbar stays pinned');
   assert.equal(await page.locator('.mt-pm-pool li').count(), 0, 'The remaining prompts start collapsed');
 

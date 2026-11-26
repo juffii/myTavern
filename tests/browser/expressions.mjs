@@ -35,17 +35,19 @@ try {
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
   const errors = []; page.on('pageerror', error => errors.push(String(error)));
   let requests = 0, reply = 'anger', release;
-  await page.route('**/api/llm/stream', async route => {
+  await page.route('**/api/backends/chat-completions/generate', async route => {
     const body = route.request().postDataJSON();
-    if (body.meta?.source !== 'expressions') return route.continue();
+    const request = body?.mytavern?.request;
+    if (!request || body.mytavern?.meta?.source !== 'expressions') return route.continue();
     requests++;
-    assert.equal(body.request.messages.length, 2);
-    assert.equal(body.request.tool_choice, 'none');
+    assert.equal(request.messages.length, 2);
+    assert.equal(request.tool_choice, 'none');
     if (release) await release.promise;
-    await route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'text', delta: reply })}\n\ndata: {"type":"done"}\n\n` }).catch(() => {});
+    // the classification asks for a complete answer (stream: false): the wire answer is a chat-completions JSON
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: reply }, finish_reason: 'stop' }] }) }).catch(() => {});
   });
   const run = text => page.evaluate(async text => { const result = await window.SillyTavern.getContext().executeSlashCommandsWithOptions(text); if (result.isError) throw new Error(result.errorMessage); return result.pipe; }, text);
-  const ready = async () => { await page.waitForSelector('#mt-start-temp-chat'); await page.waitForFunction(() => window.SillyTavern?.getContext().characters.length === 2); };
+  const ready = async () => { await page.waitForSelector('#mt-start-temp-chat'); await page.waitForFunction(() => ['Alice', 'Bob'].every(n => window.SillyTavern?.getContext().characters.some(c => c.name === n))); };
   const openPanel = async () => {
     await page.locator('#extensions-settings-button .drawer-toggle').click();
     await page.locator('#expression_settings .inline-drawer-toggle').click();

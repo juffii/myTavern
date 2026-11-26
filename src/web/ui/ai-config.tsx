@@ -12,7 +12,8 @@ import { useTokenCounts } from './token-count';
 import { resolveCachePolicy, type LongCache } from '@core/context/cache-rules';
 import type { Preset, PresetPrompt, PromptOrderEntry } from '@core/st/types';
 import { st } from '../st/state';
-import { presetNames, savePresetData, deletePresetData, loadPresetData, invalidatePreset } from '../st/data';
+import { presetNames, savePresetData, deletePresetData, loadPresetData, invalidatePreset, movePresetObject } from '../st/data';
+import { eventSource, event_types } from '../st/bus';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from '../st/popup';
 import { download, getFileText, pickFile, uuidv4 } from '../st/util';
 import { api, type OpenRouterModel, type Profile } from '../api';
@@ -510,7 +511,9 @@ function PromptManager() {
   });
   const p = st.preset;
   const order = p ? getPromptOrder(p) : [];
-  const byId = new Map(p?.prompts.map(x => [x.identifier, x]));
+  // a preset file that is not quite one (no prompt list) still opens: it just has no prompts yet
+  const prompts = p?.prompts ?? [];
+  const byId = new Map(prompts.map(x => [x.identifier, x]));
   const rows = order.filter(o => byId.has(o.identifier));
   const visible = rows.map(o => o.identifier);
   const orderedPrompts = rows.map(o => byId.get(o.identifier)!);
@@ -529,7 +532,7 @@ function PromptManager() {
   const enabledCounts = rows.filter(o => o.enabled).map(o => promptCounts.get(o.identifier));
   const total = enabledCounts.some(n => n === undefined) ? '—' : enabledCounts.reduce<number>((n, value) => n + value!, 0);
   const listed = new Set(order.map(o => o.identifier));
-  const pool = p.prompts.filter(x => !listed.has(x.identifier));
+  const pool = prompts.filter(x => !listed.has(x.identifier));
   const poolList = pool.map(x => x.identifier);
   const picked = visible.filter(x => pick.ids.includes(x));
   const poolPicked = poolList.filter(x => poolPick.ids.includes(x));
@@ -545,7 +548,7 @@ function PromptManager() {
   const addPrompt = (prompt: PresetPrompt, enabled: boolean) => {
     const before = slotBelow(visible, current);
     editPreset(pr => {
-      pr.prompts.push(prompt);
+      (pr.prompts ??= []).push(prompt);
       const o = orderEntry(pr);
       o.order = placeEntry(o.order, { identifier: prompt.identifier, enabled }, before);
     });
@@ -597,7 +600,7 @@ function PromptManager() {
   const remove = async (id: string) => {
     if (!(await callGenericPopup(t('Are you sure you want to delete this prompt?'), POPUP_TYPE.CONFIRM))) return;
     editPreset(pr => {
-      pr.prompts = pr.prompts.filter(x => x.identifier !== id);
+      pr.prompts = (pr.prompts ?? []).filter(x => x.identifier !== id);
       for (const o of pr.prompt_order ?? []) o.order = o.order.filter(x => x.identifier !== id);
     });
     if (editing?.identifier === id) setEditing(null);
@@ -612,7 +615,7 @@ function PromptManager() {
     });
   };
   const exportList = () => {
-    download(JSON.stringify({ version: 1, type: 'full', data: { prompts: p.prompts, prompt_order: orderEntry(p).order } }, null, 4), `${st.presetName}-prompts.json`, 'application/json');
+    download(JSON.stringify({ version: 1, type: 'full', data: { prompts: p.prompts ?? [], prompt_order: orderEntry(p).order } }, null, 4), `${st.presetName}-prompts.json`, 'application/json');
   };
   const importList = async () => {
     const [f] = await pickFile('.json');
@@ -624,6 +627,7 @@ function PromptManager() {
       if (!Array.isArray(prompts)) throw new Error('prompts');
       if (!(await callGenericPopup(t('Importing a prompt list will overwrite your current settings. Do you want to proceed?'), POPUP_TYPE.CONFIRM))) return;
       editPreset(pr => {
+        pr.prompts ??= [];
         for (const np of prompts) {
           const i = pr.prompts.findIndex(x => x.identifier === np.identifier);
           if (i === -1) pr.prompts.push(np);
@@ -900,15 +904,26 @@ function PromptManager() {
 async function exportPreset() {
   if (!st.preset) return;
   download(JSON.stringify(st.preset, null, 4), `${st.presetName}.json`, 'application/json');
+  await eventSource.emit(event_types.OAI_PRESET_EXPORT_READY, st.preset);
 }
 
+/** ST onPresetImportFileChange: only the JSON is checked here; the preset is repaired when it is loaded. */
 async function importPreset() {
   const [f] = await pickFile('.json,.settings');
   if (!f) return;
+  const text = await getFileText(f);
+  let data: any;
   try {
-    const data = JSON.parse(await getFileText(f));
+    data = JSON.parse(text);
+  } catch {
+    notify('error', t('Invalid file'));
+    return;
+  }
+  try {
     const name = f.name.replace(/\.(json|settings)$/i, '');
+    await eventSource.emit(event_types.OAI_PRESET_IMPORT_READY, { data, presetName: name });
     if (presetNames.includes(name) && !(await callGenericPopup(t('Preset name already exists. Overwrite?', `Preset "${name}" already exists. Overwrite?`), POPUP_TYPE.CONFIRM))) return;
+    // as ST does, the file is saved as it came; opening it is what repairs the shape
     const saved = await savePresetData(name, data);
     await selectPreset(saved);
     notify('success', `${t('Preset imported')}: ${saved}`);
@@ -935,11 +950,15 @@ async function renamePreset() {
   const from = st.presetName;
   const name = await callGenericPopup(t('Rename preset'), POPUP_TYPE.INPUT, from);
   if (!name || typeof name !== 'string' || name === from) return;
+  // ST preset-manager.js: the events around a rename
+  await eventSource.emit(event_types.PRESET_RENAMED_BEFORE, { apiId: 'openai', oldName: from, newName: name });
   const r = await api.renamePreset(from, name);
   invalidatePreset();
+  movePresetObject(from, r.name);
   const idx = presetNames.indexOf(from);
   if (idx !== -1) presetNames[idx] = r.name;
   await selectPreset(r.name);
+  await eventSource.emit(event_types.PRESET_RENAMED, { apiId: 'openai', oldName: from, newName: r.name });
 }
 
 async function deletePreset() {
@@ -1206,7 +1225,7 @@ export function AIConfigPanel() {
             <hr />
             <div className="range-block">
               <label className="checkbox_label widthFreeExpand" title={t('Enable OpenAI completion streaming')}>
-                <input type="checkbox" checked={p.stream_openai !== false} onChange={e => set('stream_openai')(e.target.checked)} />
+                <input id="stream_toggle" type="checkbox" checked={p.stream_openai !== false} onChange={e => set('stream_openai')(e.target.checked)} />
                 <span>{t('Streaming')}</span>
               </label>
               <Description>

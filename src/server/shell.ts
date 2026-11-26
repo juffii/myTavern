@@ -147,23 +147,35 @@ export function workspacePath(root: string, rel: string): string {
 
 const SKIP_DIRS = new Set(['node_modules', '.git']);
 const MAX_LIST = 2000;
+/** a listing of one folder: a copy of a large worldbook is a file an entry */
+const MAX_LIST_DIR = 20000;
 
-/** Every file of the workspace (dependency folders skipped), as slash paths. */
-export async function listWorkspace(root: string): Promise<WorkspaceFile[]> {
+/**
+ * The files of the workspace (dependency folders skipped), as slash paths from its root: all of them,
+ * or those under `dir`. `skip` leaves out folders by their path (a tool's own bulky folders).
+ */
+export async function listWorkspace(root: string, opts: { dir?: string; skip?: string[] } = {}): Promise<WorkspaceFile[]> {
   await fsp.mkdir(root, { recursive: true });
   const files: WorkspaceFile[] = [];
+  const skip = new Set((opts.skip ?? []).map(s => s.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')).filter(Boolean));
+  const max = opts.dir ? MAX_LIST_DIR : MAX_LIST;
   const walk = async (dir: string, prefix: string) => {
-    for (const d of await fsp.readdir(dir, { withFileTypes: true })) {
-      if (files.length >= MAX_LIST) return;
+    let list: fs.Dirent[];
+    try { list = await fsp.readdir(dir, { withFileTypes: true }); } catch (err: any) { if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return; throw err; }
+    for (const d of list) {
+      if (files.length >= max) return;
       const rel = prefix ? `${prefix}/${d.name}` : d.name;
-      if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name)) await walk(path.join(dir, d.name), rel); }
+      if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name) && !skip.has(rel)) await walk(path.join(dir, d.name), rel); }
       else if (d.isFile()) {
         const st = await fsp.stat(path.join(dir, d.name));
         files.push({ path: rel, size: st.size, mtime: st.mtimeMs });
       }
     }
   };
-  await walk(root, '');
+  if (opts.dir) {
+    const full = workspacePath(root, opts.dir);
+    await walk(full, path.relative(root, full).replaceAll('\\', '/'));
+  } else await walk(root, '');
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 

@@ -23,8 +23,7 @@ try {
   assert.equal(path.resolve(bootstrap.st.dir), stDir, 'Refusing to modify non-fixture data');
   const settings = await fetch(`${url}/api/settings`).then(r => r.json());
   // the first threshold is never reached: only a request over the window (16000 - 1000 tokens) compresses
-  const th = settings.extensionSettings?.tavern_helper ?? {};
-  const extensionSettings = { ...(settings.extensionSettings ?? {}), tavern_helper: { ...th, optimize: { ...th.optimize, maximize_preset_context_length: false } }, context_manager: {
+  const extensionSettings = { ...(settings.extensionSettings ?? {}), context_manager: {
     compression: { enabled: true, auto: true, notify: false, preset: { id: 'agent', prepareAt: { value: 10000000, unit: 'tokens' }, applyAfter: { value: 10000000, unit: 'tokens' }, toolClearing: { enabled: false } } },
   } };
   await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', extensionSettings }) });
@@ -53,7 +52,7 @@ try {
   };
   const text = r => JSON.stringify(r);
   // a summarizing request ends with the summary instruction
-  const summarizes = r => String(r.request.messages.at(-1)?.content ?? '').includes('暂停当前任务');
+  const summarizes = r => String((r.mytavern?.request ?? r.request ?? r).messages.at(-1)?.content ?? '').includes('暂停当前任务');
 
   await send(long('OLD_A'), 1);
   assert.equal(requests.filter(summarizes).length, 0, 'a request that fits is not compressed');

@@ -1,6 +1,6 @@
-import { configureTokenizers, encodeText, decodeText, getTokenizerModel, hasLocalTokenizer, isTiktokenModel, tokenizerModelForType, tokenizers } from '@core/tokens';
+import { configureTokenizers, encodeText, decodeText, getTokenizerModel, hasLocalTokenizer, tokenizerModelForType, tokenizers } from '@core/tokens';
 import { promptState as st } from './state';
-import { loadTokenizerHere } from './tokenizer-load';
+import { warmCounter } from './token-counts';
 
 // Model + exact text keys prevent stale counts after editing text or switching profiles.
 const cache = new Map<string, number[]>();
@@ -27,29 +27,32 @@ function validate(result: any): number[] {
   return result.ids;
 }
 /**
- * Load a model's tokenizer into the page so counts no longer go to the server (tokenizer-load.ts). Until it
- * is ready, or when it cannot load, counting falls back to server requests.
+ * Warm the counting worker for a model: it loads the tokenizer off the main thread (token-counts.ts). The page
+ * never loads one itself: counts it needs and has not kept come from the worker ahead of time, or the server.
  */
 export function preloadTokenizer(model = activeTokenizerModel()): Promise<void> {
-  return loadTokenizerHere(model).then(() => undefined, error => {
-    console.warn(`[tokenizer] ${getTokenizerModel(model)} could not load in the browser; counting on the server`, error);
-  });
+  return warmCounter(getTokenizerModel(model));
 }
-/** Whether counting for `model` needs no server round trip: tiktoken, or a tokenizer loaded in the page. */
+/** A few seconds on, when the page is idle: not while the first screen loads. */
+const settled = () => new Promise<void>(resolve => {
+  setTimeout(() => {
+    if ('requestIdleCallback' in window) requestIdleCallback(() => resolve(), { timeout: 2000 });
+    else resolve();
+  }, 3000);
+});
+/** preloadTokenizer once `after` resolves and the page is idle. */
+export function preloadTokenizerAfter(after: Promise<unknown>, model = activeTokenizerModel()): Promise<void> {
+  return after.then(settled).then(() => preloadTokenizer(model));
+}
+/** Whether counting for `model` needs no server round trip: its tokenizer is loaded in this context. */
 export function countsLocally(model = activeTokenizerModel()): boolean {
-  model = getTokenizerModel(model);
-  return isTiktokenModel(model) || hasLocalTokenizer(model);
-}
-/** Waits for `model`'s tokenizer to load in the page, at most `ms`: a stuck download leaves counting to the server. */
-export function tokenizerReady(model = activeTokenizerModel(), ms = 15000): Promise<void> {
-  return Promise.race([preloadTokenizer(model), new Promise<void>(resolve => setTimeout(resolve, ms))]);
+  return hasLocalTokenizer(getTokenizerModel(model));
 }
 export function installTokenizers(): void {
   configureTokenizers(activeTokenizerModel, (text, model) => {
     const key = keyOf(model, text);
     const cached = cache.get(key);
     if (cached) return cached;
-    void preloadTokenizer(model);
     // ST's synchronous compatibility API also uses a synchronous server request.
     const request = new XMLHttpRequest();
     request.open('POST', endpoint(model), false);
@@ -61,11 +64,8 @@ export function installTokenizers(): void {
 }
 export async function encodeTextAsync(text: string, model = activeTokenizerModel()): Promise<number[]> {
   model = getTokenizerModel(model);
-  if (!text || isTiktokenModel(model) || hasLocalTokenizer(model)) return encodeText(text, model);
-  // Profile switches and asynchronous display counts must also load the browser tokenizer.
-  // Tokenizers that cannot load in the page keep the asynchronous server fallback.
-  await preloadTokenizer(model);
-  if (hasLocalTokenizer(model)) return encodeText(text, model);
+  if (!text || hasLocalTokenizer(model)) return encodeText(text, model);
+  // the token ids come from the server (ST /api/tokenizers/*/encode); counts alone: countTokensAsync
   const key = keyOf(model, text);
   const cached = cache.get(key);
   if (cached) return [...cached];
@@ -86,7 +86,7 @@ export function getTextTokens(type: number, text: string): Promise<number[]> {
 }
 export async function decodeTextAsync(ids: number[], model = activeTokenizerModel()): Promise<string> {
   model = getTokenizerModel(model);
-  if (!ids.length || isTiktokenModel(model) || hasLocalTokenizer(model)) return decodeText(ids, model);
+  if (!ids.length || hasLocalTokenizer(model)) return decodeText(ids, model);
   const response = await fetch(`/api/tokenizers/${encodeURIComponent(model)}/decode`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
   if (!response.ok) throw new Error(`Tokenizer ${model} failed: ${await response.text()}`);
   const result = await response.json();

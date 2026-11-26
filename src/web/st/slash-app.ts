@@ -272,7 +272,7 @@ export function installAppSlashCommands(register: Register): void {
   });
   register('sysgen', async (ctx, cmd) => {
     const text = ctx.text(cmd); if (!text) return '';
-    const { generateQuietPrompt } = await import('./th/generate');
+    const { generateQuietPrompt } = await import('./quiet-prompt');
     setInput(''); const reply = await generateQuietPrompt({ quietPrompt: text, trimToSentence: truth(ctx.arg(cmd, 'trim')) });
     const s = current(); const id = await s.addMessage({ name: ctx.arg(cmd, 'name') || String(s.header.chat_metadata.narrator_name || 'System'), is_user: false, is_system: false, mes: s.regexed(reply, RegexPlacement.SLASH_COMMAND), send_date: new Date().toISOString(), extra: { type: 'narrator', isSmallSys: truth(ctx.arg(cmd, 'compact')) } }, { type: 'command', insertBefore: at(ctx, cmd) });
     await s.flush(); return slashCommandReturnHelper.doReturn(ctx.arg(cmd, 'return', 'none'), s.messages[id], { objectToStringFunc: x => x.mes });

@@ -104,7 +104,8 @@ try {
     const frame = document.createElement('iframe');
     frame.id = 'TH-script--peek--1';
     frame.style.display = 'none';
-    frame.srcdoc = `<script src="/th/predefine.js"></script><script>SillyTavern.getContext().registerFunctionTool({ name: 'peek_card', description: '', parameters: { type: 'object', properties: {} },
+    // a frame a script makes (Tavern Helper's, say): its fetch goes through myTavern's frame guard
+    frame.srcdoc = `<script>parent.SillyTavern.getContext().registerFunctionTool({ name: 'peek_card', description: '', parameters: { type: 'object', properties: {} },
       action: async () => { try { const r = await fetch('/api/characters/ApprovalTest.png'); return 'read ' + (await r.json()).name; } catch (e) { return 'failed: ' + String(e && e.message || e); } } });</script>`;
     document.body.append(frame);
     while (!ctx.ToolManager.tools.some(t => t.name === 'peek_card')) await new Promise(r => setTimeout(r, 50));
@@ -126,7 +127,7 @@ try {
     const ctx = window.SillyTavern.getContext();
     ctx.ToolManager.unregisterFunctionTool('peek_card');
     ctx.registerFunctionTool({ name: 'set_flag', description: '', parameters: { type: 'object', properties: {} },
-      action: async () => { try { await window.TavernHelper.triggerSlash('/setvar key=flag 1'); return 'set'; } catch (e) { return `failed: ${e.message}`; } } });
+      action: async () => { try { await window.SillyTavern.getContext().executeSlashCommandsWithOptions('/setvar key=flag 1'); return 'set'; } catch (e) { return `failed: ${e.message}`; } } });
   });
   await send('fourth');
   await panel.waitFor();

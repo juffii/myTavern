@@ -7,9 +7,10 @@
 import { debounce, cloneDeep } from 'lodash-es';
 import type { AgentToolCall, Character, Preset, WorldBook, WorldEntry } from '@core/st/types';
 import { normalizeWorldBook } from '@core/st/card';
-import { api, checkAccess } from '../api';
+import { normalizePreset } from '@core/st/preset';
+import { api, checkAccess, type ResourceWrite } from '../api';
 import { eventSource, event_types } from './bus';
-import { st, setOpenCharacter } from './state';
+import { st, setOpenCharacter, fullCharacter } from './state';
 import { asWriteOwner, writeOwner } from './write-owner';
 
 // ---- world info ---------------------------------------------------------------
@@ -59,6 +60,25 @@ export async function saveWorldInfo(name: string, data: Partial<WorldBook> & { e
   await eventSource.emit(event_types.WORLDINFO_UPDATED, name, book);
 }
 
+/**
+ * saveWorldInfo for extensions that rebuild entries from ST's fields (Tavern Helper's worldbook functions keep
+ * only those): an entry saved without myTavern's own settings (`mytavern`: lifecycle, folder) keeps the ones
+ * it has, found by uid. They know nothing of these settings, so leaving them out is not removing them.
+ */
+export async function saveWorldInfoKeepingSettings(name: string, data: Partial<WorldBook> & { entries: Record<string, any> }, immediately = true): Promise<void> {
+  const before = name && worldNames.includes(name) ? await loadWorldInfo(name).catch(() => null) : null;
+  const old = new Map(Object.values(before?.entries ?? {}).filter(e => e.mytavern).map(e => [Number(e.uid), e.mytavern]));
+  if (old.size && data?.entries) {
+    const entries: Record<string, any> = {};
+    for (const [key, entry] of Object.entries(data.entries)) {
+      const kept = entry && !('mytavern' in entry) ? old.get(Number(entry.uid)) : undefined;
+      entries[key] = kept ? { ...entry, mytavern: cloneDeep(kept) } : entry;
+    }
+    data = { ...data, entries };
+  }
+  await saveWorldInfo(name, data, immediately);
+}
+
 export async function createNewWorldInfo(name: string, _opts: { interactive?: boolean } = {}): Promise<boolean> {
   if (!name) return false;
   if (worldNames.includes(name)) return false;
@@ -91,6 +111,47 @@ function refreshSessionBook(name: string, book: WorldBook): void {
     ref.entries = Object.values(book.entries);
     s.notify();
   }
+}
+
+/**
+ * Another page of the app (another tab, a tool's tab) wrote a card, world book or preset (api.ts
+ * onOtherPageWrite): what this page keeps of it is read again when next needed, and the open chat's
+ * world books take the new version at once. True when the open chat's card or preset changed, which
+ * the caller applies to the session.
+ */
+export async function otherPageWrote(w: ResourceWrite): Promise<boolean> {
+  if (w.kind === 'world') {
+    if (w.type !== 'save') {
+      invalidateWorld();
+      await refreshWorldNames();
+      return false;
+    }
+    invalidateWorld(w.name);
+    if (st.session?.books.some(b => b.name === w.name)) {
+      const book = await api.world(w.name).catch(() => null);
+      if (book) refreshSessionBook(w.name, book);
+    }
+    return false;
+  }
+  if (w.kind === 'preset') {
+    invalidatePreset(w.type === 'save' ? w.name : undefined);
+    return w.type === 'save' && w.name === st.presetName;
+  }
+  if (w.type === 'create') return false;
+  const idx = st.characters.findIndex(c => c.avatar === w.name);
+  if (idx < 0 || (w.type !== 'save' && w.type !== 'image')) return false;
+  const c = await api.character(w.name).catch(() => null);
+  if (!c) return false;
+  const open = st.character;
+  if (open?.avatar !== w.name) {
+    st.characters[idx] = fullCharacter(c);
+    return false;
+  }
+  open.name = c.name;
+  open.data = c.data;
+  if (st.session) st.session.character = open;
+  setOpenCharacter(open, st.session?.file);
+  return true;
 }
 
 /** A new entry with ST's defaults (newWorldInfoEntryTemplate). */
@@ -152,19 +213,94 @@ export function freeUid(entries: Record<string, unknown>): number {
 
 export const presetNames: string[] = [];
 const presetCache = new Map<string, Promise<Preset | null>>();
+/**
+ * ST's openai_settings: every preset loaded, by name, as the objects extensions read and change in place
+ * before they save them (getPresetList, getCompletionPresetByName). `stalePresets`: to be read again.
+ */
+const presetObjects = new Map<string, Preset>();
+const stalePresets = new Set<string>();
+
+/**
+ * ST's openai_settings / openai_setting_names: one array and one name → index map for the page's life,
+ * in step with presetNames. Extensions push a new preset onto them before saving it (Tavern Helper).
+ */
+export const openaiSettings: Preset[] = [];
+export const openaiSettingNames: Record<string, number> = {};
+
+function syncOpenAISettings(): void {
+  // presets an extension added and has not saved yet stay
+  const added = Object.entries(openaiSettingNames).filter(([n, i]) => !presetNames.includes(n) && openaiSettings[i]).map(([n, i]) => [n, openaiSettings[i]] as const);
+  openaiSettings.length = 0;
+  for (const n of Object.keys(openaiSettingNames)) delete openaiSettingNames[n];
+  presetNames.forEach((n, i) => {
+    openaiSettings.push(presetObjects.get(n) ?? ({} as Preset));
+    openaiSettingNames[n] = i;
+  });
+  for (const [n, preset] of added) openaiSettingNames[n] = openaiSettings.push(preset) - 1;
+}
 
 export function setPresetNames(names: string[]): void {
   presetNames.splice(0, presetNames.length, ...[...names].sort((a, b) => a.localeCompare(b)));
+  syncOpenAISettings();
+}
+
+/** All presets as the server sent them at startup. */
+export function setPresetObjects(data: Record<string, Preset>): void {
+  presetObjects.clear();
+  presetCache.clear();
+  stalePresets.clear();
+  for (const [name, preset] of Object.entries(data)) presetObjects.set(name, normalizePreset(preset));
+  syncOpenAISettings();
+}
+
+/** A preset's loaded object (ST getCompletionPresetByName), without asking for access or loading it. */
+export function presetObject(name: string): Preset | undefined {
+  const i = openaiSettingNames[name];
+  return presetObjects.get(name) ?? (i === undefined ? undefined : openaiSettings[i]);
+}
+
+/** A preset's object under its new name. */
+export function movePresetObject(from: string, to: string): void {
+  const preset = presetObjects.get(from);
+  presetObjects.delete(from);
+  presetCache.delete(from);
+  if (preset) presetObjects.set(to, preset);
+  stalePresets.add(to);
+  syncOpenAISettings();
 }
 
 export function loadPresetData(name: string): Promise<Preset | null> {
   return checkAccess({ kind: 'preset', name }, 'read').then(() => {
-    if (!presetCache.has(name)) presetCache.set(name, api.preset(name).catch(() => null));
+    if (!presetCache.has(name)) {
+      const loaded = presetObjects.get(name);
+      if (loaded && !stalePresets.has(name)) presetCache.set(name, Promise.resolve(loaded));
+      // the file may not be quite a preset (imported by hand, made by another tool): complete its shape once
+      else presetCache.set(name, api.preset(name).then(p => {
+        const preset = p ? normalizePreset(p) : null;
+        stalePresets.delete(name);
+        if (preset) presetObjects.set(name, preset);
+        else presetObjects.delete(name);
+        syncOpenAISettings();
+        return preset;
+      }).catch(() => null));
+    }
     return presetCache.get(name)!;
   });
 }
 
+/** Rename a preset (and follow it when it's the selected one); false when there is no such preset. */
+export async function renamePreset(name: string, newName: string): Promise<boolean> {
+  if (!presetNames.includes(name)) return false;
+  const res = await api.renamePreset(name, newName);
+  setPresetNames(presetNames.map(n => (n === name ? res.name : n)));
+  movePresetObject(name, res.name);
+  if (st.presetName === name) await st.saveSettings({ presetName: res.name }, { reload: true });
+  return true;
+}
+
+/** Read `name`'s preset (every preset without one) from the server again when next loaded. */
 export function invalidatePreset(name?: string): void {
+  for (const n of name ? [name] : [...presetObjects.keys()]) stalePresets.add(n);
   if (name) presetCache.delete(name);
   else presetCache.clear();
 }
@@ -172,7 +308,10 @@ export function invalidatePreset(name?: string): void {
 export async function savePresetData(name: string, data: Preset): Promise<string> {
   const saved = await api.savePreset(name, data);
   presetCache.set(saved.name, Promise.resolve(data));
+  presetObjects.set(saved.name, data);
+  stalePresets.delete(saved.name);
   if (!presetNames.includes(saved.name)) setPresetNames([...presetNames, saved.name]);
+  else syncOpenAISettings();
   if (saved.name === st.presetName && st.session) {
     st.session.config.preset = data;
     st.preset = data;
@@ -180,9 +319,26 @@ export async function savePresetData(name: string, data: Preset): Promise<string
   return saved.name;
 }
 
+/**
+ * savePreset for extensions that rebuild prompts from ST's fields (Tavern Helper's preset functions keep only
+ * those, in the preset object itself): a prompt saved without myTavern's own settings (`mytavern`: lifecycle,
+ * anchor) keeps the saved ones, found by identifier.
+ */
+export async function savePresetKeepingSettings(name: string, data: Preset): Promise<string> {
+  const before = presetNames.includes(name) ? await api.preset(name).catch(() => null) : null;
+  const old = new Map((before?.prompts ?? []).filter(p => p.mytavern).map(p => [p.identifier, p.mytavern]));
+  for (const prompt of data?.prompts ?? []) {
+    const kept = prompt && !('mytavern' in prompt) ? old.get(prompt.identifier) : undefined;
+    if (kept) prompt.mytavern = cloneDeep(kept);
+  }
+  return savePresetData(name, data);
+}
+
 export async function deletePresetData(name: string): Promise<void> {
   await api.deletePreset(name);
   presetCache.delete(name);
+  presetObjects.delete(name);
+  delete openaiSettingNames[name];
   setPresetNames(presetNames.filter(n => n !== name));
   await eventSource.emit(event_types.PRESET_DELETED, { apiId: 'openai', name });
 }
@@ -194,6 +350,37 @@ export async function getCharacterFull(avatar: string): Promise<Character> {
   await checkAccess({ kind: 'character', name: avatar }, 'read');
   if (st.character?.avatar === avatar) return st.character;
   return api.character(avatar);
+}
+
+/**
+ * ST getOneCharacter: the card's full data into its `characters` entry (an open card's session too), as
+ * extensions expect after unshallowCharacter or after they saved the card themselves.
+ */
+export async function getOneCharacter(avatar: string): Promise<void> {
+  const idx = st.characters.findIndex(c => c.avatar === avatar);
+  if (idx === -1) {
+    (window as any).toastr?.error(`Character ${avatar} not found in the list`, 'Error', { timeOut: 5000, preventDuplicates: true });
+    return;
+  }
+  await checkAccess({ kind: 'character', name: avatar }, 'read');
+  const c = await api.character(avatar);
+  const open = st.character;
+  if (open?.avatar === avatar) {
+    open.name = c.name;
+    open.data = c.data;
+    if (st.session) st.session.character = open;
+    setOpenCharacter(open, st.session?.file);
+  } else {
+    st.characters[idx] = fullCharacter(c);
+  }
+}
+
+/** ST unshallowCharacter: load a shallow entry of `characters` in full. */
+export async function unshallowCharacter(characterId: number | string | undefined): Promise<void> {
+  if (characterId === undefined) return;
+  const character = st.characters[Number(characterId)];
+  if (!character?.shallow) return;
+  await getOneCharacter(character.avatar);
 }
 
 /** Write a character back to its PNG and refresh everything that shows it. */
@@ -209,7 +396,7 @@ export async function saveCharacter(character: Character): Promise<Character> {
     setOpenCharacter(cur, st.session?.file);
   } else {
     const idx = st.characters.findIndex(c => c.avatar === character.avatar);
-    if (idx !== -1) Object.assign(st.characters[idx], { name: saved.name, tags: saved.data.tags, data: saved.data, shallow: true });
+    if (idx !== -1) st.characters[idx] = Object.assign(fullCharacter(saved), { date_added: st.characters[idx].date_added, date_last_chat: st.characters[idx].date_last_chat, chat_size: st.characters[idx].chat_size, data_size: st.characters[idx].data_size });
   }
   await eventSource.emit(event_types.CHARACTER_EDITED, { detail: { id: String(st.characters.findIndex(c => c.avatar === character.avatar)), character: st.characters.find(c => c.avatar === character.avatar) } });
   st.session?.notify();

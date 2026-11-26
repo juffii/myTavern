@@ -435,6 +435,9 @@ export function UserSettingsPanel() {
               </div>
               <Check k="quick_continue" label="Quick 'Continue' button" title="Show a button in the input area to ask the AI to continue (extend) its last message." />
               <Check k="quick_impersonate" label="Quick 'Impersonate' button" title="Show a button in the input area to ask the AI to impersonate your character for a single message." />
+              <Check k="gestures" def label="Gestures" title="Allow using swiping gestures on the last in-chat message to trigger swipe generation. Mobile only, no effect on PC">
+                <i className="fa-solid fa-mobile-screen-button"></i>
+              </Check>
               <Check k="auto_load_chat" def label="Auto-load Last Chat" />
               <Check k="auto_scroll_chat_to_bottom" def label="Auto-scroll Chat" />
               <Check k="auto_fix_generated_markdown" label="Auto-fix Markdown" />

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { Tokenizer } from '@agnai/web-tokenizers';
 import { SentencePieceProcessor } from '@agnai/sentencepiece-js';
+import '../core/tiktoken';
 import { encodeText, decodeText, getTokenizerModel, isTiktokenModel, registerTokenizer, SENTENCEPIECE_TOKENIZERS as sentencepiece } from '../core/tokens';
 import type { ServerConfig } from './config';
 import { stVersion } from './st';

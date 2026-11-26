@@ -1,6 +1,6 @@
 import { isActiveMessage } from '@core/st/history';
-import { countTokens } from '@core/tokens';
-import { countsLocally, encodeTextAsync } from './tokenizers';
+import { peekTokenCount } from '@core/tokens';
+import { countTokensAsync } from './token-counts';
 /**
  * The chat DOM, rendered the way SillyTavern does it (`#chat > .mes[mesid]` from ST's message
  * template, `addOneMessage` / `updateMessageElement` / `printMessages`). It is plain DOM on
@@ -15,9 +15,9 @@ import { st, powerUser } from './state';
 import { addCopyToCodeBlocks, getMessageTextHTML, messageFormatting } from './format';
 import { copyText, escapeHtml, formatTimestamp } from './util';
 import { POPUP_RESULT, POPUP_TYPE, callGenericPopup } from './popup';
-import { disposeMessageFrames } from './th/iframe-lifecycle';
 import { functionTools } from './context';
 import { offerRollback } from './changes';
+import { hasItemizedPrompt } from './itemized-prompts';
 import { eventSource, event_types } from './bus';
 import { applyLocale, t } from '../i18n';
 import {
@@ -102,7 +102,7 @@ const MESSAGE_TEMPLATE = `
 
 // ---- agent process (tool calls) ---------------------------------------------------------------
 
-interface ProcessCall { id?: string; name: string; args: unknown; result?: string; images?: string[]; error?: string; status?: string; access?: Array<{ allowed: boolean }> }
+interface ProcessCall { id?: string; name: string; args: unknown; result?: string; images?: string[]; error?: string; status?: string; access?: Array<{ allowed: boolean }>; progress?: { calls: number; current?: string } }
 
 /** Tool calls of a message: myTavern's audit, or ST's tool_invocations for chats made in SillyTavern. */
 function processCalls(mes: ChatMessage): ProcessCall[] {
@@ -129,14 +129,13 @@ export const TOOL_CALL_RENDERS: Array<[AppSettings['ui']['toolCallRender'], stri
  */
 function showTokenCount(counter: HTMLElement, text: string | null): void {
   counting.set(counter, text);
-  if (text === null) counter.textContent = '';
-  else if (countsLocally()) counter.textContent = `${countTokens(text)}t`;
-  else {
-    counter.textContent = '';
-    void encodeTextAsync(text).then(ids => {
-      if (counting.get(counter) === text) counter.textContent = `${ids.length}t`;
-    }, () => {});
-  }
+  if (text === null) { counter.textContent = ''; return; }
+  const known = peekTokenCount(text);
+  if (known !== undefined) { counter.textContent = `${known}t`; return; }
+  counter.textContent = '';
+  void countTokensAsync(text).then(n => {
+    if (counting.get(counter) === text) counter.textContent = `${n}t`;
+  }, () => {});
 }
 const counting = new WeakMap<HTMLElement, string | null>();
 
@@ -186,6 +185,12 @@ const withActive = (calls: ProcessCall[], active?: ProcessCall) => [...calls, ..
 /** A call not finished yet: being written by the model (streaming), waiting to run (pending), or running. */
 const LIVE_LABELS: Record<string, string> = { streaming: 'Generating…', pending: 'Waiting to run…', running: 'Running…' };
 const liveLabel = (status: string) => (LIVE_LABELS[status] ? t(LIVE_LABELS[status]) : '');
+/** What a live call shows as its output: a subagent's progress, or the label of its state. */
+const liveOutput = (c: ProcessCall, status: string) => {
+  const p = status === 'running' ? c.progress : undefined;
+  if (!p) return escapeHtml(liveLabel(status));
+  return escapeHtml(p.current ? t`Subagent, call ${p.calls}: ${p.current}` : p.calls ? t`Subagent, ${p.calls} calls: thinking…` : t('Subagent starting…'));
+};
 /** What the header of a live call says it is doing. */
 const liveVerb = (status: string | undefined, name: string) => (status === 'streaming' ? t`Generating ${name}…` : t`Calling ${name}…`);
 /** A tag after a call that did not complete. */
@@ -213,7 +218,7 @@ function transcriptHTML(calls: ProcessCall[], active?: ProcessCall, reasoningHTM
       return `<div class="mt_cc_item" data-status="${escapeHtml(status)}"><div class="mt_cc_head"><b>${escapeHtml(toolLabel(c.name))}</b><span class="mt_cc_args">${escapeHtml(oneLine(c.args, c.name))}</span>${live ? `<span class="mt_cc_tag mt_process_shimmer">${live}</span>` : ''}</div>${callPictures(c)}</div>`;
     }
     const out = liveLabel(status)
-      ? `<div class="mt_cc_row"><span class="mt_cc_label">OUT</span><pre class="mt_process_shimmer">${liveLabel(status)}</pre></div>`
+      ? `<div class="mt_cc_row"><span class="mt_cc_label">OUT</span><pre class="mt_process_shimmer">${liveOutput(c, status)}</pre></div>`
       : `<div class="mt_cc_row mt_cc_out"${isLong(output, 4) ? ' data-long' : ''}><span class="mt_cc_label">OUT</span><pre>${escapeHtml(output || noOutput())}</pre></div>${callPictures(c)}`;
     return `<div class="mt_cc_item" data-status="${escapeHtml(status)}">
       <div class="mt_cc_head"><b>${escapeHtml(toolLabel(c.name))}</b><span class="mt_cc_args">${escapeHtml(oneLine(c.args, c.name))}</span>${tag}</div>
@@ -230,7 +235,7 @@ function callIOHTML(c: ProcessCall): string {
   const output = callOutput(c);
   return `<div class="mt_process_io"${status === 'streaming' ? ' data-tail' : ''}>
     <pre class="mt_process_in"><span class="mt_process_prompt">${escapeHtml(toolLabel(c.name))}</span>${input ? `\n${escapeHtml(input)}` : ''}</pre>
-    ${liveLabel(status) ? `<pre class="mt_process_out mt_process_shimmer">${liveLabel(status)}</pre>` : `<pre class="mt_process_out${status === 'failed' ? ' mt-err' : ''}">${escapeHtml(output || noOutput())}</pre>${callPictures(c)}`}
+    ${liveLabel(status) ? `<pre class="mt_process_out mt_process_shimmer">${liveOutput(c, status)}</pre>` : `<pre class="mt_process_out${status === 'failed' ? ' mt-err' : ''}">${escapeHtml(output || noOutput())}</pre>${callPictures(c)}`}
   </div>`;
 }
 
@@ -285,7 +290,7 @@ function stHTML(calls: ProcessCall[], active?: ProcessCall, reasoningHTML = ''):
     const input = pretty(c.args);
     return `<details class="mt_st_call" data-status="${escapeHtml(status)}">
       <summary><i class="fa-solid fa-fw ${ST_ICON[status] ?? ST_ICON.unknown} mt_st_icon"></i><span class="mt_st_name">${escapeHtml(toolLabel(c.name))}</span><span class="mt_st_args">${escapeHtml(oneLine(c.args, c.name))}</span></summary>
-      <div class="mt_st_body"><small>${t('Parameters')}</small><pre><code>${escapeHtml(input)}</code></pre>${liveLabel(status) ? '' : `<small>${status === 'failed' ? t('Error') : t('Result')}</small><pre><code>${escapeHtml(callOutput(c) || noOutput())}</code></pre>${callPictures(c)}`}</div>
+      <div class="mt_st_body"><small>${t('Parameters')}</small><pre><code>${escapeHtml(input)}</code></pre>${liveLabel(status) ? (status === 'running' && c.progress ? `<small class="mt_process_shimmer">${liveOutput(c, status)}</small>` : '') : `<small>${status === 'failed' ? t('Error') : t('Result')}</small><pre><code>${escapeHtml(callOutput(c) || noOutput())}</code></pre>${callPictures(c)}`}</div>
     </details>`;
   }).join('');
   return `<details class="mt_st"><summary class="mt_st_header"><i class="fa-solid fa-fw ${active ? 'fa-gear fa-spin' : 'fa-screwdriver-wrench'}"></i><span class="mt_st_title">${title}</span>${failed ? `<span class="mt_st_failed">${t`${failed} failed`}</span>` : ''}<i class="mt_st_arrow fa-solid fa-chevron-up"></i></summary><div class="mt_st_list">${thinking}${rows}</div></details>`;
@@ -329,7 +334,6 @@ export interface ChatActions {
   branch(index: number): Promise<void>;
   checkpoint(index: number): Promise<void>;
   openCheckpoint(name: string): Promise<void>;
-  showPrompt(index: number): void;
   notify(kind: 'info' | 'error' | 'success' | 'warning', text: string): void;
 }
 
@@ -401,7 +405,7 @@ export class ChatRenderer implements SessionUI {
   // ---- full render -------------------------------------------------------------
 
   clear(): void {
-    if (this.el) { disposeMessageFrames(this.el); this.el.innerHTML = ''; }
+    if (this.el) this.el.innerHTML = '';
   }
 
   /** ST printMessages: the last `chat_truncation` messages, with "show more" above. */
@@ -492,7 +496,6 @@ export class ChatRenderer implements SessionUI {
 
   /** ST updateMessageElement: fill (or refill) an element from a chat message. */
   renderMessage(mes: ChatMessage, index: number, el: HTMLElement = newMessageElement()): HTMLElement {
-    disposeMessageFrames(el);
     const hidden = this.isHidden(mes);
     el.style.display = hidden ? 'none' : '';
     const toolCall = !!mes.extra?.tool_invocations?.length;
@@ -543,7 +546,7 @@ export class ChatRenderer implements SessionUI {
     this.updateReasoning(el, mes, index);
     this.updateAgent(el, mes);
 
-    const showPrompt = !mes.is_user && !!extra.agent;
+    const showPrompt = !mes.is_user && hasItemizedPrompt(index);
     (el.querySelector('.mes_prompt') as HTMLElement).style.display = showPrompt ? '' : 'none';
 
     const text = el.querySelector<HTMLElement>('.mes_text')!;
@@ -647,7 +650,7 @@ export class ChatRenderer implements SessionUI {
    * myTavern: the agent process of this message. Stealth calls (after the reply) are collapsed above it;
    * live calls go under the text, where the model writes them and where their tool record lands.
    */
-  private updateAgent(el: HTMLElement, mes: ChatMessage, live?: { steps: any[]; activeTool?: any; drafts?: ProcessCall[] }): void {
+  private updateAgent(el: HTMLElement, mes: ChatMessage, live?: { steps: any[]; activeTool?: any; runningTools?: ProcessCall[]; drafts?: ProcessCall[] }): void {
     const top = el.querySelector<HTMLElement>('.mt_agent:not(.mt_agent_live)');
     const below = el.querySelector<HTMLElement>('.mt_agent_live');
     if (!top || !below) return;
@@ -658,7 +661,9 @@ export class ChatRenderer implements SessionUI {
     // calls the model is still writing (or that wait to run) show as they stream, the newest as the active one
     const drafts = live?.drafts ?? [];
     const active = live?.activeTool ?? drafts.at(-1);
-    const calls = [...done, ...(live?.activeTool ? drafts : drafts.slice(0, -1))];
+    // read-only calls running together: the others besides the newest are listed as they run
+    const others = (live?.runningTools ?? []).filter(c => c !== live?.activeTool);
+    const calls = [...done, ...others, ...(live?.activeTool ? drafts : drafts.slice(0, -1))];
     const injected = [...(mes.extra?.mytavern?.lore ?? []), ...(mes.extra?.agent?.injected ?? [])];
     const show = toolCallRender() !== 'hidden';
     const process = calls.length || active ? agentHTML(calls, active) : '';
@@ -763,7 +768,7 @@ export class ChatRenderer implements SessionUI {
     if (this.editing !== null && this.editing >= from) this.editing = null;
     for (let i = from; i < from + count; i++) {
       const el = this.messageElement(i);
-      if (el) { disposeMessageFrames(el); el.remove(); }
+      el?.remove();
     }
     this.renumber();
     // with the head of an agent reply deleted, the message after it may head the reply now (avatar and name)
@@ -827,10 +832,9 @@ export class ChatRenderer implements SessionUI {
     this.markRound(el, mes, index);
     const text = (s.type === 'continue' ? s.base : '') + s.text;
     const textEl = el.querySelector<HTMLElement>('.mes_text')!;
-    disposeMessageFrames(textEl);
     textEl.innerHTML = text ? messageFormatting(text, mes.name, false, false, index) : '<span class="mt_typing">…</span>';
     if (s.reasoning) this.updateReasoning(el, mes, index, s.reasoning);
-    this.updateAgent(el, mes, { steps: s.steps, activeTool: s.activeTool, drafts: s.drafts });
+    this.updateAgent(el, mes, { steps: s.steps, activeTool: s.activeTool, runningTools: s.runningTools, drafts: s.drafts });
     this.markRounds();
     this.scrollToBottom();
   }
@@ -857,7 +861,6 @@ export class ChatRenderer implements SessionUI {
     }
     const text = el.querySelector<HTMLElement>('.mes_text')!;
     const ta = document.createElement('textarea');
-    disposeMessageFrames(text);
     ta.id = 'curEditTextarea';
     ta.className = 'edit_textarea mdHotkeys';
     ta.value = mes.mes;
@@ -1078,7 +1081,6 @@ export class ChatRenderer implements SessionUI {
     if (cls.contains('mes_create_branch')) return run(this.actions!.branch(index));
     if (cls.contains('mes_create_bookmark')) return run(this.actions!.checkpoint(index));
     if (cls.contains('mes_bookmark')) return run(this.actions!.openCheckpoint(String(mes.extra?.bookmark_link ?? '')));
-    if (cls.contains('mes_prompt')) return this.actions?.showPrompt(index);
     if (cls.contains('extraMesButtonsHint')) {
       const box = target.parentElement?.querySelector<HTMLElement>('.extraMesButtons');
       if (box) {

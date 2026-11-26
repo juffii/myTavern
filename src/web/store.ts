@@ -1,6 +1,9 @@
 import { enterPromptContext } from './st/state';
-import { installTokenizers, activeTokenizerModel, preloadTokenizer, tokenizerReady } from './st/tokenizers';
-import { stopBackgroundAndWait } from './st/th/generate';
+import { nextBranchName } from './st/st-parity';
+import { recordItemizedPrompt, deleteItemizedPromptForMessage, swapItemizedPrompts } from './st/itemized-prompts';
+import { installTokenizers, activeTokenizerModel, preloadTokenizer, preloadTokenizerAfter } from './st/tokenizers';
+import { countOffThread } from './st/token-counts';
+import { finishStartup } from './first-paint';
 import { branchMessages } from '@core/st/history';
 /**
  * App controller. Boots myTavern, opens chats the way SillyTavern does (getChat → printMessages →
@@ -11,28 +14,29 @@ import { branchMessages } from '@core/st/history';
 import { create } from 'zustand';
 import { debounce, isEqual } from 'lodash-es';
 import { ChatSession, createGreetingMessage, type SessionConfig, type SessionDeps } from '@core/session';
-import type { LLMMessage } from '@core/llm/types';
 import { presetSourceParams, sourceOf } from '@core/llm/connections';
 import { convertCharacterBook, normalizeCard } from '@core/st/card';
 import { newChatFileName, newChatHeader } from '@core/st/chat';
+import { presetRegexScripts } from '@core/st/preset-regex';
+import { settingsChangeEvents } from '@core/st/settings-events';
+import { applySpresetChatSquash, applySpresetFinalRequest, applySpresetMessageInjections, createSpresetOutputProcessor, createSpresetToolCallFormatter, spresetConsumeToolCallsAvailable } from './st/spreset';
 import { applyRegexScripts, normalizeRegexScript } from '@core/regex';
+import type { RegexScript } from '@core/st/types';
 import { substituteMacros } from '@core/macros/engine';
 import { DEFAULT_WI_SETTINGS, type LoreBookRef } from '@core/worldinfo/scan';
 import type { PostProcessing } from '@core/prompt/postprocess';
 import { RegexPlacement, type Character, type CharacterSummary, type ChatFile, type ChatSummary, type Preset } from '@core/st/types';
-import { api, type AppSettings, type Profile } from './api';
+import { api, hasClosingSaves, onOtherPageWrite, trackClosingSave, type AppSettings, type Profile } from './api';
 import { st, extensionSettings, setOpenCharacter, syncCharacters, currentPersona } from './st/state';
 import { eventSource, event_types } from './st/bus';
 import { chatRenderer, type ChatActions } from './st/chat-dom';
 import { attachReplyImages } from './st/message-media';
-import { customMacros, scriptAgentTools } from './st/context';
+import { customMacros, scriptAgentTools, chatCompletionSettings } from './st/context';
 import { executeSlashCommands } from './st/slash';
-import { setWorldNames, setPresetNames, loadPresetData, loadWorldInfo, getCharacterFull, invalidatePreset, saveCharacterDebounced } from './st/data';
+import { setWorldNames, setPresetNames, setPresetObjects, loadPresetData, savePresetData, loadWorldInfo, getCharacterFull, invalidatePreset } from './st/data';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from './st/popup';
+import { accountStorage } from './st/account-storage';
 import { escapeHtml, uuidv4 } from './st/util';
-import { runtime, characterTH, presetTH, flattenTrees, getTrees, isSourceEnabled, persist, thSettings } from './st/th/scripts';
-import { maxContextOverride } from './st/th/optimize';
-import { stopAllAudio } from './st/th/audio';
 import { installGlobals } from './st/globals';
 import { applyTheme } from './st/theme';
 import { extensionEnabled, generationInterceptors, loadExtensions } from './st/extensions';
@@ -44,7 +48,7 @@ import { applyToastrPosition } from './ui/user-settings';
 import { takeOpenRouterCode } from './openrouter-oauth';
 import { setUserCacheRules } from '@core/context/cache-rules';
 import { offerRollback, type ChatVars } from './st/changes';
-import { capturedStream, sandboxCapture, SANDBOX } from './st/sandbox-guard';
+import { capturedStream, previewCapture, TAB } from './st/tab-page';
 // asks before AI tool calls read or change cards, books and presets, run commands or change messages
 import './st/permissions';
 
@@ -140,6 +144,9 @@ export async function adoptSettings(saved: AppSettings): Promise<void> {
 export async function saveSettings(patch: Partial<AppSettings>, opts: { reload?: boolean } = {}): Promise<void> {
   const s = st.settings;
   if (!s) return;
+  // ST raises these from its settings panels; extensions follow preset / persona / connection changes.
+  const profileBefore = s.profiles?.length ? activeProfile(s) : undefined;
+  const settingsBefore = { presetName: s.presetName, personaAvatar: s.personaAvatar, source: profileBefore ? sourceOf(profileBefore).id : undefined, model: profileBefore?.model };
   // ST emits WORLDINFO_SETTINGS_UPDATED when the global lorebooks or a world info setting change
   const wiChanged = (['worldInfo', 'globalLorebooks'] as const).some(k => k in patch && !isEqual(s[k], patch[k]));
   for (const [k, v] of Object.entries(patch)) {
@@ -149,6 +156,7 @@ export async function saveSettings(patch: Partial<AppSettings>, opts: { reload?:
   Object.assign(pending, patch);
   // extensions read settings through ST module bindings (selected_world_info …): refresh them now
   void import('./st/st-modules').then(m => m.syncModuleBindings());
+  if ('regex' in patch || 'extensionSettings' in patch) globalRegexMemo = null;
   if ('cacheRules' in patch) setUserCacheRules(patch.cacheRules);
   if (patch.profiles || patch.activeProfile || patch.extensionSettings) { syncConnectionManager(); pending.extensionSettings = s.extensionSettings; }
   // a new model or tokenizer setting: load its tokenizer in the page before anything counts with it
@@ -156,6 +164,10 @@ export async function saveSettings(patch: Partial<AppSettings>, opts: { reload?:
   const done = new Promise<void>(resolve => pendingWaiters.push(resolve));
   void flushSettings();
   if (wiChanged) void eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
+  const profileAfter = s.profiles?.length ? activeProfile(s) : undefined;
+  for (const change of settingsChangeEvents(settingsBefore, { presetName: s.presetName, personaAvatar: s.personaAvatar, source: profileAfter ? sourceOf(profileAfter).id : undefined, model: profileAfter?.model })) {
+    void eventSource.emit((event_types as unknown as Record<string, string>)[change.event], ...change.args);
+  }
   useApp.setState({ settings: s });
   bump();
   if (opts.reload) await refreshSession();
@@ -176,18 +188,39 @@ async function loadBooks(character: Character, metadata: Record<string, any>): P
     const w = await loadWorldInfo(name);
     if (w) books.push({ name, source, entries: Object.values(w.entries) });
   };
-  await add(metadata.world_info as string | undefined, 'chat');
-  await add(currentPersona()?.lorebook || (s.powerUser.persona_description_lorebook as string | undefined), 'persona');
+  const chatWorld = metadata.world_info as string | undefined;
+  const personaWorld = currentPersona()?.lorebook || (s.powerUser.persona_description_lorebook as string | undefined);
   const charWorld = character.data.extensions?.world as string | undefined;
+  const fileName = character.avatar.replace(/\.[^.]+$/, '');
+  const extraWorlds = s.charLore.find(x => x.name === fileName)?.extraBooks ?? [];
+  // all downloads start now (loadWorldInfo keeps them); the books are still added in priority order
+  for (const name of new Set([chatWorld, personaWorld, charWorld, ...extraWorlds, ...(s.globalLorebooks ?? [])])) {
+    if (name) loadWorldInfo(name).catch(() => {});
+  }
+  await add(chatWorld, 'chat');
+  await add(personaWorld, 'persona');
   if (charWorld) await add(charWorld, 'character');
   if ((!charWorld || !books.some(b => b.name === charWorld)) && character.data.character_book?.entries?.length) {
     const w = convertCharacterBook(character.data.character_book, character.name);
     books.push({ name: charWorld || character.name, source: 'character', entries: Object.values(w.entries) });
   }
-  const fileName = character.avatar.replace(/\.[^.]+$/, '');
-  for (const extra of s.charLore.find(x => x.name === fileName)?.extraBooks ?? []) await add(extra, 'character');
+  for (const extra of extraWorlds) await add(extra, 'character');
   for (const g of s.globalLorebooks ?? []) await add(g, 'global');
   return books;
+}
+
+/**
+ * The global regex scripts normalized, recomputed when the list (`extension_settings.regex`) or a script
+ * in it is replaced, or the settings are saved (extensions edit scripts in place, then save).
+ */
+let globalRegexMemo: { list: unknown[]; items: unknown[]; scripts: RegexScript[] } | null = null;
+function liveGlobalRegex(): RegexScript[] {
+  const list: unknown[] = Array.isArray(st.settings?.regex) ? st.settings!.regex : [];
+  const memo = globalRegexMemo;
+  if (memo && memo.list === list && memo.items.length === list.length && memo.items.every((x, i) => x === list[i])) return memo.scripts;
+  const scripts = (list as RegexScript[]).map(normalizeRegexScript);
+  globalRegexMemo = { list, items: [...list], scripts };
+  return scripts;
 }
 
 function buildConfig(character: Character, preset: Preset, presetName: string): SessionConfig {
@@ -196,7 +229,7 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
   const persona = currentPersona();
   const charAllowed = s.allowedRegex.includes(character.avatar);
   const presetAllowed = s.allowedPresetRegex.includes(presetName);
-  const maxContext = maxContextOverride() ?? Number(preset.openai_max_context ?? 32000);
+  const maxContext = Number(preset.openai_max_context ?? 32000);
   return {
     replyPrefix: String(s.powerUser.user_prompt_bias ?? ''),
     // ST power_user.reasoning defaults
@@ -215,8 +248,9 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
     presetName,
     wi: { ...DEFAULT_WI_SETTINGS, ...(s.worldInfo ?? {}), maxContext },
     regex: {
-      global: extensionEnabled('regex') ? s.regex.map(normalizeRegexScript) : [],
-      preset: extensionEnabled('regex') && presetAllowed ? ((preset.extensions?.regex_scripts as any[]) ?? []).map(normalizeRegexScript) : [],
+      // ST reads extension_settings.regex when it applies the scripts: what extensions add counts at once
+      get global() { return extensionEnabled('regex') ? liveGlobalRegex() : []; },
+      preset: extensionEnabled('regex') && presetAllowed ? presetRegexScripts(preset).map(normalizeRegexScript) : [],
       character: extensionEnabled('regex') && charAllowed ? ((character.data.extensions?.regex_scripts as any[]) ?? []).map(normalizeRegexScript) : [],
     },
     layout: 'conversation',
@@ -224,7 +258,13 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
     postProcessing: (profile.postProcessing as PostProcessing) || 'none',
     maxSteps: s.maxSteps,
     request: {
-      stop: (() => { try { const list = JSON.parse(s.powerUser.custom_stopping_strings || '[]'); return Array.isArray(list) ? list.map(String) : []; } catch { return []; } })(),
+      stop: (() => {
+        try {
+          const list = JSON.parse(s.powerUser.custom_stopping_strings || '[]');
+          const ephemeral = [...(((globalThis as any).__mtEphemeralStops ?? new Set()) as Set<string>)];
+          return [...(Array.isArray(list) ? list.map(String) : []), ...ephemeral];
+        } catch { return []; }
+      })(),
       model: profile.model,
       temperature: preset.temperature,
       top_p: preset.top_p,
@@ -249,35 +289,60 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
   };
 }
 
-const persistPresetVars = debounce(() => persist('preset'), 1500);
 const persistGlobalVars = debounce(() => void saveSettings({ extensionSettings: extensionSettings() }), 1000);
+
+/** ST chat_completion_source of the active connection: the generation wire carries it for extensions. */
+function stStSource(): string | undefined {
+  const s = st.settings;
+  const profile = s?.profiles.find(p => p.id === s.activeProfile);
+  return profile && profile.provider !== 'mock' ? sourceOf(profile).id : 'custom';
+}
 
 function sessionDeps(avatar: string): SessionDeps {
   return {
-    stream: (req, signal, meta) => sandboxCapture.request
-      ? capturedStream(req)
-      : api.stream(st.settings!.activeProfile, req, signal, false, { source: SANDBOX ? 'playtest' : meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName }),
+    stream: async function* (req, signal, meta) {
+      if (previewCapture.request) { yield* capturedStream(req); return; }
+      // SPreset: ChatSquash (history merged) → MessageInjections (synthetic tool turns) → FinalRequestProcessing
+      const squashed = await applySpresetChatSquash(req);
+      const injected = applySpresetMessageInjections(squashed);
+      const prepared = await applySpresetFinalRequest(injected);
+      const events = api.stream(st.settings!.activeProfile, prepared, signal, false, { source: TAB ? 'tab' : meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName, stSource: stStSource() });
+      // SPreset's OutputPreprocessing: either the text form over the stream, or consumeToolCalls
+      const consume = spresetConsumeToolCallsAvailable();
+      const formatter = consume ? await createSpresetToolCallFormatter() : null;
+      const processor = consume ? null : await createSpresetOutputProcessor();
+      const calls: Array<{ id?: string; name?: string; arguments: string }> = [];
+      let pendingDone: { type: 'done'; finishReason?: string } | null = null;
+      for await (const ev of events) {
+        if (ev.type === 'tool_call') {
+          if (!consume) { yield ev; continue; }
+          const call = (calls[ev.index] ??= { arguments: '' });
+          if (ev.id) call.id = ev.id;
+          if (ev.name) call.name = ev.name;
+          if (ev.argsDelta) call.arguments += ev.argsDelta;
+          continue;
+        }
+        if (ev.type === 'done' && (consume || processor)) { pendingDone = ev; continue; }
+        if (ev.type === 'text' && processor) { const out = await processor(ev.delta, false); if (out) yield { type: 'text', delta: out }; continue; }
+        yield ev;
+      }
+      if (processor) { const tail = await processor('', true); if (tail) yield { type: 'text', delta: tail }; }
+      if (consume && calls.filter(Boolean).length) {
+        const text = formatter ? await formatter(calls.filter(Boolean) as Array<{ id?: string; name?: string; arguments: string }>) : '';
+        if (text) yield { type: 'text', delta: text };
+      }
+      if (pendingDone) yield pendingDone;
+    },
     persist: async session => {
       if (session.closed || !session.file) return;
       await api.saveChat(avatar, session.file, session.header, session.messages);
     },
     events: eventSource,
     saveReplyImages: (message, urls) => attachReplyImages(message, urls),
-    tokenizerReady: model => tokenizerReady(model),
+    countMissing: misses => countOffThread(misses),
     configureCharacter: async (session, index) => { const c = st.characters[index]; if (c) await configureSessionCharacter(session, await getCharacterFull(c.avatar)); },
     globals: () => extensionSettings().variables.global,
-    characterVars: () => characterTH()?.variables ?? {},
-    presetVars: () => presetTH()?.variables ?? {},
-    scriptVars: id => runtime.data(id),
-    extensionVars: id => (extensionSettings()[id] ??= {}),
-    varsChanged: scope => {
-      if (scope === 'global' || scope === 'extension') persistGlobalVars();
-      else if (scope === 'character') saveCharacterDebounced();
-      else if (scope === 'preset') persistPresetVars();
-      else if (scope === 'script') {
-        for (const src of ['global', 'preset', 'character'] as const) persist(src);
-      }
-    },
+    varsChanged: scope => { if (scope === 'global') persistGlobalVars(); },
     customMacros: () => customMacros,
     hooks: {
       processCommands: async text => {
@@ -291,20 +356,14 @@ function sessionDeps(avatar: string): SessionDeps {
     enterPromptContext,
     // the context manager runs last: it compresses the chat as the other interceptors left it
     // Vector Storage (ST loading order 100) takes its messages out before the context manager compresses
-    interceptors: () => [...generationInterceptors(), ...(extensionEnabled('vectors') ? [rearrangeChat] : []), ...(extensionEnabled('context-manager') ? [contextInterceptor] : [])],
+    interceptors: () => [...generationInterceptors(), ...(extensionEnabled('stable-diffusion') && typeof (globalThis as any).SD_ProcessTriggers === 'function' ? [(globalThis as any).SD_ProcessTriggers] : []), ...(extensionEnabled('vectors') ? [rearrangeChat] : []), ...(extensionEnabled('context-manager') ? [contextInterceptor] : [])],
+    // ST's PromptManager: extensions wrapping getPromptCollection (xiaobaix prompt injection and the like)
+    promptManagerInjections: async type => { const m = await import('./st/st-modules'); m.collectPromptManagerInjections(type); },
+    // ST's itemized prompts follow the open chat's generations and message moves
+    promptBuilt: ({ snapshot, type, mesId, session }) => { if (session === st.session) recordItemizedPrompt(snapshot, type, mesId); },
+    messagesDropped: (indices, session) => { if (session === st.session) for (const i of [...indices].reverse()) deleteItemizedPromptForMessage(i); },
+    messagesSwapped: (a, b, session) => { if (session === st.session) swapItemizedPrompts(a, b); },
   };
-}
-
-/**
- * Build the next request when no chat is open, as ST does from its welcome screen: a neutral
- * "Assistant" card with an empty chat, the current preset / persona and the global world books.
- * The throwaway session never saves anything.
- */
-export async function previewWithoutChat(): Promise<{ messages: LLMMessage[]; model?: string }> {
-  const session = await neutralSession();
-  const snap = await session.preview();
-  const ready = await session.prepareRequest(snap.messages, 'normal');
-  return { messages: ready.messages, model: session.config.model };
 }
 
 async function neutralSession(): Promise<ChatSession> {
@@ -330,44 +389,42 @@ export async function requestSession(): Promise<ChatSession> {
 }
 
 async function loadPreset(name: string): Promise<{ preset: Preset; name: string }> {
-  const preset = (await loadPresetData(name)) ?? (await loadPresetData('Default'));
+  const found = await loadPresetData(name);
+  let preset = found ?? (await loadPresetData('Default'));
+  const resolved = found ? name : 'Default';
   if (!preset) throw new Error(t`The preset "${name}" doesn't exist`);
-  return { preset, name: (await loadPresetData(name)) ? name : 'Default' };
+  // ST OAI_PRESET_CHANGED_BEFORE: listeners may edit the preset before it is applied (and ask to save it)
+  const event = {
+    preset: structuredClone(preset),
+    presetName: resolved,
+    presetNameBefore: st.presetName,
+    settings: chatCompletionSettings(),
+    settingsToUpdate: {},
+    savePreset: false,
+  };
+  await eventSource.emit(event_types.OAI_PRESET_CHANGED_BEFORE, event);
+  if (event.preset) preset = event.preset;
+  if (event.savePreset) await savePresetData(resolved, preset);
+  return { preset, name: resolved };
 }
 
 // ---- trust ------------------------------------------------------------------------------------
 
-/** A script that loads the MVU (MagVarUpdate) bundle. */
-const MVU_SCRIPT = /MagVarUpdate|mvu[_-]?bundle|MVU-offline/i;
-
-/** ST/Tavern Helper ask before running a card's embedded scripts and regexes. */
+/** ST regex checkCharEmbeddedRegexScripts: once per card, ask before its embedded (scoped) regexes run. */
 async function confirmEmbedded(character: Character): Promise<void> {
   const s = st.settings!;
-  const scripts = flattenTrees(getTrees('character'), false).filter(x => x.content?.trim());
   const regexes = (character.data.extensions?.regex_scripts as any[]) ?? [];
-  const asked: string[] = (extensionSettings().mytavern_asked ??= []);
-  const needScripts = scripts.length > 0 && !s.trustedScripts.includes(character.avatar);
-  const needRegex = regexes.length > 0 && !s.allowedRegex.includes(character.avatar);
-  if ((!needScripts && !needRegex) || asked.includes(character.avatar)) return;
-  const lines = [needScripts ? t`${scripts.length} Tavern Helper scripts` : '', needRegex ? t`${regexes.length} scoped regexes` : ''].filter(Boolean);
-  const usesMvu = needScripts && scripts.some(x => MVU_SCRIPT.test(x.content));
+  if (!regexes.length || s.allowedRegex.includes(character.avatar)) return;
+  const checkKey = `AlertRegex_${character.avatar}`;
+  // cards myTavern asked about before it followed ST count as asked
+  if (accountStorage.getItem(checkKey) || (extensionSettings().mytavern_asked ?? []).includes(character.avatar)) return;
+  accountStorage.setItem(checkKey, 'true');
   const result = await callGenericPopup(
-    `<h3>${t`The character card "${character.name}" embeds: ${lines.join(t(', '))}`}</h3><div>${t('Allow them to run? Scripts have the same permissions as the web page, so only allow character cards you trust. You can change this later under Extensions → Tavern Helper / Regex.')}</div>${usesMvu ? `<div>${t('This includes the MVU variable framework: without it, this card\'s state variables and status bar won\'t work.')}</div>` : ''}`,
+    `<div><h3>${t('This character has embedded regex script(s).')}</h3><h3>${t('Would you like to allow using them?')}</h3><div class="m-b-1">${t("If you want to do it later, select 'Regex' from the extensions menu.")}</div></div>`,
     POPUP_TYPE.CONFIRM,
     '',
-    { okButton: t('Allow'), cancelButton: t('Don\'t allow') },
   );
-  asked.push(character.avatar);
-  // TH's own records: the cards it asked about and the cards whose scripts run, by avatar file name
-  const th = thSettings().script;
-  if (needScripts && !th.popuped.characters.includes(character.avatar)) th.popuped.characters.push(character.avatar);
-  const patch: Partial<AppSettings> = { extensionSettings: extensionSettings() };
-  if (result === POPUP_RESULT.AFFIRMATIVE) {
-    if (needScripts && !th.enabled.characters.includes(character.avatar)) th.enabled.characters.push(character.avatar);
-    if (needScripts) patch.trustedScripts = [...s.trustedScripts, character.avatar];
-    if (needRegex) patch.allowedRegex = [...s.allowedRegex, character.avatar];
-  }
-  await saveSettings(patch);
+  if (result === POPUP_RESULT.AFFIRMATIVE) await saveSettings({ allowedRegex: [...s.allowedRegex, character.avatar] });
 }
 
 // ---- opening chats -------------------------------------------------------------------------------
@@ -426,11 +483,17 @@ function lastChatOf(avatar: string): string | undefined {
   }
 }
 
+// leaving while a closed chat is still uploading would lose its last changes: the browser asks first
+addEventListener('beforeunload', event => { if (hasClosingSaves()) event.preventDefault(); });
+
 async function closeCurrent(): Promise<void> {
   const prev = st.session;
   if (!prev) return;
-  await Promise.all([prev.stopAndWait(), stopBackgroundAndWait()]);
-  await prev.flush().catch(() => {});
+  await prev.stopAndWait();
+  // the screen doesn't wait for the upload: requests about this card's or group's chats do (api.ts)
+  const saved = prev.flush();
+  trackClosingSave(st.groupId ?? prev.character.avatar, saved);
+  saved.catch(err => notify('error', (err as Error).message, t('Could not save the chat')));
   prev.closed = true;
   st.session = null;
   chatRenderer.attach(null);
@@ -451,16 +514,17 @@ export async function openChat(avatar: string, file?: string): Promise<void> {
   const seq = ++openSeq;
   useApp.setState({ opening: true });
   try {
-    const switching = st.character?.avatar !== avatar;
     await closeCurrent();
     st.groupId = null;
-    if (switching) stopAllAudio();
 
+    // together: over a remote link each request in turn costs a round trip
+    const chatLoad = file ? api.chat(avatar, file) : null;
+    chatLoad?.catch(() => {});
     const character = await getCharacterFull(avatar);
     if (seq !== openSeq) return;
     let chat: ChatFile;
     let isNew = false;
-    if (file) chat = await api.chat(avatar, file);
+    if (file) chat = await chatLoad!;
     else {
       const s = st.settings!;
       chat = { header: newChatHeader(currentPersona()?.name ?? st.boot?.stUserName ?? 'User', character.name), messages: [] };
@@ -499,10 +563,8 @@ export async function openChat(avatar: string, file?: string): Promise<void> {
     });
     useApp.setState({ session, editing: null });
 
-    // card scripts (and the MVU bundle among them) must be listening before the chat events fire
-    await runtime.reload();
-    if (seq !== openSeq) return;
-
+    // the chat shows first, as in ST (printMessages, then CHAT_CHANGED): card scripts can take many seconds to
+    // download from their CDNs. Sending stays locked by `opening` until they are up.
     chatRenderer.attach(session);
     await eventSource.emit(event_types.CHAT_CHANGED, session.file);
     if (isNew) await eventSource.emit(event_types.CHAT_CREATED);
@@ -552,7 +614,6 @@ export async function openTemporaryChat(chat?: ChatFile): Promise<void> {
   try {
     await closeCurrent();
     if (seq !== openSeq) return;
-    runtime.stopAll(); stopAllAudio();
     st.groupId = null;
     setOpenCharacter(null);
     const character = normalizeCard({ data: { name: 'Assistant' } }, '');
@@ -568,8 +629,6 @@ export async function openTemporaryChat(chat?: ChatFile): Promise<void> {
     session.subscribe(() => { if (st.session === session) { useApp.setState({ generating: session.generating }); scheduleBump(); } });
     useApp.setState({ session, chats: [], editing: null });
     localStorage.removeItem('mytavern:last');
-    await runtime.reload();
-    if (seq !== openSeq) return;
     chatRenderer.attach(session);
     await eventSource.emit(event_types.CHAT_CHANGED, undefined);
     if (!chat) await eventSource.emit(event_types.CHAT_CREATED);
@@ -611,9 +670,6 @@ export async function closeChat(): Promise<void> {
   await closeCurrent();
   st.groupId = null;
   setOpenCharacter(null);
-  runtime.stopAll();
-  stopAllAudio();
-  await runtime.reload();
   await eventSource.emit(event_types.CHAT_CHANGED, undefined);
   localStorage.removeItem('mytavern:last');
   useApp.setState({ chats: [], opening: false });
@@ -731,7 +787,7 @@ export async function openGroupChat(id: string, file?: string): Promise<void> {
   try {
     await closeCurrent(); await refreshGroups();
     const group = st.groups.find(g => g.id === String(id)); if (!group) throw new Error(`Group ${id} not found`);
-    st.groupId = group.id; stopAllAudio();
+    st.groupId = group.id;
     const member = group.members.find(avatar => st.characters.some(c => c.avatar === avatar));
     const character = member ? await getCharacterFull(member) : normalizeCard({ name: group.name }, '');
     const selected = file ?? group.chat_id ?? ''; const list = await api.groupChats(group.id);
@@ -747,14 +803,19 @@ export async function openGroupChat(id: string, file?: string): Promise<void> {
     session.groupGenerate = (type, opts) => generateGroup(session, group.id, type, opts);
     st.session = session;
     if (isNew) for (const avatar of group.members.filter(a => !group.disabled_members.includes(a) && st.characters.some(c => c.avatar === a))) {
-      const card = await getCharacterFull(avatar); const greeting = createGreetingMessage(card, text => substituteMacros(text, session.macroEnv({ char: card.name })), text => text);
+      const card = await getCharacterFull(avatar);
+      // ST CHARACTER_FIRST_MESSAGE_SELECTED: a listener may replace the greeting (eventArgs.output)
+      const args: { input: string; output: string; character: Character } = { input: card.data.first_mes ?? '', output: '', character: card };
+      eventSource.emitSync(event_types.CHARACTER_FIRST_MESSAGE_SELECTED, args);
+      const chosen = args.output || args.input;
+      const withGreeting = chosen !== card.data.first_mes ? { ...card, data: { ...card.data, first_mes: chosen } } : card;
+      const greeting = createGreetingMessage(withGreeting, text => substituteMacros(text, session.macroEnv({ char: card.name })), text => text);
       if (greeting) { greeting.original_avatar = avatar; greeting.force_avatar = api.avatarUrl(avatar); session.messages.push(greeting); }
     }
     session.subscribe(() => { if (st.session === session) { useApp.setState({ generating: session.generating || session.groupBusy }); scheduleBump(); } });
     useApp.setState({ session, editing: `group:${group.id}` });
-    await runtime.reload(); if (seq !== openSeq) return;
     chatRenderer.attach(session); await eventSource.emit(event_types.CHAT_CHANGED, file);
-    if (isNew) { await eventSource.emit(event_types.CHAT_CREATED); await session.flush(); }
+    if (isNew) { await eventSource.emit(event_types.CHAT_CREATED); await eventSource.emit(event_types.GROUP_CHAT_CREATED); await session.flush(); }
     await eventSource.emit(event_types.CHAT_LOADED);
     useApp.setState({ chats: await api.groupChats(group.id) });
     localStorage.setItem('mytavern:last', JSON.stringify({ groupId: group.id, file }));
@@ -780,11 +841,22 @@ export const chatActions: ChatActions = {
     const s = st.session;
     if (!s) return;
     if (isTemporaryChat(s)) { notify('info', t('Temporary chats don\'t support branches; export the chat first.')); return; }
-    const name = `Branch #${index} - ${newChatFileName(s.character.name).split(' - ').pop()}`;
+    // ST bookmarks.js createBranch: "<chat> - Branch #N", linked back to this chat, recorded on the message
+    const name = await nextBranchName(s.file);
+    if (!name) { notify('error', t('Could not generate a unique branch name.')); return; }
     // what the tool calls of the messages left out changed: the branch's own variables, and the files everyone shares
     const header = structuredClone(s.header);
+    Object.assign(header.chat_metadata, { main_chat: s.file, integrity: uuidv4() });
     const vars: ChatVars = { get: () => header.chat_metadata.variables ?? {}, set: v => { header.chat_metadata.variables = v; }, live: false };
     if (!(await offerRollback(s.messages.slice(index + 1), { action: t('branch'), swipes: true, vars }))) return;
+    const message = s.messages[index] as any;
+    if (message) {
+      if (typeof message.extra !== 'object' || !message.extra) message.extra = {};
+      if (!Array.isArray(message.extra.branches)) message.extra.branches = [];
+      message.extra.branches.push(name);
+      s.touch();
+      await s.flush();
+    }
     await forkChat(index, name, true, header);
   },
   checkpoint: async index => {
@@ -804,7 +876,6 @@ export const chatActions: ChatActions = {
     const avatar = st.character?.avatar;
     if (avatar) await openChat(avatar, name);
   },
-  showPrompt: () => void import('./ui/th-tools').then(m => m.thTools.open('prompt')),
   notify: (kind, text) => notify(kind, text),
 };
 
@@ -816,7 +887,6 @@ export async function selectPreset(name: string): Promise<void> {
   st.preset = preset;
   st.presetName = n;
   await refreshSession();
-  await runtime.reload();
   await eventSource.emit(event_types.OAI_PRESET_CHANGED_AFTER);
 }
 
@@ -839,17 +909,30 @@ export async function selectPersona(avatar: string): Promise<void> {
 
 // ---- boot ---------------------------------------------------------------------------------------------
 
+/** Resolves once no chat has been opening for `ms`. */
+async function noChatOpeningFor(ms: number): Promise<void> {
+  let since = Date.now();
+  while (Date.now() - since < ms) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    if (useApp.getState().opening) since = Date.now();
+  }
+}
+
 export async function boot(): Promise<void> {
   const opensBefore = openSeq;
   // back from OpenRouter's authorization page (/callback/openrouter?code=)
   const openRouterCode = takeOpenRouterCode();
+  let firstScreenDone = () => {};
+  const firstScreen = new Promise<void>(resolve => { firstScreenDone = resolve; });
   try {
     installTokenizers();
     const [b] = await Promise.all([api.bootstrap(), loadLocale()]);
     applyLocale();
     st.boot = b;
     st.settings = b.settings;
-    const tokenizerReady = preloadTokenizer();
+    // a few MB that a remote link takes many seconds over: after the first screen, and out of the way of a card
+    // being opened (a request that needs counts loads it at once); panels then redraw with real counts
+    void preloadTokenizerAfter(firstScreen.then(() => noChatOpeningFor(12000))).then(bump);
     setUserCacheRules(b.settings.cacheRules);
     st.saveSettings = saveSettings;
     st.openChat = (avatar, file) => (file ? openChat(avatar, file) : selectCharacter(avatar));
@@ -858,6 +941,7 @@ export async function boot(): Promise<void> {
     st.refreshSession = refreshSession;
     setWorldNames(b.worlds);
     setPresetNames(b.presets);
+    setPresetObjects(b.presetData ?? {});
     syncCharacters(b.characters);
     st.groups.splice(0, st.groups.length, ...(b.groups ?? []));
     installGlobals();
@@ -869,21 +953,22 @@ export async function boot(): Promise<void> {
     } catch (err) {
       notify('warning', (err as Error).message);
     }
-    // the first screen counts tokens for the preset and chat; never wait long for it, the server still answers
-    await Promise.race([tokenizerReady, new Promise(resolve => setTimeout(resolve, 30000))]);
     applyTheme();
     applyToastrPosition();
     useApp.setState({ ready: true, settings: b.settings, characters: b.characters });
     if (openRouterCode !== null) void import('./ui/api-panel').then(m => m.finishOpenRouterAuth(openRouterCode));
     // third-party extensions, like ST: after the settings, before the app is announced and a chat opens
     await loadExtensions();
+    // a card, world book or preset another page of the app wrote: this page reads it again
+    onOtherPageWrite(w => void (async () => {
+      if (await (await import('./st/data')).otherPageWrote(w)) await refreshSession({ reloadPreset: w.kind === 'preset' });
+    })().catch(err => console.warn('[myTavern] a write in another page could not be taken in', err)));
     await eventSource.emit(event_types.APP_INITIALIZED);
-    await runtime.reload();
     await eventSource.emit(event_types.APP_READY);
 
-    // a play-test's sandboxed app waits for the page that opened it (st/sandbox.ts)
-    if (SANDBOX) {
-      (await import('./st/sandbox')).serveSandbox();
+    // a tool's tab waits for the page that opened it (st/tab-api.ts)
+    if (TAB) {
+      (await import('./st/tab-api')).serveTab();
       return;
     }
     // a chat opened while the app was loading (by the user or a script) stays: reopening it would drop unsaved changes
@@ -902,6 +987,9 @@ export async function boot(): Promise<void> {
   } catch (err) {
     console.error(err);
     useApp.setState({ error: (err as Error).message });
+  } finally {
+    finishStartup();
+    firstScreenDone();
   }
 }
 
@@ -930,12 +1018,16 @@ export async function generate(type: 'normal' | 'regenerate' | 'swipe' | 'contin
 
 export function stopGeneration(): void {
   st.session?.stop();
+  // the stop button also stops what an extension handed to setExternalAbortController (ST stopGeneration)
+  void import('./st/st-parity').then(m => m.abortExternalController());
 }
 
+/** ST bookmarks.js branchChat: a branch up to `index`, opened. */
 export async function branchChat(index: number): Promise<string> {
   const s = st.session;
   if (!s) throw new Error('No chat open');
-  const name = `Branch #${index} - ${newChatFileName(s.character.name).split(' - ').pop()}`;
-  await forkChat(index, name, true);
+  const { branchChat: stBranchChat } = await import('./st/st-parity');
+  const name = await stBranchChat(index);
+  if (!name) throw new Error('Could not create the branch');
   return name;
 }

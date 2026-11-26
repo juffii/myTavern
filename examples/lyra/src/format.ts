@@ -2,7 +2,7 @@
  * How Lyra shows SillyTavern data as text files. A worldbook entry, regex, script or preset prompt is
  * a settings block between `---` lines followed by the body. The settings use Tavern Helper's object
  * shapes (WorldbookEntry, TavernRegex, the script and PresetPrompt objects), so the files read like
- * what a card's scripts get from getWorldbook and friends; they list only values that differ from the
+ * what a character's scripts get from getWorldbook and friends; they list only values that differ from the
  * defaults. Pure functions: the tool script (browser) and build.ts (node) share them.
  */
 import * as YAML from 'yaml';

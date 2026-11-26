@@ -5,6 +5,40 @@
     <meta name="viewport" content="width=device-width, viewport-fit=cover, initial-scale=1, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
     <meta name="darkreader-lock" />
     <title>myTavern</title>
+    <script>
+      // Opening over a slow link (first-paint.ts ends this): before the large script runs, the requests
+      // the last startup made begin, all at once, and answer the app's own calls.
+      // A play-test's sandbox goes through its own fetch guard instead.
+      if (!new URLSearchParams(location.search).has('mytavern-sandbox')) (function () {
+        var KEY = 'mytavern:startupRequests', nativeFetch = window.fetch, early = new Map(), seen = new Set(), recording = true;
+        var list = ['/api/bootstrap'];
+        try { list = list.concat(JSON.parse(localStorage.getItem(KEY) || '[]')); } catch (e) {}
+        new Set(list).forEach(function (key) {
+          early.set(key, nativeFetch.call(window, key, { cache: 'no-cache' }).catch(function () { return null; }));
+        });
+        window.fetch = function (input, init) {
+          var self = this, args = arguments, isRequest = input instanceof Request, url;
+          try { url = new URL(isRequest ? input.url : String(input), location.href); } catch (e) { return nativeFetch.apply(self, args); }
+          if (!recording || url.origin !== location.origin || (url.pathname.indexOf('/api/') !== 0 && url.pathname !== '/version')) return nativeFetch.apply(self, args);
+          // something changes on the server: what was fetched before it may be out of date
+          if (String((init && init.method) || (isRequest ? input.method : 'GET')).toUpperCase() !== 'GET') { early.clear(); return nativeFetch.apply(self, args); }
+          var key = url.pathname + url.search, hit = early.get(key);
+          early.delete(key);
+          return (hit ? hit.then(function (r) { return r && r.ok ? r : nativeFetch.apply(self, args); }) : nativeFetch.apply(self, args)).then(function (r) {
+            if (r.ok && /json/i.test(r.headers.get('content-type') || '') && key.indexOf('/api/tokenizers/') !== 0) seen.add(key);
+            return r;
+          });
+        };
+        window.__mtEarly = {
+          done: function () {
+            if (!recording) return;
+            recording = false;
+            early.clear();
+            try { localStorage.setItem(KEY, JSON.stringify(Array.from(seen).slice(0, 40))); } catch (e) {}
+          },
+        };
+      })();
+    </script>
   </head>
   <body class="no-blur">
     <div id="bg1"></div>
@@ -73,9 +107,9 @@
           <div class="extensions_block flex-container">
             <div id="mt-extensions-header" class="alignitemscenter flex-container wide100p"></div>
             <div id="extensions_settings" class="flex1 wide50p">
-              <div id="mt-extensions-left"></div>
               <div id="assets_container" class="extension_container"></div>
               <div id="expressions_container" class="extension_container"></div>
+              <div id="sd_container" class="extension_container"></div>
               <div id="tts_container" class="extension_container"></div>
               <div id="audio_container" class="extension_container"></div>
             </div>
@@ -119,7 +153,6 @@
           <div id="dialogue_del_mes_cancel" class="menu_button" data-i18n="Cancel">Cancel</div>
         </div>
         <div id="send_form">
-          <div id="TH-script-buttons" class="qr--buttons th--buttons"></div>
           <div id="nonQRFormItems">
             <div id="leftSendForm" class="alignContentCenter">
               <div id="options_button" class="fa-solid fa-bars interactable" tabindex="0"></div>
@@ -154,7 +187,24 @@
         <a id="option_continue"><i class="fa-lg fa-solid fa-arrow-right"></i><span data-i18n="Continue">Continue</span></a>
       </div>
     </div>
-    <div id="extensionsMenu" class="options-content" style="display: none"></div>
+    <!-- ST templates/wandMenu.html: the containers extensions put their menu items in -->
+    <div id="extensionsMenu" class="options-content" style="display: none">
+      <div id="data_bank_wand_container" class="extension_container"></div>
+      <div id="attach_file_wand_container" class="extension_container"></div>
+      <div id="sd_wand_container" class="extension_container"></div>
+      <div id="caption_wand_container" class="extension_container"></div>
+      <div id="gallery_wand_container" class="extension_container"></div>
+      <div id="tts_wand_container" class="extension_container"></div>
+      <div id="screen_share_wand_container" class="extension_container"></div>
+      <div id="prompt_inspector_wand_container" class="extension_container"></div>
+      <div id="emulatorjs_wand_container" class="extension_container"></div>
+      <div id="notebook_wand_container" class="extension_container"></div>
+      <div id="chess_wand_container" class="extension_container"></div>
+      <div id="token_counter_wand_container" class="extension_container"></div>
+      <div id="dice_wand_container" class="extension_container"></div>
+      <div id="objective_wand_container" class="extension_container"></div>
+      <div id="translate_wand_container" class="extension_container"></div>
+    </div>
 
     <div id="mt-react"></div>
     <script type="module" src="./main.tsx"></script>

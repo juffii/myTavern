@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkWorldInfo, DEFAULT_WI_SETTINGS, type WIScanInput } from '../src/core/worldinfo/scan';
+import { checkWorldInfo, DEFAULT_WI_SETTINGS, newScanTrace, type WIScanInput } from '../src/core/worldinfo/scan';
 import { normalizeWorldEntry } from '../src/core/st/card';
 import { estimateTokens } from '../src/core/tokens';
 
@@ -74,5 +74,80 @@ describe('world-book activation compatibility', () => {
     expect(scan(entries, { timed, chat: ['other', 'other'], isDryRun: true }).conditional).toHaveLength(1);
     scan(entries, { timed, chat: ['1', '2', '3', '4', '5'], isDryRun: true });
     expect(timed).toEqual(saved);
+  });
+});
+
+describe('world info activation trace', () => {
+  const traced = (entries: any[], patch: Partial<WIScanInput> = {}) => {
+    const trace = newScanTrace();
+    const result = scan(entries, { ...patch, trace });
+    return { result, trace, of: (uid: number) => trace.entries[`W#${uid}`] };
+  };
+
+  it('says how activated entries got in, with the matched key and where', () => {
+    const { of } = traced([
+      { constant: true, content: 'Always' },
+      { key: ['drag'], content: 'Keyword' },
+      { key: ['x'], content: '@@activate\nDecorated' },
+    ], { chat: ['the red dragon flies', 'older'] });
+    expect(of(0)).toMatchObject({ activated: true, via: 'constant', loop: 1 });
+    expect(of(1)).toMatchObject({ activated: true, via: 'keyword', scanDepth: 2 });
+    expect(of(1).matches).toEqual([{ key: 'drag', where: 'message:0', snippet: 'the red dragon flies' }]);
+    expect(of(2)).toMatchObject({ activated: true, via: 'decorator' });
+  });
+
+  it('gives the reason an entry stayed out', () => {
+    const { of } = traced([
+      { key: ['dragon'], disable: true, content: 'A' },
+      { key: ['griffin'], content: 'B' },
+      { key: ['dragon'], selective: true, keysecondary: ['cave'], selectiveLogic: 3, content: 'C' },
+      { key: ['dragon'], useProbability: true, probability: 10, content: 'D' },
+      { key: ['dragon'], triggers: ['continue'], content: 'E' },
+      { content: 'F' },
+    ], { random: () => 0.5 });
+    expect(of(0).reason).toBe('disabled');
+    expect(of(1)).toMatchObject({ reason: 'no_match', scanDepth: 2 });
+    expect(of(2)).toMatchObject({ reason: 'secondary', detail: 'AND ALL' });
+    expect(of(3)).toMatchObject({ reason: 'probability', detail: '10%' });
+    expect(of(3).matches?.[0].key).toBe('dragon');
+    expect(of(4)).toMatchObject({ reason: 'trigger', detail: 'normal ∉ continue' });
+    expect(of(5).reason).toBe('no_keys');
+  });
+
+  it('names the inclusion group winner and the budget cut', () => {
+    const { of } = traced([
+      { key: ['dragon'], group: 'G', groupOverride: true, order: 10, comment: 'Winner', content: 'W' },
+      { key: ['dragon'], group: 'G', order: 5, content: 'L' },
+    ]);
+    expect(of(0)).toMatchObject({ activated: true });
+    expect(of(1)).toMatchObject({ activated: false, reason: 'group', detail: 'G → Winner' });
+
+    const budget = traced([{ constant: true, order: 2, content: 'x'.repeat(80) }, { constant: true, order: 1, content: 'y'.repeat(80) }], {
+      countTokens: (s: string) => s.length, settings: { ...DEFAULT_WI_SETTINGS, depth: 2, budgetPercent: 100, maxContext: 100 },
+    });
+    expect(budget.of(0).activated).toBe(true);
+    expect(budget.of(1)).toMatchObject({ activated: false, reason: 'budget' });
+    expect(budget.trace.overflowed).toBe(true);
+  });
+
+  it('marks keyword entries carried over from the turn and those left out of it', () => {
+    const { of, trace } = traced([{ key: ['dragon'], content: 'A' }, { key: ['dragon'], content: 'B' }], { reuseConditional: ['W#0'] });
+    expect(trace.reused).toBe(true);
+    expect(of(0)).toMatchObject({ activated: true, via: 'reused' });
+    expect(of(1)).toMatchObject({ activated: false, reason: 'not_reused' });
+  });
+
+  it('finds keys in recursion and card fields', () => {
+    const { of } = traced([
+      { key: ['dragon'], content: 'mentions the castle' },
+      { key: ['castle'], content: 'Castle' },
+      { key: ['brave'], matchCharacterDescription: true, content: 'Desc' },
+    ], {
+      settings: { ...DEFAULT_WI_SETTINGS, depth: 2, budgetPercent: 100, maxContext: 10000, recursive: true },
+      globalScanData: { trigger: 'normal', personaDescription: '', characterDescription: 'A brave knight', characterPersonality: '', characterDepthPrompt: '', scenario: '', creatorNotes: '' },
+    });
+    expect(of(1)).toMatchObject({ activated: true, loop: 2 });
+    expect(of(1).matches?.[0].where).toBe('recursion');
+    expect(of(2).matches?.[0].where).toBe('description');
   });
 });
