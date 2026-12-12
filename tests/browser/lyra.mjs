@@ -413,6 +413,13 @@ try {
   await waitFor('the chat saved', () => get(`/api/characters/${encodeURIComponent('测试卡.png')}/chats`), l => l.length === 1 && l[0].messageCount === 5);
   has(await call('Glob', { pattern: 'chats/测试卡' }), '.txt 5 messages', 'the chat under chats/');
   assert.equal((await get('/api/settings')).presetName, 'Default');
+  // what ST's whole settings save carries stays in the tab too: a global worldbook chosen there, and
+  // the built-in extensions the tab runs without
+  has(await call('Eval', { code: 'await ctx.executeSlashCommandsWithOptions("/world silent=true 测试书"); await new Promise(r => setTimeout(r, 1500)); return (await ctx.executeSlashCommandsWithOptions("/getglobalbooks")).pipe' }), '测试书', 'a global worldbook chosen in the tab');
+  const kept = await get('/api/settings');
+  assert.ok(!(kept.globalLorebooks ?? []).includes('测试书'), `the tab's global worldbooks are not saved: ${JSON.stringify(kept.globalLorebooks)}`);
+  assert.ok(!(kept.extensionSettings?.disabledExtensions ?? []).includes('context-manager'), `the extensions the tab turns off are not saved: ${JSON.stringify(kept.extensionSettings?.disabledExtensions)}`);
+  has(await call('Eval', { code: 'await ctx.executeSlashCommandsWithOptions("/world silent=true state=off 测试书"); return (await ctx.executeSlashCommandsWithOptions("/getglobalbooks")).pipe' }), '[]', 'the tab as it was');
   // without a preset, the open tab's goes on; the cache broken
   const broken = await call('Eval', { character: 'characters/缓存卡', code: 'await tab.start(); await tab.send("你好"); const t = await tab.send("继续"); return t.cache' });
   has(broken, 'Opened the tab: 缓存卡 with the preset 游玩', 'another character card loads the tab anew');

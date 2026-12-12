@@ -76,6 +76,11 @@ function keepSettings(): void {
       settings = { ...settings, ...patch };
       return json(settings);
     }
+    // ST's whole settings save (st/settings-wire.ts): the page holds these settings itself, nothing is sent
+    if (url.pathname === '/api/settings/save' && method === 'POST') return json({ result: 'ok' });
+    // settings saved as changes to the server's values: the server has others, so the page sends them
+    // whole, to the request above
+    if (url.pathname === '/api/settings/changes' && method === 'PATCH') return new Response(JSON.stringify({ error: 'another version' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
     return native(input, init);
   };
 }
