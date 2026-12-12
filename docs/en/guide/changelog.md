@@ -2,7 +2,7 @@
 
 This page records the changes in each version of myTavern. Every release adds a section at the top that says what the version added, changed and fixed; the version numbers are those in `package.json`. A version that has not been released yet is marked "unreleased".
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-12)
 
 The first public release. It contains the following:
 
