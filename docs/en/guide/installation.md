@@ -32,7 +32,7 @@ To run myTavern in a container, see [Running with Docker](/en/guide/docker).
 
 On Windows, double-click `Start.bat` in the folder. On every start it does the following, in order:
 
-1. Checks the dependencies. If there is no `node_modules` yet, or the contents of `package.json` or `package-lock.json` differ from the last install, it runs `npm install`.
+1. Checks the dependencies. If there is no `node_modules` yet, or the contents of `package.json` or `package-lock.json` differ from the last install, it runs `npm ci`, which installs the dependencies again in the versions `package-lock.json` records.
 2. Checks the page. If the page has not been built yet, or the contents of the source differ from the last build, it runs `npm run build`.
 3. Starts the server and keeps the window open to show its output.
 4. Once the server is ready, opens its address in the default browser.

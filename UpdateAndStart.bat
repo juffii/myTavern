@@ -7,6 +7,8 @@ if not exist ".git" (
   pause
   goto :eof
 )
+rem an earlier npm install may have rewritten package-lock.json: the file of the new version takes its place
+git checkout -- package-lock.json 2>nul
 git pull --ff-only || goto :error
 call Start.bat
 goto :eof

@@ -22,9 +22,10 @@ const hash = inputs => {
   return h.digest('hex');
 };
 const read = f => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim() : '');
+// npm is npm.cmd on Windows, which spawn only finds through a shell
+const tryNpm = (...args) => spawnSync(`npm ${args.join(' ')}`, { stdio: 'inherit', shell: true }).status;
 const npm = (...args) => {
-  // npm is npm.cmd on Windows, which spawn only finds through a shell
-  const { status } = spawnSync(`npm ${args.join(' ')}`, { stdio: 'inherit', shell: true });
+  const status = tryNpm(...args);
   if (status !== 0) process.exit(status ?? 1);
 };
 
@@ -32,9 +33,16 @@ const installStamp = 'node_modules/.mytavern-install';
 const depInputs = ['package.json', 'package-lock.json'];
 if (!fs.existsSync('node_modules') || read(installStamp) !== hash(depInputs)) {
   console.log('Installing dependencies...');
-  // audit and funding notices are about the dependency tree, not this install: `npm audit` shows them on demand
-  npm('install', '--no-audit', '--no-fund');
-  // npm install may rewrite package-lock.json, so hash after it
+  // audit and funding notices are about the dependency tree, not this install: `npm audit` shows them on demand.
+  // npm ci installs what package-lock.json says and leaves the file as it is. npm install rewrites it, each npm
+  // version its own way: the stamp of a release package then did not match the file the package holds, and a
+  // changed file stood in the way of the next git pull. Only where npm ci cannot (an npm that finds the lock file
+  // out of step) npm install does it.
+  if (tryNpm('ci', '--no-audit', '--no-fund') !== 0) {
+    console.log('npm ci did not work here; installing with npm install...');
+    npm('install', '--no-audit', '--no-fund');
+  }
+  // npm install may have rewritten package-lock.json, so hash after it
   fs.writeFileSync(installStamp, hash(depInputs));
 }
 

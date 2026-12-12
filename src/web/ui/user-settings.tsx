@@ -376,7 +376,7 @@ export function UserSettingsPanel() {
             </div>
           </div>
           <LanguageSelect />
-          <small id="version_display">MyTavern 0.0.1</small>
+          <small id="version_display">myTavern {__MYTAVERN_VERSION__}</small>
         </div>
         <div className="flex-container flexFlowRow">
           <AccountControls />

@@ -87,6 +87,8 @@ function precompress(): Plugin {
 
 export default defineConfig({
   root: 'src/web',
+  // the version the page shows (welcome screen, user settings): package.json's
+  define: { __MYTAVERN_VERSION__: JSON.stringify(JSON.parse(fs.readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf8')).version) },
   customLogger: logger,
   publicDir: fileURLToPath(new URL('./public', import.meta.url)),
   plugins: [react(), precompress()],

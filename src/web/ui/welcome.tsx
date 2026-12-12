@@ -187,7 +187,7 @@ function WelcomePanel() {
     <div className={`welcomePanel ${recentHidden ? 'recentHidden' : ''}`}>
       <div className="welcomeHeaderTitle">
         <img src="/img/logo.png" alt={t('SillyTavern Logo')} className="welcomeHeaderLogo" />
-        <span className="welcomeHeaderVersionDisplay">MyTavern 0.0.1</span>
+        <span className="welcomeHeaderVersionDisplay">myTavern {__MYTAVERN_VERSION__}</span>
         <div className="mes_button showRecentChats" title={t('Show recent chats')} onClick={() => setRecentHidden(false)}>
           <i className="fa-solid fa-circle-chevron-down fa-fw fa-lg"></i>
         </div>
