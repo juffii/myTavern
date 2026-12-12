@@ -383,6 +383,7 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
     model: profile.model,
     api: profile.provider === 'openai' ? 'custom' : profile.provider,
     completionSource: profile.provider === 'mock' ? 'custom' : sourceOf(profile).id,
+    connection: profile.id,
   };
 }
 
@@ -422,10 +423,9 @@ const refusedSave = (session: ChatSession) => (err: unknown): never => {
   throw err;
 };
 
-/** ST chat_completion_source of the active connection: the generation wire carries it for extensions. */
-function stStSource(): string | undefined {
-  const s = st.settings;
-  const profile = s?.profiles.find(p => p.id === s.activeProfile);
+/** ST chat_completion_source of a connection: the generation wire carries it for extensions. */
+function stStSource(connection: string): string | undefined {
+  const profile = st.settings?.profiles.find(p => p.id === connection);
   return profile && profile.provider !== 'mock' ? sourceOf(profile).id : 'custom';
 }
 
@@ -439,7 +439,10 @@ function sessionDeps(avatar: string): SessionDeps {
       const prepared = await applySpresetFinalRequest(injected);
       // a chat reply's step: the server receives its answer to the end, should this page go (st/generations.ts)
       const job = !TAB && meta?.source === 'chat' && meta.reply ? replyJob(meta.reply) : undefined;
-      yield* replyOutput(api.stream(st.settings!.activeProfile, prepared, signal, false, { source: TAB ? 'tab' : meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName, stSource: stStSource(), job }));
+      // the connection the request was made for (its model and parameters): a reply under way when the
+      // user chooses another connection goes on with its own
+      const connection = meta?.connection ?? st.settings!.activeProfile;
+      yield* replyOutput(api.stream(connection, prepared, signal, false, { source: TAB ? 'tab' : meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName, stSource: stStSource(connection), job }));
     },
     persist: async session => {
       if (session.closed || !session.file) return;
@@ -857,7 +860,9 @@ export async function refreshSession(opts: { reloadPreset?: boolean } = {}): Pro
     st.preset = preset;
     st.presetName = name;
   }
-  if (!s || s.generating) {
+  if (!s || s.generating || s.groupBusy) {
+    // a reply under way keeps the settings it started with; the session takes the new ones when it ends
+    if (s) refreshWhenIdle(s);
     bump();
     return;
   }
@@ -865,6 +870,20 @@ export async function refreshSession(opts: { reloadPreset?: boolean } = {}): Pro
   await configureSessionCharacter(s, s.character);
   s.notify();
   bump();
+}
+
+const awaitingRefresh = new WeakSet<ChatSession>();
+
+/** Settings changed while the session wrote a reply: refresh it once the reply has ended. */
+function refreshWhenIdle(s: ChatSession): void {
+  if (awaitingRefresh.has(s)) return;
+  awaitingRefresh.add(s);
+  const stop = s.subscribe(() => {
+    if (s.generating || s.groupBusy) return;
+    stop();
+    awaitingRefresh.delete(s);
+    if (st.session === s && !s.closed) void refreshSession();
+  });
 }
 
 /** Re-derive the session config after the live preset / settings objects were edited in place. */

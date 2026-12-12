@@ -16,7 +16,7 @@ import type { ReplyStep } from '../generation-job';
  * what runAgent tells of the step it asks for; `meta.reply` is a chat reply's step, as the session tells it
  * (a job of the server: core/generation-job.ts).
  */
-export type StreamFn = (req: LLMRequest, signal?: AbortSignal, meta?: { source?: string; step?: StepInfo; reply?: ReplyStep }) => AsyncIterable<LLMStreamEvent>;
+export type StreamFn = (req: LLMRequest, signal?: AbortSignal, meta?: { source?: string; step?: StepInfo; reply?: ReplyStep; connection?: string }) => AsyncIterable<LLMStreamEvent>;
 
 /** The step a request of runAgent is for. */
 export interface StepInfo {

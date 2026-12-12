@@ -47,6 +47,7 @@
     "test:browser:stroutes": "node --import tsx tests/browser/st-routes.mjs",
     "test:browser:stroutesextra": "node --import tsx tests/browser/st-routes-extra.mjs",
     "test:browser:newchat": "node --import tsx tests/browser/new-chat.mjs",
+    "test:browser:connection": "node --import tsx tests/browser/connection-switch.mjs",
     "test:browser:streaming": "node --import tsx tests/browser/streaming-processor.mjs",
     "test:browser:vectors": "node --import tsx tests/browser/vectors.mjs",
     "test:browser:traffic": "node --import tsx tests/browser/traffic.mjs",

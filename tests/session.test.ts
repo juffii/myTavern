@@ -888,3 +888,23 @@ describe('a reply taken up at a step its page left (core/generation-job.ts)', ()
     expect(seen).toEqual([tavern_events.GENERATION_STARTED, tavern_events.MESSAGE_RECEIVED, tavern_events.GENERATION_ENDED]);
   });
 });
+
+describe('the connection of a request', () => {
+  it('goes with every step of a reply, beside the model that belongs to it', async () => {
+    const steps: LLMStreamEvent[][] = [
+      [{ type: 'tool_call', index: 0, id: 'c1', name: 'roll_dice', argsDelta: '{}' }, { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'text', delta: 'A four.' }, { type: 'done', finishReason: 'stop' }],
+    ];
+    const sent: Array<{ connection?: string; model?: string }> = [];
+    const stream: SessionDeps['stream'] = async function* (req, _signal, meta) {
+      const step = steps[sent.length];
+      sent.push({ connection: meta?.connection, model: req.model });
+      for (const ev of step) yield ev;
+    };
+    const { session } = makeSession(stream as (req: LLMRequest) => AsyncIterable<LLMStreamEvent>);
+    session.config.connection = 'profile-a';
+    session.config.request = { model: 'model-a' };
+    await session.send('I roll the die');
+    expect(sent).toEqual([{ connection: 'profile-a', model: 'model-a' }, { connection: 'profile-a', model: 'model-a' }]);
+  });
+});

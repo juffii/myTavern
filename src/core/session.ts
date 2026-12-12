@@ -70,6 +70,11 @@ export interface SessionConfig {
   api: string;
   /** ST chat_completion_source of the connection (openrouter, claude, makersuite …) */
   completionSource?: string;
+  /**
+   * The connection the requests go to: `request` holds its model and the parameters for it, so a request
+   * is sent to this one, whichever connection the settings name by then.
+   */
+  connection?: string;
 }
 
 /** Rendering callbacks. The UI renders synchronously; events that read the DOM fire afterwards. */
@@ -1273,7 +1278,7 @@ export class ChatSession {
             tools: [],
             toolMode: 'off',
             host: this.toolHost(),
-            stream: (req, sig) => this.deps.stream(req, sig, { source: type }),
+            stream: (req, sig) => this.deps.stream(req, sig, { source: type, connection: this.config.connection }),
             request,
             signal,
           });
@@ -1422,7 +1427,7 @@ export class ChatSession {
         tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
         messages: snapshot?.messages ?? [], tools, toolMode: resume?.reply.toolMode ?? this.config.toolMode,
         textGuide: tools.length ? toolGuide(tools) : undefined,
-        host: { signal }, stream: (req, sig, meta) => this.deps.stream(req, sig, { source: 'chat', ...(meta?.step ? { reply: replyStep(meta.step) } : {}) }), request: this.config.request,
+        host: { signal }, stream: (req, sig, meta) => this.deps.stream(req, sig, { source: 'chat', connection: this.config.connection, ...(meta?.step ? { reply: replyStep(meta.step) } : {}) }), request: this.config.request,
         maxSteps: this.config.maxSteps, contextLimit: this.config.maxContext, signal, onEvent,
         resume: resume && { step: resume.reply.step, events: resume.events, tools, usage: resume.reply.usage },
         onTool: async call => {
@@ -1786,7 +1791,7 @@ export class ChatSession {
         messages: [{ role: 'system', content: opts.system }, { role: 'user', content: opts.prompt }],
         tools, toolMode: this.config.toolMode,
         textGuide: tools.length ? toolGuide(tools) : undefined,
-        host: { signal }, stream: (req, sig) => this.deps.stream(req, sig, { source: 'agent' }),
+        host: { signal }, stream: (req, sig) => this.deps.stream(req, sig, { source: 'agent', connection: this.config.connection }),
         request: { ...this.config.request, max_tokens: this.config.request.max_tokens ?? this.config.maxTokens },
         maxSteps: opts.maxSteps ?? this.config.maxSteps, contextLimit: this.config.maxContext, signal,
         onEvent: e => {
