@@ -217,7 +217,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     fs.writeFileSync(path.join(dist, `${NAME}-preset.json`), JSON.stringify(preset, null, 2));
     console.log(`dist/${NAME}-preset.json: ${(preset.prompts as unknown[]).length} prompts`);
   }
-  const bundle: BuiltinBundle = { name: NAME, card, world, preset };
+  // the card's picture: characters/Lyra/avatar.png (a 2:3 PNG, as SillyTavern's cards)
+  const picture = path.join(root, 'characters', NAME, 'avatar.png');
+  const bundle: BuiltinBundle = { name: NAME, card, world, preset, ...(exists(picture) ? { avatar: fs.readFileSync(picture).toString('base64') } : {}) };
   // npm run build: the copy the server installs on start (src/server/builtin.ts)
   if (process.argv.includes('--builtin')) {
     fs.mkdirSync(path.join(repo, 'dist/builtin'), { recursive: true });

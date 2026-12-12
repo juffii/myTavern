@@ -18,6 +18,8 @@ export interface BuiltinBundle {
   card: Record<string, any>;
   world: WorldEntry[];
   preset: Record<string, unknown> | null;
+  /** the card's picture, a PNG in base64; a bundle without one gets the default picture */
+  avatar?: string;
 }
 
 export const builtinDir = path.resolve('dist/builtin');
@@ -30,8 +32,12 @@ const avatarOf = (bundle: BuiltinBundle) => `${bundle.name}.png`;
 export async function installBundle(lib: STData, bundle: BuiltinBundle): Promise<void> {
   const avatar = avatarOf(bundle);
   const character = normalizeCard(bundle.card, avatar);
-  if (fs.existsSync(lib.avatarPath(avatar))) await lib.saveCharacter(avatar, character, { backup: false });
-  else await lib.createCharacter(character);
+  const image = bundle.avatar ? Buffer.from(bundle.avatar, 'base64') : undefined;
+  if (fs.existsSync(lib.avatarPath(avatar))) {
+    await lib.saveCharacter(avatar, character, { backup: false });
+    // the picture of this build too: an earlier one had another, or none
+    if (image) await lib.replaceCharacterImage(avatar, image, { backup: false });
+  } else await lib.createCharacter(character, image);
   await lib.saveWorld(bundle.card.data.extensions.world, { entries: Object.fromEntries(bundle.world.map(e => [e.uid, e])) }, { backup: false });
   if (bundle.preset) await lib.savePreset(bundle.name, bundle.preset as unknown as Preset);
 }
