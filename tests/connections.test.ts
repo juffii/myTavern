@@ -446,6 +446,11 @@ describe('custom request processing', () => {
     // a Custom connection to the same host is OpenCode too; the user's own headers win
     expect(buildOpenAIHeaders({ ...custom, baseUrl: 'https://opencode.ai/inference/go/openai/v1' }, 'k', { messages: turn('one') })).toHaveProperty('x-opencode-session');
     expect(buildOpenAIHeaders({ ...go, extraHeaders: { 'User-Agent': 'mine/1' } }, 'k', { messages: turn('one') })['User-Agent']).toBe('mine/1');
+    // as ST sends them after its own: an additional Authorization header replaces the key's, whatever its case
+    expect(buildOpenAIHeaders({ ...custom, extraHeaders: { Authorization: 'Bearer theirs' } }, 'k', { messages: turn('one') }).Authorization).toBe('Bearer theirs');
+    const lower = buildOpenAIHeaders({ ...custom, extraHeaders: { authorization: 'Bearer theirs' } }, 'k', { messages: turn('one') });
+    expect([lower.authorization, lower.Authorization]).toEqual(['Bearer theirs', undefined]);
+    expect(buildOpenAIHeaders(custom, 'k', { messages: turn('one') }).Authorization).toBe('Bearer k');
     expect(buildOpenAIHeaders(custom, 'k', { messages: turn('one') })).not.toHaveProperty('x-opencode-session');
     // DeepSeek through the gateway gets every tool turn's thinking back, as on DeepSeek's own API
     const tools: LLMMessage[] = [{ role: 'user', content: 'a' }, { role: 'assistant', content: '', reasoning: 'r1', tool_calls: [{ id: '1', name: 'f', arguments: '{}' }] }, { role: 'tool', tool_call_id: '1', content: 'x' }, { role: 'user', content: 'b' }];

@@ -64,6 +64,8 @@ const thirdParty = {
         languages: [!!hljs.getLanguage('javascript'), !!hljs.getLanguage('gml'), hljs.listLanguages().length > 150],
       };
       $('#extensions_settings2').append(await renderExtensionTemplateAsync('third-party/ModernExt', 'settings', { title: 'Modern settings' }));
+      $('#extensionsMenu').append('<div id="modern_wand" class="list-group-item flex-container flexGap5"><span>Modern entry</span></div>');
+      $('#modern_wand').on('click', () => { window.__modernWand = (window.__modernWand ?? 0) + 1; });
       extension_settings.modernExt ??= { count: 0 };
       extension_settings.modernExt.count++;
       saveSettingsDebounced();
@@ -158,6 +160,17 @@ try {
   assert.deepEqual(await other.evaluate(() => window.__standalone), ['function', 'function', 'function', true, 'function']);
   await otherContext.close();
   assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('modern_settings')).color), 'rgb(1, 2, 3)');
+  // a third-party entry of the wand menu: the click reaches it and, as in ST, closes the menu
+  await page.locator('#extensionsMenuButton').click();
+  await page.locator('#modern_wand').click();
+  assert.equal(await page.evaluate(() => window.__modernWand), 1);
+  assert.equal(await page.evaluate(() => document.getElementById('extensionsMenu').style.display), 'none', 'a click on a third-party entry closes the wand menu');
+  // a browser keeps an extension's files for a while without asking again (config.json extensions.cacheSeconds)
+  const extensionFile = await fetch(`${url}/scripts/extensions/third-party/ModernExt/index.js`);
+  assert.equal(extensionFile.headers.get('cache-control'), 'max-age=600, stale-while-revalidate=86400');
+  // ST's list of extensions by kind, where an extension looks itself up
+  const discovered = await (await fetch(`${url}/api/extensions/discover`)).json();
+  assert(discovered.some(e => e.type === 'system' && e.name === 'regex') && discovered.some(e => e.type === 'local' && e.name === 'third-party/ModernExt'), JSON.stringify(discovered));
   assert.equal(await page.locator('#extensions_settings2 #modern_settings b').textContent(), 'Modern settings');
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().extensionSettings.modernExt.count), 1);
   const slash = text => page.evaluate(async command => (await window.SillyTavern.getContext().executeSlashCommandsWithOptions(command)).pipe, text);
@@ -360,7 +373,10 @@ try {
   const secondCommit = publish('1.1.0', 'window.__gitExtRuns = 100;');
   await manager.getByRole('button', { name: 'Check for updates' }).click();
   await page.waitForFunction(() => document.querySelector('[data-name="GitExt"] .mt-ext-source')?.textContent.endsWith('1 new commits'));
+  const updateAnswer = page.waitForResponse(r => /^\/api\/extensions\/(GitExt\/)?update$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST');
   await manager.getByLabel('Update Git Extension').click();
+  // the browser that updated forgets the extension files it kept, so the reload runs the new ones
+  assert.equal(await (await updateAnswer).headerValue('clear-site-data'), '"cache"');
   await page.waitForFunction(commit => document.querySelector('[data-name="GitExt"] .mt-ext-status')?.textContent === `Updated to ${commit}; takes effect after reloading`, secondCommit);
   assert.equal((await manager.locator('[data-name="GitExt"] .extension_version').innerText()), 'v1.1.0');
   assert.equal(await page.evaluate(() => window.__gitExtRuns), 1, 'Updated code runs after a reload');

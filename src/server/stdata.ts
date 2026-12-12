@@ -296,6 +296,32 @@ export class STData {
     return groups;
   }
 
+  /**
+   * ST's /api/groups/all: each group file as it is written, with ST's date_added and create_date (the file's
+   * birth time), chat_size (its chats' files together) and date_last_chat (the latest written of them).
+   */
+  async stGroups(): Promise<Record<string, any>[]> {
+    const dir = this.dir('groups'); if (!fs.existsSync(dir)) return [];
+    const chatsDir = this.dir('group chats');
+    const chats = fs.existsSync(chatsDir) ? (await fsp.readdir(chatsDir)).filter(x => path.extname(x) === '.jsonl') : [];
+    const groups = [];
+    for (const file of (await fsp.readdir(dir)).filter(x => path.extname(x) === '.json')) {
+      try {
+        const full = safeJoin(dir, file), group = JSON.parse(await fsp.readFile(full, 'utf8')), stat = await fsp.stat(full);
+        group.date_added = stat.birthtimeMs;
+        group.create_date = new Date(stat.birthtimeMs).toISOString();
+        let chatSize = 0, dateLastChat = 0;
+        if (Array.isArray(group.chats)) for (const chat of chats) if (group.chats.includes(path.parse(chat).name)) {
+          const chatStat = await fsp.stat(path.join(chatsDir, chat)); chatSize += chatStat.size; dateLastChat = Math.max(dateLastChat, chatStat.mtimeMs);
+        }
+        group.date_last_chat = dateLastChat;
+        group.chat_size = chatSize;
+        groups.push(group);
+      } catch (error) { console.error(error); }
+    }
+    return groups;
+  }
+
   async getGroup(id: string) {
     const group = (await this.listGroups()).find(g => g.id === String(id)); if (!group) throw new PathError(`group "${id}" not found`); return group;
   }
@@ -343,6 +369,18 @@ export class STData {
     if (!group.chats.includes(file)) { group.chats.push(file); await this.saveGroup(group); }
   }
 
+  /** A group chat file no group lists (ST's /api/chats/group/save writes one by its name alone). */
+  async writeGroupChatFile(file: string, header: ChatHeader, messages: ChatMessage[]): Promise<void> {
+    const dir = this.dir('group chats'); await fsp.mkdir(dir, { recursive: true });
+    const full = safeJoin(dir, `${file}.jsonl`); await backupFile(full, this.backupRoot, 'group-chats');
+    await writeAtomic(full, serializeChatJsonl(header, messages));
+  }
+
+  /** Delete a group chat file no group lists (kept with the backups like any deleted group chat). */
+  async deleteGroupChatFile(file: string): Promise<void> {
+    const full = safeJoin(this.dir('group chats'), `${file}.jsonl`); await backupFile(full, this.backupRoot, 'group-chats-deleted'); await fsp.rm(full, { force: true });
+  }
+
   async renameGroupChat(id: string, from: string, to: string): Promise<string> {
     const group = await this.getGroup(id); if (!group.chats.includes(from)) throw new PathError('Chat does not belong to group');
     const name = sanitizeFileName(to), dir = this.dir('group chats'), dst = safeJoin(dir, `${name}.jsonl`);
@@ -366,6 +404,11 @@ export class STData {
     const dir = this.dir('characters');
     if (!fs.existsSync(dir)) return [];
     return (await fsp.readdir(dir)).filter(f => f.toLowerCase().endsWith('.png'));
+  }
+
+  /** The card files (`*.png`) there are, SillyTavern's that show through included. */
+  cardFileNames(): Promise<string[]> {
+    return this.characterFiles();
   }
 
   /** Number of chats of a character, their total size (ST chat_size) and when the latest was written. */

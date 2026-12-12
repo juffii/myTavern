@@ -199,6 +199,9 @@ try {
   await page.waitForFunction(() => document.querySelector('.secretKeyManagerList')?.textContent.includes('Second Key'));
   await closePopup();
   await page.locator('#reload_connection_profile').click(); await idle(); await connected();
+  // the reload reconnects after the profile's spinner is gone: the status still shows the earlier connection
+  // until then, so the request with the restored key is waited for rather than read at once
+  for (let i = 0; i < 100 && requests.at(-1).authorization !== 'Bearer fixture-key-one'; i++) await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(requests.at(-1).authorization, 'Bearer fixture-key-one', 'Reload restores the credential recorded in the profile');
   await page.locator('#auto-connect-checkbox').check();
   await page.waitForResponse(r => isSettingsSave(r.request()));

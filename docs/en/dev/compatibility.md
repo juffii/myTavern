@@ -43,22 +43,29 @@ The SillyTavern HTTP endpoints that extensions and character card scripts call d
 
 | Area | Endpoints |
 |---|---|
-| Character cards | `/api/characters/all`, `/get`, `/create`, `/edit`, `/import`, `/chats` |
-| Chats | `/api/chats/get`, `/save`, `/group/get`, `/import`, `/group/import`, `/export` |
-| Worldbooks | `/api/worldinfo/get`, `/edit`, `/list` |
-| Settings | `/api/settings/get` |
-| Generation and tokenizers | `/api/backends/chat-completions/generate`, `/status`; `/api/tokenizers/<tokenizer>/encode`, `/decode` |
-| Files and images | `/api/files/upload`, `/verify`, `/delete`, `/sanitize-filename`; `/api/images/upload`, `/delete` |
-| Avatars and backgrounds | `/api/avatars/get`, `/upload`, `/delete`; `/api/backgrounds/all`, `/upload`, `/rename`, `/delete` |
-| Extensions | `/api/extensions/install`, `/update`, `/delete`, `/version` |
+| Character cards | `/api/characters/all`, `/get`, `/create`, `/edit`, `/edit-avatar`, `/edit-attribute`, `/merge-attributes`, `/rename`, `/duplicate`, `/export`, `/delete`, `/import`, `/chats` |
+| Chats | `/api/chats/get`, `/save`, `/rename`, `/delete`, `/search`, `/group/get`, `/group/save`, `/group/info`, `/group/delete`, `/import`, `/group/import`, `/export`, `/recent` |
+| Groups | `/api/groups/all`, `/create`, `/edit`, `/delete` |
+| Worldbooks | `/api/worldinfo/get`, `/edit`, `/list`, `/import`, `/delete` |
+| Presets | `/api/presets/save`, `/delete`, `/restore` (`apiId` `openai`, `instruct`, `context`, `sysprompt` or `reasoning`) |
+| Themes, Quick Replies and layouts | `/api/themes/save`, `/delete`; `/api/quick-replies/save`, `/delete`; `/api/moving-ui/save` |
+| Settings | `/api/settings/get`, `/save`, `/make-snapshot`, `/get-snapshots`, `/load-snapshot`, `/restore-snapshot` |
+| Generation and tokenizers | `/api/backends/chat-completions/generate`, `/status`, `/process`, `/bias`; `/api/tokenizers/<tokenizer>/encode`, `/decode`, `/api/tokenizers/openai/count` |
+| Files and images | `/api/files/upload`, `/verify`, `/delete`, `/sanitize-filename`; `/api/images/upload`, `/list`, `/folders`, `/delete` |
+| Avatars and backgrounds | `/api/avatars/get`, `/upload`, `/delete`; `/api/backgrounds/all`, `/folders`, `/upload`, `/rename`, `/delete` |
+| Image metadata | `/api/image-metadata`, `/all`, `/cleanup`, `/folders/get`, `/folders/create`, `/folders/update`, `/folders/set-thumbnails`, `/folders/assign`, `/folders/unassign`, `/folders/delete` |
+| Assets | `/api/assets/get`, `/download` (only from the sites `whitelistImportDomains` lists in the [configuration](/en/admin/configuration)), `/delete`, `/character` |
+| Stats and chat backups | `/api/stats/get`, `/recreate`, `/update`; `/api/backups/chat/get`, `/download`, `/delete` |
+| Model and credit lists | `/api/openrouter/models/providers`, `/models/multimodal`, `/models/embedding`, `/credits`; `/api/nanogpt/credits`, `/models/providers`; `/api/openai/electronhub/models`, `/chutes/models/embedding`, `/nanogpt/models/embedding`, `/siliconflow/models/embedding`, `/workers-ai/models/embedding` |
+| Extensions | `/api/extensions/discover`, `/install`, `/update`, `/delete`, `/version`, `/branches`, `/switch`, `/move` |
 | Secrets | `/api/secrets/read`, `/write`, `/view`, `/find`, `/rotate`, `/rename`, `/delete`, `/settings` |
 | Image generation | `/api/sd/…`, `/api/openai/generate-image`, `/generate-video`, `/api/google/generate-image`, `/generate-video`, `/api/openrouter/models/image`, `/image/generate` |
 | Vectors | `/api/vector/insert`, `/query`, `/query-multi`, `/list`, `/delete`, `/purge`, `/purge-all` |
 | Search | `/api/search/visit`, `/transcript`, `/searxng` |
 | Server plugins | `/api/plugins/<id>/…` |
-| Other | `/api/content/importURL`, `/importUUID`, `/api/ping`, `/csrf-token`, `/version`, `/thumbnail` |
+| Other | `/api/content/importURL`, `/importUUID`, `/api/ping`, `/csrf-token`, `/version`, `/thumbnail`, `/proxy/<address>` (once `enableCorsProxy` is on in the [configuration](/en/admin/configuration)) |
 
-Static content is at SillyTavern's addresses too: `/characters/`, `/backgrounds/`, `/User Avatars/`, `/user/images/`, `/user/files/`, `/script.js`, `/lib.js` and `/scripts/…`, with third-party extensions at `/scripts/extensions/third-party/<folder>/`.
+Static content is at SillyTavern's addresses too: `/characters/`, `/backgrounds/`, `/User Avatars/`, `/user/images/`, `/user/files/`, `/assets/`, `/script.js`, `/lib.js` and `/scripts/…`, with third-party extensions at `/scripts/extensions/third-party/<folder>/`.
 
 `/lib.js` exports the same names as SillyTavern's. The libraries the page itself uses (lodash, DOMPurify, highlight.js, Handlebars, showdown, moment, Fuse, localforage, Popper, yaml and a few more) are the page's own instances, the same objects as the globals `window._`, `window.DOMPurify` and so on; the rest (chevrotain, morphdom, seedrandom and others) come with `/lib.js`. The first import of `/lib.js` by an extension gives highlight.js its full list of languages.
 
@@ -96,5 +103,5 @@ myTavern does not implement the following:
 - The NovelAI Diffusion and Stable Horde sources of Image Generation.
 - A local classifier for Character Expressions; expressions are set manually or classified by the current connection's API.
 - Extras and WebLLM as Vector Storage summary sources; summaries use the current connection or a custom connection.
-- Multi-user accounts. myTavern has a single user (SillyTavern's `default-user`), and `enable_accounts` is `false`.
+- SillyTavern's data cleanup tool (`/api/data-maid/…`) and the callback of OpenRouter's sign-in (`/callback/openrouter`); an OpenRouter key is entered in the connection directly.
 - Installing extensions from SSH addresses; only HTTP and HTTPS Git URLs are supported.

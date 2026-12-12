@@ -26,6 +26,11 @@
 | `enableServerPlugins` | `false` | 是否加载数据文件夹下 `plugins` 里的 SillyTavern 服务器插件 |
 | `enableServerPluginsAutoUpdate` | `true` | 加载服务器插件之前，是否先用 Git 更新那些从 Git 克隆下来的插件 |
 | `performance.lazyLoadCharacters` | `false` | 角色列表是否只加载列表所需的字段，角色卡的完整内容到打开时再读取 |
+| `performance.requestCompression.enabled` | `false` | 页面保存设置时，是否先用 gzip 压缩再发给服务 |
+| `performance.requestCompression.minPayloadSize` | `"256kb"` | 内容小于这个大小时不压缩 |
+| `performance.requestCompression.maxPayloadSize` | `"8mb"` | 内容大于这个大小时不压缩 |
+| `performance.requestCompression.timeout` | `4000` | 压缩最多等多少毫秒，超过后不压缩直接发送 |
+| `extensions.cacheSeconds` | `600` | 浏览器把第三方扩展的文件保留多少秒，期间不再向服务询问；`0` 表示每次载入页面都询问 |
 | `extensions.autoUpdate` | `true` | myTavern 跟随的 SillyTavern 版本变化后第一次打开页面时，是否先用 Git 更新声明了自动更新的第三方扩展再加载它们 |
 | `enableUserAccounts` | `false` | 是否开启用户账户：每个人登录自己的账户，数据放在 `data/<句柄>/` |
 | `enableDiscreetLogin` | `false` | 登录页是否不列出用户，改为要求输入句柄和密码 |
@@ -40,6 +45,14 @@
 | `rateLimiting.accountsRecoverMaxAttempts` | `5` | 同一地址每 5 分钟允许的找回密码尝试次数，`0` 表示不限制 |
 | `rateLimiting.accountsResetMaxAttempts` | `5` | 同一地址每 5 分钟允许填错「重置一切」重置码的次数，`0` 表示不限制 |
 | `backups.allowFullDataBackup` | `true` | 是否允许在帐户面板和管理员面板里下载用户整个文件夹的备份 |
+| `privateAddressWhitelist.enabled` | `false` | 服务器替页面访问网络时，是否拒绝连接私有地址（`allowedRanges` 里的除外）。开启用户账户后，非管理员用户的请求无论这一项如何都会检查 |
+| `privateAddressWhitelist.allowUnresolvedHosts` | `false` | 检查时遇到解析不出地址的域名，是否仍然放行 |
+| `privateAddressWhitelist.log.blockedRequests` | `true` | 是否在启动窗口里记录被拒绝的请求 |
+| `privateAddressWhitelist.log.allowedRequests` | `false` | 是否在启动窗口里记录因为在 `allowedRanges` 里而放行的私有地址请求 |
+| `privateAddressWhitelist.allowedRanges` | `["127.0.0.0/8", "::1/128"]` | 不受检查限制的私有地址，可以写 IP 地址或 CIDR 网段 |
+| `whitelistImportDomains` | `["localhost", "cdn.discordapp.com", "files.catbox.moe", "raw.githubusercontent.com"]` | 扩展通过 `/api/assets/download` 下载音乐、音效和模型等资源时，只能从这些网站下载 |
+| `enableCorsProxy` | `false` | 是否开启 `/proxy/<地址>`：页面里的扩展通过它读取不允许跨站请求的网站。只接受 myTavern 自己页面发来的请求；开启用户账户后，非管理员用户经它发出的请求同样受私有地址检查限制 |
+| `sync.allowPrivateAddressesForUsers` | `false` | 开启账户时，是否允许不是管理员的用户与私有地址和本机地址同步 |
 
 ## 地址、端口与密码
 
@@ -58,6 +71,37 @@
 ## 用户账户
 
 `enableUserAccounts` 打开后，每个人登录自己的账户，各有自己的角色卡、聊天、设置和 API 密钥；原有的数据属于默认用户 `default-user`。登录页、会话、通过代理登录（`sso`、`perUserBasicAuth`）、尝试次数的限制（`rateLimiting`）和备份下载（`backups`）的完整说明见[用户账户](/admin/accounts)。
+
+## 私有地址
+
+服务器会替页面访问网络：模型的地址和反向代理、模型列表、图像生成、向量存储的嵌入接口、搜索、按网址导入、从 Git 安装扩展等。`privateAddressWhitelist.enabled` 打开后，这些请求不能连接这台电脑和局域网里的私有地址，`allowedRanges` 里列出的除外。检查发生在建立连接时：域名先解析，每个地址都检查过后才连接到检查过的地址，重定向到的地址也一样检查。被拒绝的请求得到 `Blocked request to private IP address: …`；解析不出地址的域名在 `allowUnresolvedHosts` 关闭时也被拒绝。
+
+`host` 不是本机地址（例如 `0.0.0.0`）而这一项没有打开时，启动窗口里会有一条警告。
+
+开启用户账户后，不是管理员的用户发起的请求总要检查：这一项关闭时不允许任何私有地址，打开时允许 `allowedRanges` 里的地址。所以要让其他用户使用运行在这台电脑或局域网里的服务，例如本机的模型或 ComfyUI，打开这一项，并把这些服务的地址加进 `allowedRanges`：
+
+```json
+{
+  "privateAddressWhitelist": {
+    "enabled": true,
+    "allowedRanges": ["127.0.0.0/8", "::1/128", "192.168.1.20"]
+  }
+}
+```
+
+哪些地址算私有地址、哪些请求经过检查，见[用户账户](/admin/accounts#私有地址)。
+
+## 备份与同步
+
+开启账户时，不是管理员的用户只能与公网上的 myTavern 或存储桶同步，不能与私有地址或本机地址（`127.0.0.1`、`192.168.*`、`10.*` 等）同步，以免用户借同步访问服务器所在的网络。`sync.allowPrivateAddressesForUsers` 设为 `true` 后，所有用户都可以与这些地址同步，例如同一个局域网里的几台 myTavern：
+
+```json
+{
+  "sync": { "allowPrivateAddressesForUsers": true }
+}
+```
+
+管理员不受这个限制，没有开启账户时也没有这个限制。同步的完整说明见[备份与同步](/admin/sync)。
 
 ## 生成日志
 
@@ -87,6 +131,10 @@
 
 `performance.lazyLoadCharacters` 关闭时，页面启动后会在后台把每张角色卡的完整内容都读一遍，扩展能看到所有角色的完整数据。打开后只读列表字段，打开某个角色时才读它的角色卡，角色很多或通过较慢的网络访问时启动更快，但依赖完整角色数据的扩展只能看到列表字段。
 
+`performance.requestCompression` 和 SillyTavern 的同名配置项作用相同。页面每次保存设置都把整份设置发给服务，装的扩展多时这份内容可以有几百 KB 到几 MB。在本机访问时不需要压缩；通过隧道或较慢的网络访问时建议打开，上传的内容通常能缩小到原来的几分之一。大小可以写数字（字节）或带 `kb`、`mb` 单位的字符串。
+
+`extensions.cacheSeconds` 让浏览器在这段时间内直接使用自己保留的第三方扩展文件。有的扩展一次载入要读几百个文件，每个文件都向服务询问一遍，通过隧道访问时会慢很多。超过这段时间后的一天之内，浏览器仍然先用保留的文件，同时在后台向服务询问，有变化的文件到下一次载入页面时生效。在「管理扩展程序」里更新、删除扩展或切换分支，以及让助手改动扩展文件夹里的文件，都会让当前浏览器丢掉保留的文件，重新载入页面就运行新的文件。其他情况下改动了扩展文件（比如直接在文件夹里编辑，或在另一个浏览器里更新），已经载入过的浏览器最多会晚这么多秒才开始读到新文件；自己开发扩展时把它设成 `0`。
+
 ## 环境变量
 
 下面的环境变量在启动服务时设置，优先于 `config.json` 里对应的项：
@@ -102,6 +150,9 @@
 | `MYTAVERN_LOG` | `logGenerations` | `summary`、`full` 或 `off` |
 | `MYTAVERN_ACCOUNTS` | `enableUserAccounts` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
 | `MYTAVERN_DISCREET_LOGIN` | `enableDiscreetLogin` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
+| `MYTAVERN_CORS_PROXY` | `enableCorsProxy` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
+| `MYTAVERN_REQUEST_COMPRESSION` | `performance.requestCompression.enabled` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
+| `MYTAVERN_EXTENSION_CACHE` | `extensions.cacheSeconds` | 秒数 |
 | `MYTAVERN_PER_USER_BASIC_AUTH` | `perUserBasicAuth` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
 | `MYTAVERN_SESSION_TIMEOUT` | `sessionTimeout` | 会话时长的秒数；不是数字时用默认值 `-1` |
 
@@ -130,13 +181,21 @@ npm start
   "enableServerPlugins": false,
   "enableServerPluginsAutoUpdate": true,
   "performance": {
-    "lazyLoadCharacters": false
+    "lazyLoadCharacters": false,
+    "requestCompression": {
+      "enabled": false,
+      "minPayloadSize": "256kb",
+      "maxPayloadSize": "8mb",
+      "timeout": 4000
+    }
   },
   "extensions": {
-    "autoUpdate": true
+    "autoUpdate": true,
+    "cacheSeconds": 600
   },
   "enableUserAccounts": false,
   "enableDiscreetLogin": false,
+  "enableCorsProxy": false,
   "sessionTimeout": -1,
   "perUserBasicAuth": false,
   "sso": {
@@ -156,6 +215,21 @@ npm start
   },
   "backups": {
     "allowFullDataBackup": true
+  },
+  "privateAddressWhitelist": {
+    "enabled": false,
+    "allowUnresolvedHosts": false,
+    "log": {
+      "blockedRequests": true,
+      "allowedRequests": false
+    },
+    "allowedRanges": [
+      "127.0.0.0/8",
+      "::1/128"
+    ]
+  },
+  "sync": {
+    "allowPrivateAddressesForUsers": false
   }
 }
 ```

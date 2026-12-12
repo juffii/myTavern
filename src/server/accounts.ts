@@ -26,10 +26,12 @@ import { TOKEN_HEADER } from './browser';
 import { runAs, type UserContext } from './user-context';
 import { DEFAULT_USER_HANDLE } from './user-migration';
 import {
-  HANDLE, basicCredentials, decodeSession, encodeSession, getAccountVersion, getCookieSessionName, getPasswordHash, getPasswordSalt,
-  getSessionCookieAge, handleUnavailable, isLoopback, isTrustedProxy, newSessionId, newUser, normalizeIp, passwordMatches, profileOf, rateLimitKey,
-  slugify, validIpPatterns, type Session, type User, type UserStore,
+  HANDLE, OAUTH_PROVIDERS, basicCredentials, decodeSession, encodeSession, getAccountVersion, getCookieSessionName, getPasswordHash, getPasswordSalt,
+  getSessionCookieAge, handleUnavailable, isLoopback, isProtected, isTrustedProxy, mergeSignInSettings, newSessionId, newUser, normalizeIp, passwordMatches,
+  profileOf, rateLimitKey, signInSettingsView, slugify, validIpPatterns, type Session, type User, type UserStore,
 } from './users';
+import { quotaBytes, type StorageMeter } from './quota';
+import { PROVIDER_NAMES, isProvider, providerReady, registerOAuthRoutes } from './oauth';
 
 /** What the accounts work with (index.ts gives it). */
 export interface AccountsDeps {
@@ -48,6 +50,8 @@ export interface AccountsDeps {
   loginPage(): string | null;
   /** whether a request without a user may have this file: what the login page loads (its script, styles, images) */
   publicFile(urlPath: string): boolean;
+  /** each user's measured storage (quota.ts) */
+  meter: StorageMeter;
 }
 
 declare module 'hono' {
@@ -211,11 +215,11 @@ async function tryAutoLogin(c: C, deps: AccountsDeps, trustedProxies: string[]):
     session.sid = newSessionId();
     return true;
   };
-  // the only user, without a password
+  // the only user, without a password (an account a provider made has none, but is entered through the provider)
   const handles = await deps.store.handles();
   if (handles.length === 1) {
     const user = await deps.store.get(handles[0]);
-    if (user && !user.password) return signIn(user);
+    if (user && !isProtected(user)) return signIn(user);
   }
   // a trusted proxy's single sign-on header; SSO never makes an account
   for (const [on, header] of [[deps.config.sso.autheliaAuth, 'Remote-User'], [deps.config.sso.authentikAuth, 'X-Authentik-Username']] as const) {
@@ -330,6 +334,8 @@ export function registerPublicAccountRoutes(app: Hono, deps: AccountsDeps): void
   const loginLimiter = limiter(config.rateLimiting.accountsLoginMaxAttempts, 60);
   const recoverLimiter = limiter(config.rateLimiting.accountsRecoverMaxAttempts, 300);
   const recoveryCodes = new Cache(5 * 60 * 1000);
+  // accounts registered per address in the last hour; the limit is the admin's setting, read at each registration
+  const registerLimiter = new RateLimiterMemory({ points: Number.MAX_SAFE_INTEGER, duration: 3600 });
   const ipKey = (c: Context) => rateLimitKey(socketIp(c), n => c.req.header(n), config.rateLimiting.preferRealIpHeader);
 
   app.get('/login', async c => {
@@ -353,7 +359,8 @@ export function registerPublicAccountRoutes(app: Hono, deps: AccountsDeps): void
     try {
       if (config.enableDiscreetLogin) return c.body(null, 204);
       const users = (await store.all()).filter(u => u.enabled);
-      const views = await Promise.all(users.map(async u => ({ handle: u.handle, name: u.name, created: u.created, avatar: await store.avatar(u.handle), password: !!u.password })));
+      // an account a provider made is listed as one with a password: picking its tile asks for one, which it has not
+      const views = await Promise.all(users.map(async u => ({ handle: u.handle, name: u.name, created: u.created, avatar: await store.avatar(u.handle), password: isProtected(u) })));
       views.sort((x, y) => (x.created ?? 0) - (y.created ?? 0));
       return c.json(views);
     } catch (error) {
@@ -361,6 +368,80 @@ export function registerPublicAccountRoutes(app: Hono, deps: AccountsDeps): void
       return INTERNAL_ERROR(c);
     }
   });
+
+  /**
+   * What the login page offers besides the users (myTavern's): "Create account" with its password rule, and the
+   * providers that sign in. Fetched with the user list, so it costs the page no round trip.
+   */
+  app.get('/api/users/sign-in-options', async c => {
+    if (!config.enableUserAccounts) return c.json({ registration: false, minPasswordLength: 0, providers: [] });
+    const s = await store.signInSettings();
+    return c.json({
+      registration: s.allowRegistration,
+      minPasswordLength: s.minPasswordLength,
+      providers: OAUTH_PROVIDERS.filter(p => providerReady(s[p])).map(p => ({ id: p, name: PROVIDER_NAMES[p] })),
+    });
+  });
+
+  /** The handle the register form shows for a name: the server's slug rule (only while registration is open). */
+  app.post('/api/users/register-slugify', async c => {
+    if (!config.enableUserAccounts || !(await store.signInSettings()).allowRegistration) return FORBIDDEN(c);
+    const b = await body(c);
+    return c.body(slugify(b.text), 200, { 'Content-Type': 'text/plain; charset=utf-8' });
+  });
+
+  /**
+   * Open registration (myTavern's): with allowRegistration on, anyone may make an account for themselves: an
+   * enabled user who is not an admin, with the default quota, signed in at once. The handle is refused as the admin
+   * create route refuses it; a password of minPasswordLength is required; registrationsPerHour accounts per
+   * address and hour.
+   */
+  app.post('/api/users/register', async c => {
+    const b = await body(c);
+    try {
+      const s = config.enableUserAccounts ? await store.signInSettings() : null;
+      if (!s?.allowRegistration) {
+        console.warn('Register failed: Registration is closed');
+        return c.json({ error: 'Registration is closed' }, 403);
+      }
+      const key = ipKey(c);
+      const made = await registerLimiter.get(key);
+      if (s.registrationsPerHour > 0 && made !== null && made.consumedPoints >= s.registrationsPerHour) {
+        console.warn('Register failed: Rate limited from', key);
+        c.header('Retry-After', String(Math.ceil(made.msBeforeNext / 1000)));
+        return c.json({ error: 'Too many accounts were created from this address. Try again later.' }, 429);
+      }
+      const name = String(b.name ?? '').trim();
+      if (!name || !b.handle) {
+        console.warn('Register failed: Missing required fields');
+        return c.json({ error: 'Missing required fields' }, 400);
+      }
+      const password = typeof b.password === 'string' ? b.password : '';
+      if (password.length < s.minPasswordLength) {
+        console.warn('Register failed: Password too short');
+        return c.json({ error: `The password must be at least ${s.minPasswordLength} characters long` }, 400);
+      }
+      const refused = await newHandleRefusal(deps, b.handle);
+      if (typeof refused !== 'string') return c.json({ error: refused.error }, refused.status);
+      const user = newUser(refused, name, password, false);
+      await store.set(user);
+      await registerLimiter.penalty(key, 1);
+      console.info('Creating data directories for', user.handle, '(registered from', key + ')');
+      await deps.openUser(user.handle);
+      const session = c.get('session');
+      if (session) {
+        session.handle = user.handle;
+        session.version = getAccountVersion(user);
+        session.sid = newSessionId();
+      }
+      return c.json({ handle: user.handle });
+    } catch (error) {
+      console.error('Register failed:', error);
+      return INTERNAL_ERROR(c);
+    }
+  });
+
+  registerOAuthRoutes(app, { enabled: config.enableUserAccounts, dataDir: config.dataDir, store, secret: deps.secret, openUser: deps.openUser });
 
   app.post('/api/users/login', async c => {
     const b = await body(c);
@@ -378,6 +459,11 @@ export function registerPublicAccountRoutes(app: Hono, deps: AccountsDeps): void
       if (!user.enabled) {
         console.warn('Login failed: User', user.handle, 'is disabled');
         return c.json({ error: 'User is disabled' }, 403);
+      }
+      // an account a provider made has no password, and no password opens it
+      if (!user.password && user.providerOnly) {
+        console.warn('Login failed:', user.handle, 'signs in with its provider only');
+        return c.json({ error: 'Incorrect credentials' }, 403);
       }
       if (!passwordMatches(user, b.password)) {
         console.warn('Login failed: Incorrect password for', user.handle);
@@ -480,11 +566,37 @@ export function registerPublicAccountRoutes(app: Hono, deps: AccountsDeps): void
   });
 }
 
-/** ST's password change: a new password with a new salt, or none (both empty). */
+/**
+ * The handle a new user gets from `raw` (the slug rule), or why it can't: ST's create route's checks (no handle,
+ * a user's handle), and a folder of the data folder's that is not free (users.ts handleUnavailable).
+ */
+async function newHandleRefusal(deps: Pick<AccountsDeps, 'config' | 'store'>, raw: unknown): Promise<string | { status: 400 | 409; error: string }> {
+  const handle = slugify(raw);
+  if (!handle) {
+    console.warn('Create user failed: Invalid handle');
+    return { status: 400, error: 'Invalid handle' };
+  }
+  if ((await deps.store.handles()).some(x => x === handle)) {
+    console.warn('Create user failed: User with that handle already exists');
+    return { status: 409, error: 'User already exists' };
+  }
+  const taken = handleUnavailable(deps.config.dataDir, handle);
+  if (taken) {
+    console.warn(`Create user failed: ${taken}`);
+    return { status: 409, error: taken };
+  }
+  return handle;
+}
+
+/**
+ * ST's password change: a new password with a new salt, or none (both empty). A password makes an account a
+ * provider made an ordinary one (it keeps its link); removing it leaves such an account as it was.
+ */
 function setPassword(user: User, password: unknown): void {
   if (password) {
     user.salt = getPasswordSalt();
     user.password = getPasswordHash(String(password), user.salt);
+    delete user.providerOnly;
   } else {
     user.password = '';
     user.salt = '';
@@ -531,9 +643,10 @@ function timestamp(now = new Date()): string {
 
 /**
  * The files a backup leaves out unless allowKeysExposure: ST's secrets.json and its migration copies, and
- * myTavern's other key files (the keys under ST's names, the copies kept before the key migration).
+ * myTavern's other key files (the keys under ST's names, the copies kept before the key migration, the sync's
+ * pairing keys and bucket secrets).
  */
-export const BACKUP_SECRETS = ['secrets.json', 'script-secrets.json', 'backups/secrets_migration_*.json', 'backups/before-key-migration/**'];
+export const BACKUP_SECRETS = ['secrets.json', 'script-secrets.json', 'backups/secrets_migration_*.json', 'backups/before-key-migration/**', 'sync/secrets.json'];
 
 /** ST's createBackupArchive: a zip of the user's folder, streamed as it is made. */
 function backupArchive(c: Context, root: string, handle: string, allowKeysExposure: boolean): Response {
@@ -586,10 +699,26 @@ export function registerAccountRoutes(app: Hono, deps: AccountsDeps): void {
     return c.body(null, 204);
   });
 
+  /**
+   * With accounts on, also (myTavern's) the user's storage usage and quota in bytes (0: none), and its GitHub and
+   * Discord links. `?usage=1` measures the usage when the last measurement is over 5 minutes old (the Account popup);
+   * without it the usage is the last known (null: none yet), so the app's own read at startup walks no folder.
+   */
   app.get('/api/users/me', async c => {
     try {
       const user = me(c);
       const record = await ownRecord(c);
+      let extra = {};
+      if (config.enableUserAccounts) {
+        const s = await store.signInSettings();
+        const quota = quotaBytes(record, s.defaultQuotaMb);
+        extra = {
+          usage: c.req.query('usage') === '1' ? await deps.meter.usage(user.handle) : deps.meter.known(user.handle),
+          quota,
+          providerOnly: !!record?.providerOnly,
+          oauth: OAUTH_PROVIDERS.map(p => ({ id: p, name: PROVIDER_NAMES[p], enabled: providerReady(s[p]), linked: record?.oauth?.[p]?.name ?? null })),
+        };
+      }
       return c.json({
         handle: user.handle,
         name: user.profile.name,
@@ -597,9 +726,33 @@ export function registerAccountRoutes(app: Hono, deps: AccountsDeps): void {
         admin: !!user.profile.admin,
         password: !!record?.password,
         created: user.profile.created,
+        ...extra,
       });
     } catch (error) {
       console.error(error);
+      return INTERNAL_ERROR(c);
+    }
+  });
+
+  /**
+   * Unlink a provider's account from the user's own (linking is the sign-in flow with ?intent=link, oauth.ts). The
+   * only way into an account without a password is not taken away: such an account sets a password first.
+   */
+  app.post('/api/users/oauth/unlink', async c => {
+    const b = await body(c);
+    try {
+      if (!isProvider(b.provider)) return c.json({ error: 'Missing required fields' }, 400);
+      const record = await ownRecord(c);
+      if (!record?.oauth?.[b.provider]) return c.json({ error: 'Not linked' }, 404);
+      const others = Object.keys(record.oauth).filter(p => p !== b.provider);
+      if (!record.password && record.providerOnly && !others.length) {
+        return c.json({ error: 'Set a password first: this is the only way to sign in to this account' }, 400);
+      }
+      delete record.oauth[b.provider];
+      await store.set(record);
+      return c.body(null, 204);
+    } catch (error) {
+      console.error('Unlink failed:', error);
       return INTERNAL_ERROR(c);
     }
   });
@@ -782,6 +935,7 @@ export function registerAccountRoutes(app: Hono, deps: AccountsDeps): void {
       }
       console.info('Resetting account data:', handle);
       await deps.resetUser(handle);
+      deps.meter.forget(handle);
       await resetLimiter.delete(key);
       resetCodes.remove(handle);
       return c.body(null, 204);
@@ -797,14 +951,56 @@ export function registerAccountRoutes(app: Hono, deps: AccountsDeps): void {
 
   // ---- admins ----
 
+  /**
+   * ST's user list, and myTavern's: each user's storage usage (measured at most every 5 minutes) and quota in
+   * bytes, its own quota in MB (null: the default), its linked providers, and whether a provider made it.
+   */
   app.post('/api/users/get', admin(async c => {
     try {
       const users = await store.all();
-      const views = await Promise.all(users.map(async u => ({ handle: u.handle, name: u.name, avatar: await store.avatar(u.handle), admin: u.admin, enabled: u.enabled, created: u.created, password: !!u.password })));
+      const { defaultQuotaMb } = await store.signInSettings();
+      const views = await Promise.all(users.map(async u => ({
+        handle: u.handle, name: u.name, avatar: await store.avatar(u.handle), admin: u.admin, enabled: u.enabled, created: u.created, password: !!u.password,
+        usage: HANDLE.test(u.handle) ? await deps.meter.usage(u.handle) : 0, quota: quotaBytes(u, defaultQuotaMb), quotaMb: typeof u.quotaMb === 'number' ? u.quotaMb : null,
+        providers: OAUTH_PROVIDERS.filter(p => u.oauth?.[p]), providerOnly: !!u.providerOnly,
+      })));
       views.sort((x, y) => (x.created ?? 0) - (y.created ?? 0));
       return c.json(views);
     } catch (error) {
       console.error('User list failed:', error);
+      return INTERNAL_ERROR(c);
+    }
+  }));
+
+  // the admin panel's "Sign-in & limits" (users.ts SignInSettings): the client secrets never go back to the page
+  app.post('/api/users/admin/get-settings', admin(async c => c.json(signInSettingsView(await store.signInSettings()))));
+  app.post('/api/users/admin/save-settings', admin(async c => {
+    try {
+      const next = mergeSignInSettings(await store.signInSettings(), await body(c));
+      await store.setSignInSettings(next);
+      return c.json(signInSettingsView(next));
+    } catch (error) {
+      console.error('Saving the sign-in settings failed:', error);
+      return INTERNAL_ERROR(c);
+    }
+  }));
+  /** A user's own quota in MB (0: no limit), or `null` for the default again. */
+  app.post('/api/users/admin/set-quota', admin(async c => {
+    const b = await body(c);
+    try {
+      if (!b.handle || b.quotaMb === undefined) return c.json({ error: 'Missing required fields' }, 400);
+      const user = await store.get(String(b.handle));
+      if (!user) return c.json({ error: 'User not found' }, 404);
+      if (b.quotaMb === null || b.quotaMb === '') delete user.quotaMb;
+      else {
+        const mb = Number(b.quotaMb);
+        if (!Number.isFinite(mb) || mb < 0 || mb > 1e7) return c.json({ error: 'Invalid quota' }, 400);
+        user.quotaMb = mb;
+      }
+      await store.set(user);
+      return c.body(null, 204);
+    } catch (error) {
+      console.error('Setting the quota failed:', error);
       return INTERNAL_ERROR(c);
     }
   }));
@@ -848,21 +1044,8 @@ export function registerAccountRoutes(app: Hono, deps: AccountsDeps): void {
         console.warn('Create user failed: Missing required fields');
         return c.json({ error: 'Missing required fields' }, 400);
       }
-      const handles = await store.handles();
-      const handle = slugify(b.handle);
-      if (!handle) {
-        console.warn('Create user failed: Invalid handle');
-        return c.json({ error: 'Invalid handle' }, 400);
-      }
-      if (handles.some(x => x === handle)) {
-        console.warn('Create user failed: User with that handle already exists');
-        return c.json({ error: 'User already exists' }, 409);
-      }
-      const taken = handleUnavailable(config.dataDir, handle);
-      if (taken) {
-        console.warn(`Create user failed: ${taken}`);
-        return c.json({ error: taken }, 409);
-      }
+      const handle = await newHandleRefusal(deps, b.handle);
+      if (typeof handle !== 'string') return c.json({ error: handle.error }, handle.status);
       const user = newUser(handle, String(b.name || ''), b.password ? String(b.password) : '', !!b.admin);
       await store.set(user);
       // the first opening gives the new user's folder what a new user gets (settings, Lyra, the default preset)
@@ -898,6 +1081,7 @@ export function registerAccountRoutes(app: Hono, deps: AccountsDeps): void {
       }
       await store.remove(handle);
       await deps.closeUser(handle);
+      deps.meter.forget(handle);
       if (b.purge && HANDLE.test(handle)) {
         console.info('Deleting data directories for', handle);
         await fsp.rm(path.join(config.dataDir, handle), { recursive: true, force: true, maxRetries: 3 });

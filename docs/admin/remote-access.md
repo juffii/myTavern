@@ -46,7 +46,7 @@ Add "auth": { "username": "...", "password": "..." } to config.json (in a contai
 
 账户开启而没有设置 `auth` 时，只要 `host` 不是本机地址，所有启用的管理员都必须有密码，否则服务拒绝启动；没有密码的普通用户只会得到一条警告。原有的数据属于默认用户 `default-user`，它是管理员，一开始没有密码，可以在帐户面板里设置，或者停止 myTavern 后运行 `npm run recover -- default-user <新密码>`。
 
-账户的完整说明，包括登录页、管理员面板、忘记密码和登录尝试次数的限制，见[用户账户](/admin/accounts)。
+账户的完整说明，包括登录页、管理员面板、忘记密码和登录尝试次数的限制，见[用户账户](/admin/accounts)。向不认识的人开放时用到的开放注册、用 GitHub 或 Discord 登录、存储配额和私有地址的限制，也在那一页。
 
 ## 通过隧道或反向代理访问
 
@@ -100,4 +100,6 @@ HTTPS 还影响打开速度：浏览器只在 HTTPS 或本机地址下才允许�
 - `allowShell` 保持关闭，除非确实需要。它打开时，通过了密码验证的请求可以在这台电脑上运行命令，密码泄露就等于电脑被人控制。它的作用见[文件与命令](/agent/files-and-commands)。
 - `allowKeysExposure` 保持关闭，这样即使有人进入界面，也看不到 API 密钥的原文。
 - `enableServerPlugins` 只在需要时打开，只装来源可信的插件和扩展。
+- 不认识的人也能登录时（开放注册，或者会新建账户的 GitHub、Discord 登录），在「登录与限制」里设置了默认的存储配额，其他用户都不是管理员。见[用户账户](/admin/accounts#开放访问之前)。
+- 开启账户后，不是管理员的用户不能让服务器连接这台电脑和局域网里的私有地址。只有在要让其他用户使用这些服务时，才打开 `privateAddressWhitelist` 并把它们写进 `allowedRanges`，见[私有地址](/admin/configuration#私有地址)。
 - 不再需要远程访问时，把 `host` 改回 `"127.0.0.1"`，并关掉隧道。

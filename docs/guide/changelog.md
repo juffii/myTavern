@@ -19,3 +19,5 @@
 - 随 myTavern 提供的内置扩展：角色表情、图像生成、Data Bank、快速回复、正则、连接配置、向量存储和上下文管理。见[安装与管理扩展](/extensions/installing)。
 - 设置访问密码后从手机或其他电脑访问，也可以用 Docker 运行。见[远程访问](/admin/remote-access)和[用 Docker 运行](/guide/docker)。
 - 用户账户：几个人共用一个 myTavern，各自登录，各有自己的角色卡、聊天、设置和 API 密钥；管理员管理用户，运行命令和安装共用扩展只有管理员能做。账户的格式、登录页和面板与 SillyTavern 的相同。见[用户账户](/admin/accounts)。
+- 备份与同步：下载整个账户的备份，用备份（也可以是 SillyTavern 的用户备份）替换现有数据；与另一个 myTavern 或加密的 S3 存储桶双向同步，两边都改了的聊天保留两份，被覆盖的文件保留 30 天，可以撤销上次同步。见[备份与同步](/admin/sync)。
+- 向不认识的人开放：登录页可以开放注册，可以用 GitHub 或 Discord 登录（可以只允许某个 Discord 服务器的成员），管理员可以给用户设置存储配额；开启账户后，非管理员用户不能让服务器连接这台电脑和局域网里的私有地址，`config.json` 的 `privateAddressWhitelist` 控制所有请求的这项检查。这些在管理员面板的「登录与限制」里设置，见[用户账户](/admin/accounts#登录与限制)。

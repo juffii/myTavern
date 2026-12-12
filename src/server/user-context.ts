@@ -40,6 +40,7 @@ import { builtinDir, installBuiltins, trustBuiltins, type InstalledBuiltin } fro
 import { stDefaultPreset } from './st';
 import { compileCacheRules, type UserCacheRules } from '../core/context/cache-rules';
 import { DEFAULT_USER_HANDLE } from './user-migration';
+import { SyncManager } from './sync/manager';
 import type { UserProfile } from './users';
 
 export { DEFAULT_USER_HANDLE };
@@ -84,6 +85,8 @@ export class UserContext {
   cacheRules: UserCacheRules = compileCacheRules([]);
   /** the built-in cards the opening installed or updated */
   builtins: InstalledBuiltin[] = [];
+  /** backup sync with other devices and buckets: its remotes, runs and timers (sync/manager.ts) */
+  readonly sync: SyncManager;
 
   constructor(readonly handle: string, dataDir: string, private deps: UserDeps) {
     const { config } = deps;
@@ -112,6 +115,7 @@ export class UserContext {
     this.previews = new Previews(deps.browser, this.root, this.token);
     this.vectors = new VectorIndexes(path.join(this.root, 'vectors'));
     this.sprites = new SpriteStore(this.library.dir('characters'), stDataDir ? this.library.source.dir('characters') : undefined);
+    this.sync = new SyncManager(this);
   }
 
   get backupsDir(): string { return path.join(this.root, 'backups'); }
@@ -143,6 +147,7 @@ export class UserContext {
     }
     fs.mkdirSync(this.extensionsDir, { recursive: true });
     this.generations.load();
+    this.sync.start();
   }
 
   /** The user's settings from its settings.json (defaults when there is none), the built-ins trusted. */
@@ -161,7 +166,7 @@ export class UserContext {
   async close(): Promise<void> {
     this.live.end();
     this.tasks.close();
-    await Promise.all([this.generations.close(), this.previews.shots.closeAll(), this.genLog?.flush()]);
+    await Promise.all([this.generations.close(), this.previews.shots.closeAll(), this.genLog?.flush(), this.sync.close()]);
   }
 }
 
@@ -171,7 +176,9 @@ let deps: UserDeps | null = null;
 let dataDir = '';
 const opening = new Map<string, Promise<UserContext>>();
 const opened = new Map<string, UserContext>();
-const requestUser = new AsyncLocalStorage<UserContext>();
+/** users whose folder is being replaced (a backup import): their opening waits for it (holdUser) */
+const held = new Map<string, Promise<void>>();
+const requestStore = new AsyncLocalStorage<UserContext>();
 
 /** Set what user contexts are made with (index.ts, once, before the first openUser). */
 export function initUsers(d: UserDeps): void {
@@ -183,6 +190,8 @@ export function initUsers(d: UserDeps): void {
 export function openUser(handle: string = DEFAULT_USER_HANDLE): Promise<UserContext> {
   if (!deps) throw new Error('initUsers has not been called');
   if (!HANDLE.test(handle)) return Promise.reject(new Error(`Invalid user handle: ${handle}`));
+  const hold = held.get(handle);
+  if (hold) return hold.then(() => openUser(handle));
   let context = opening.get(handle);
   if (!context) {
     const user = new UserContext(handle, dataDir, deps);
@@ -216,6 +225,24 @@ export async function closeUser(handle: string): Promise<void> {
   await user?.close();
 }
 
+/**
+ * Close the context of `handle` and keep it closed while `work` changes its folder (a backup import): an opening
+ * meanwhile (the user's requests, its pages' sync streams reconnecting) waits until `work` is done, then opens the
+ * folder as `work` left it.
+ */
+export async function holdUser<T>(handle: string, work: () => Promise<T>): Promise<T> {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  held.set(handle, hold);
+  try {
+    await closeUser(handle);
+    return await work();
+  } finally {
+    held.delete(handle);
+    release();
+  }
+}
+
 /** The open user whose token `token` is (the server's own clients' requests: index.ts). */
 export function userByToken(token: string | undefined): UserContext | undefined {
   if (!token) return undefined;
@@ -229,7 +256,12 @@ export function userByToken(token: string | undefined): UserContext | undefined 
 
 /** Run `fn` as `user`: currentUser() in it, and in all it starts, is that user. */
 export function runAs<T>(user: UserContext, fn: () => T): T {
-  return requestUser.run(user, fn);
+  return requestStore.run(user, fn);
+}
+
+/** The user of the request the running code serves, if it serves one (no fallback to the default user). */
+export function requestUser(): UserContext | undefined {
+  return requestStore.getStore();
 }
 
 /**
@@ -237,7 +269,7 @@ export function runAs<T>(user: UserContext, fn: () => T): T {
  * default user while there are no accounts; with accounts that is an error, as such code must say which user.
  */
 export function currentUser(): UserContext {
-  const user = requestUser.getStore();
+  const user = requestStore.getStore();
   if (user) return user;
   if (deps?.accounts) throw new Error('No user: this code runs outside a request and must name the user it works for');
   const fallback = opened.get(DEFAULT_USER_HANDLE);

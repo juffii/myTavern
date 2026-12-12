@@ -27,6 +27,7 @@ import type { Context, Hono } from 'hono';
 import type { Page } from 'playwright-core';
 import { absolute, FileError, isWithin, scratchDir, slashPath } from './files';
 import type { HeadlessBrowser } from './browser';
+import { directDispatcher } from './private-address';
 
 export const AGENT_PATH = '/preview/_/agent.js';
 const AGENT = fs.readFileSync(new URL('./preview-agent.js', import.meta.url), 'utf8');
@@ -192,10 +193,12 @@ async function servePort(c: Context, port: number, rest: string): Promise<Respon
       headers,
       body: method === 'GET' || method === 'HEAD' ? undefined : c.req.raw.body,
       redirect: 'manual',
-      // @ts-expect-error a streamed request body (Node's fetch)
+      // a streamed request body (Node's fetch)
       duplex: 'half',
       signal: c.req.raw.signal,
-    });
+      // a port of this computer is what an admin's preview is for: the private-address filter is not for it
+      ...(directDispatcher() ? { dispatcher: directDispatcher() } : {}),
+    } as RequestInit);
   } catch (err) {
     const code = (err as any)?.cause?.code;
     if (code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'UND_ERR_SOCKET') {

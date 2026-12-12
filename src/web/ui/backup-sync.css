@@ -1,0 +1,76 @@
+/* Backup & sync (backup-sync.tsx): ST's popup look, sections like the drawers' */
+.mt-bs {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: left;
+}
+.mt-bs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mt-bs-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mt-bs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mt-bs-remote,
+.mt-bs-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 6px;
+  background-color: var(--black30a, rgba(0, 0, 0, 0.3));
+}
+.mt-bs-remote-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mt-bs-address {
+  overflow-wrap: anywhere;
+}
+.mt-bs-outcome {
+  overflow-wrap: anywhere;
+}
+.mt-bs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.mt-bs-field .text_pole {
+  margin: 0;
+}
+.mt-bs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 10px;
+}
+.mt-bs-code {
+  font-family: var(--monoFontFamily, monospace);
+  font-size: 1.8em;
+  letter-spacing: 0.15em;
+  text-align: center;
+  user-select: all;
+}
+.mt-bs-addresses {
+  margin: 0;
+  padding-left: 1.2em;
+}
+.mt-bs-addresses code {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.mt-bs .menu_button.active {
+  border-color: var(--SmartThemeQuoteColor);
+}

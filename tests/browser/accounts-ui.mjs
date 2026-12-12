@@ -4,11 +4,16 @@
 // sees (no admin button, the controls the server refuses, isAdmin() false for an extension importing user.js),
 // two users on one browser profile (none of the first one's characters, chats, last chat or cached pictures for
 // the second, the service worker on), and a session ended on the server sending the page to the login page.
+// Then what an instance open to strangers adds: the register form, the "Sign in with GitHub" button (against a mock
+// GitHub in this test; the real one is never called), the Admin Panel's "Sign-in & limits" tab and the users'
+// storage, and the one toast a refusal at the storage quota shows.
 //
 //   npm run test:browser:accountsui
-//   ACCOUNTS_UI_SHOTS=<folder> npm run test:browser:accountsui    also pictures of the login page, the Account
-//                                                                  popup and the Admin Panel (desktop and phone, en and zh)
+//   ACCOUNTS_UI_SHOTS=<folder> npm run test:browser:accountsui    also pictures of the login page, the register form,
+//                                                                  the Account popup and the Admin Panel with its tabs
+//                                                                  (desktop and phone, en and zh)
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -74,23 +79,55 @@ function client(base) {
   return { request, post: (p, json) => request(p, { method: 'POST', json: json ?? {} }) };
 }
 
+/** GitHub's OAuth endpoints, mocked: the user says yes at once and is sent back with a code for `next`'s account. */
+async function startMockGitHub() {
+  const users = { octo: { id: 1001, login: 'octocat', name: 'Octo Cat' }, ghost: { id: 3003, login: 'ghost', name: 'Ghost' } };
+  const mock = { next: 'octo' };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://mock');
+    let body = '';
+    req.on('data', d => { body += d; });
+    req.on('end', () => {
+      const json = (status, value) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+      if (url.pathname === '/login/oauth/authorize') {
+        const back = new URL(url.searchParams.get('redirect_uri'));
+        back.searchParams.set('code', mock.next);
+        back.searchParams.set('state', url.searchParams.get('state'));
+        return res.writeHead(302, { Location: back.href }).end();
+      }
+      if (url.pathname === '/login/oauth/access_token') return json(200, { access_token: `tok-${JSON.parse(body).code}` });
+      if (url.pathname === '/api/v3/user') return json(200, users[String(req.headers.authorization).replace('Bearer tok-', '')]);
+      res.writeHead(404).end();
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  mock.base = `http://127.0.0.1:${server.address().port}`;
+  mock.close = () => server.close();
+  return mock;
+}
+
 /** A solid PNG of one colour: the users' pictures under the same name, told apart by their colour. */
 const solid = (r, g, b) => sharp({ create: { width: 64, height: 36, channels: 3, background: { r, g, b } } }).png().toBuffer();
 
 let browser;
+let github;
 try {
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium', '/usr/bin/google-chrome'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE to an installed Chromium browser');
 
   // ---- the server and its users ------------------------------------------------------------------------
+  github = await startMockGitHub();
   const main = await fixture('run');
-  const base = await startServer(main, { MYTAVERN_ALLOW_SHELL: '1' });
+  const base = await startServer(main, { MYTAVERN_ALLOW_SHELL: '1', MYTAVERN_OAUTH_GITHUB_BASE: github.base });
   console.log('accounts UI server on', base);
   const admin = client(base);
   // the only user, without a password: /login signs it in
   assert.equal((await admin.request('/login')).status, 302);
   const boot = await (await admin.request('/api/bootstrap')).json();
   assert.equal(path.resolve(boot.st.dir), main.stDir, 'Refusing to modify non-fixture data');
+  // open registration and GitHub sign-in, as an admin sets them in the Admin Panel
+  const saveSettings = async change => assert.equal((await admin.post('/api/users/admin/save-settings', change)).status, 200);
+  await saveSettings({ allowRegistration: true, github: { enabled: true, clientId: 'gh-id', clientSecret: 'gh-secret', createAccounts: true } });
   for (const [handle, name, password] of [['alice', 'Alice', 'pw-alice'], ['bob', 'Bob', 'pw-bob']]) {
     assert.equal((await admin.post('/api/users/create', { handle, name, password })).status, 200);
   }
@@ -142,6 +179,9 @@ window.__userCheck = { isAdmin: isAdmin(), handle: getCurrentUserHandle(), accou
   assert.deepEqual(await page.$$eval('#userList .userSelect .userHandle', els => els.map(e => e.textContent)), ['default-user', 'alice', 'bob']);
   assert.equal(await page.locator('#handleEntryBlock').isVisible(), false);
   assert.equal(await page.locator('#normalLoginPrompt').isVisible(), true);
+  // the other ways in the admin turned on
+  assert.equal(await page.locator('#showRegister').isVisible(), true);
+  assert.deepEqual(await page.$$eval('#oauthButtons .oauthButton', els => els.map(e => e.textContent)), ['Sign in with GitHub']);
   assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#loginButton')).cursor), 'pointer', 'the login page has its styles');
 
   // a wrong password, then the right one
@@ -324,6 +364,131 @@ window.__userCheck = { isAdmin: isAdmin(), handle: getCurrentUserHandle(), accou
   await page.keyboard.press('Escape');
   console.log('Admin Panel: ok');
 
+  // ---- the users' storage, a user's own quota, the "Sign-in & limits" tab ----
+  await page.evaluate(() => document.querySelector('#admin_button').click());
+  await panel.waitFor();
+  await panel.locator('.usersList .userAccount').nth(2).waitFor();
+  assert.match(await panel.locator('.usersList .userAccount .userStorage').first().innerText(), /^[\d.]+ MB \(no limit\)$/);
+  const bobRow = panel.locator('.usersList .userAccount').filter({ has: page.locator('.userHandle', { hasText: /^bob$/ }) });
+  await bobRow.locator('.userQuotaButton').click();
+  const quotaPopup = page.locator('dialog.popup[open]').filter({ hasText: 'Storage quota of bob in MB' });
+  await quotaPopup.locator('.popup-input').fill('500');
+  await quotaPopup.locator('.popup-button-ok').click();
+  await page.waitForFunction(() => [...document.querySelectorAll('dialog.popup[open] .userAccount')].some(b => b.querySelector('.userHandle').textContent === 'bob' && /^[\d.]+ MB of 500 MB$/.test(b.querySelector('.userStorage').textContent)), null, { timeout: 15000 });
+  assert.equal((await (await admin.post('/api/users/get')).json()).find(u => u.handle === 'bob').quotaMb, 500);
+  await panel.locator('.signInSettingsButton').click();
+  const settingsForm = panel.locator('.signInSettingsForm');
+  await page.waitForFunction(() => document.querySelector('dialog.popup[open] .signInSettingsForm [name="minPasswordLength"]')?.value === '8', null, { timeout: 15000 });
+  assert.equal(await panel.locator('.usersList').isVisible(), false, 'one tab at a time');
+  assert.equal(await settingsForm.locator('[name="allowRegistration"]').isChecked(), true);
+  assert.equal(await settingsForm.locator('[name="github.clientId"]').inputValue(), 'gh-id');
+  assert.equal(await settingsForm.locator('[name="github.clientSecret"]').inputValue(), '', 'the saved secret is never shown');
+  assert.equal(await settingsForm.locator('[name="github.clientSecret"]').getAttribute('placeholder'), 'Saved. Type a new one to replace it.');
+  assert.equal(await settingsForm.locator('.signInProvider[data-provider="github"] .oauthCallbackUrl').inputValue(), `${base}/api/users/oauth/callback/github`);
+  assert.equal(await settingsForm.locator('.signInProvider[data-provider="discord"] .oauthCallbackUrl').inputValue(), `${base}/api/users/oauth/callback/discord`);
+  await settingsForm.locator('[name="defaultQuotaMb"]').fill('50');
+  await settingsForm.locator('[name="discord.allowedGuildIds"]').fill('111, 222');
+  await settingsForm.locator('.signInSettingsSaveButton').click();
+  await page.locator('.toast-success', { hasText: 'Sign-in settings saved.' }).waitFor();
+  const savedSettings = await (await admin.post('/api/users/admin/get-settings')).json();
+  assert.equal(savedSettings.defaultQuotaMb, 50);
+  assert.deepEqual(savedSettings.discord.allowedGuildIds, ['111', '222']);
+  assert.equal(savedSettings.github.hasClientSecret, true, 'an empty secret field keeps the secret');
+  await saveSettings({ defaultQuotaMb: 0, discord: { allowedGuildIds: [] } });
+  assert.equal((await admin.post('/api/users/admin/set-quota', { handle: 'bob', quotaMb: null })).status, 204);
+  await panel.locator('.popup-button-ok').last().click();
+  console.log('Sign-in & limits, storage: ok');
+
+  // ---- a refusal at the storage quota: one toast, whatever fails with it ----
+  await page.evaluate(async () => {
+    const ctx = window.SillyTavern.getContext();
+    await ctx.selectCharacterById(ctx.characters.findIndex(c => c.avatar === 'RefactorTest.png'));
+  });
+  await page.waitForFunction(() => window.SillyTavern.getContext().chat?.length > 0, null, { timeout: 30000 });
+  await page.waitForTimeout(1500);
+  assert.equal((await admin.post('/api/users/admin/set-quota', { handle: 'default-user', quotaMb: 0.1 })).status, 204);
+  await page.fill('#send_textarea', 'over the quota');
+  await page.click('#send_but');
+  await page.locator('.toast-error', { hasText: 'Storage quota exceeded' }).first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(3000);
+  const toasts = await page.$$eval('#toast-container .toast', els => els.map(e => e.textContent.trim()));
+  const quotaToasts = toasts.filter(text => /quota|Could not save|Generation failed/i.test(text));
+  assert.equal(quotaToasts.length, 1, `one toast: ${toasts.join(' | ')}`);
+  assert.match(quotaToasts[0], /^Storage quota exceeded: [\d.]+ of 0\.1 MB used$/);
+  if (SHOTS) {
+    fs.mkdirSync(SHOTS, { recursive: true });
+    await page.screenshot({ path: path.join(SHOTS, 'quota-toast-en-desktop.png') });
+  }
+  assert.equal((await admin.post('/api/users/admin/set-quota', { handle: 'default-user', quotaMb: null })).status, 204);
+  console.log('quota toast: ok');
+
+  // ---- the register form ----
+  const registerContext = await browser.newContext({ viewport: PHONE, locale: 'en-US' });
+  const reg = await registerContext.newPage();
+  reg.on('pageerror', e => errors.push(String(e)));
+  await reg.goto(base + '/login?noauto=true');
+  await reg.locator('#showRegister').click();
+  await reg.locator('#registerBlock').waitFor();
+  assert.equal(await reg.locator('#userListBlock').isVisible(), false, 'the form in place of the users');
+  assert.equal(await reg.locator('#registerPrompt').isVisible(), true);
+  await reg.locator('#registerName').pressSequentially('Grace Hopper');
+  await reg.waitForFunction(() => document.querySelector('#registerHandle').value === 'grace-hopper', null, { timeout: 15000 });
+  assert.equal(await reg.locator('#registerPassword').getAttribute('placeholder'), 'Password (at least 8 characters)');
+  await reg.fill('#registerPassword', 'short');
+  await reg.fill('#registerConfirm', 'short');
+  await reg.click('#registerButton');
+  await reg.waitForFunction(() => document.querySelector('#errorMessage').textContent.includes('at least 8 characters'));
+  await reg.fill('#registerPassword', 'grace-password');
+  await reg.fill('#registerConfirm', 'another-password');
+  await reg.click('#registerButton');
+  await reg.waitForFunction(() => document.querySelector('#errorMessage').textContent.includes('Passwords do not match'));
+  await reg.fill('#registerConfirm', 'grace-password');
+  await reg.press('#registerConfirm', 'Enter');
+  await reg.waitForURL(u => new URL(u).pathname === '/', { timeout: 30000 });
+  await reg.waitForFunction(() => document.querySelector('#account_button'), null, { timeout: 60000 });
+  const grace = await reg.evaluate(async () => (await fetch('/api/users/me')).json());
+  assert.deepEqual([grace.handle, grace.name, grace.admin], ['grace-hopper', 'Grace Hopper', false]);
+  await registerContext.close();
+  console.log('register form: ok');
+
+  // ---- signing in with GitHub (the mock), linking shown in the Account popup ----
+  const githubContext = await browser.newContext({ viewport: DESKTOP, locale: 'en-US' });
+  const gh = await githubContext.newPage();
+  gh.on('pageerror', e => errors.push(String(e)));
+  await gh.goto(base + '/login?noauto=true');
+  await gh.locator('#oauthButtons .oauthButton[data-provider="github"]').click();
+  await gh.waitForURL(u => new URL(u).pathname === '/', { timeout: 30000 });
+  await gh.waitForFunction(() => document.querySelector('#account_button'), null, { timeout: 60000 });
+  const octo = await gh.evaluate(async () => (await fetch('/api/users/me')).json());
+  assert.deepEqual([octo.handle, octo.name, octo.providerOnly], ['octocat', 'Octo Cat', true]);
+  await gh.waitForTimeout(1000);
+  await gh.evaluate(() => document.querySelector('#account_button').click());
+  const octoProfile = gh.locator('dialog.popup[open]').filter({ has: gh.locator('.userChangePasswordButton') });
+  await octoProfile.waitFor();
+  await octoProfile.locator('.userSignInBlock').waitFor();
+  assert.equal(await octoProfile.locator('.userProviderList [data-provider="github"]').innerText().then(t => t.includes('GitHub: linked as octocat')), true);
+  assert.match(await octoProfile.locator('.userStorage').innerText(), /^[\d.]+ MB \(no limit\)$/);
+  if (SHOTS) {
+    await gh.waitForTimeout(500);
+    await gh.screenshot({ path: path.join(SHOTS, 'profile-github-en-desktop.png') });
+  }
+  await githubContext.close();
+  // creation off: a GitHub account linked to nobody gets the login page's message, once
+  await saveSettings({ github: { createAccounts: false } });
+  github.next = 'ghost';
+  const ghostContext = await browser.newContext({ viewport: PHONE, locale: 'en-US' });
+  const ghost = await ghostContext.newPage();
+  ghost.on('pageerror', e => errors.push(String(e)));
+  await ghost.goto(base + '/login?noauto=true');
+  await ghost.locator('#oauthButtons .oauthButton').click();
+  await ghost.waitForFunction(() => document.querySelector('#errorMessage')?.textContent.includes('No account here is linked to that account'), null, { timeout: 30000 });
+  assert.equal(new URL(ghost.url()).searchParams.get('oauth'), null, 'the message is not repeated on a reload');
+  assert.equal(new URL(ghost.url()).pathname, '/login');
+  await ghostContext.close();
+  await saveSettings({ github: { createAccounts: true } });
+  github.next = 'octo';
+  console.log('GitHub sign-in: ok');
+
   // ---- pictures, to look at ----
   if (SHOTS) {
     fs.mkdirSync(SHOTS, { recursive: true });
@@ -336,6 +501,11 @@ window.__userCheck = { isAdmin: isAdmin(), handle: getCurrentUserHandle(), accou
         await shot.locator('#userList .userSelect').nth(2).waitFor();
         await shot.waitForTimeout(300);
         await shot.screenshot({ path: path.join(SHOTS, `login-${lang}-${size}.png`) });
+        await shot.locator('#showRegister').click();
+        await shot.locator('#registerName').pressSequentially('Grace Hopper');
+        await shot.waitForFunction(() => document.querySelector('#registerHandle').value === 'grace-hopper', null, { timeout: 15000 });
+        await shot.screenshot({ path: path.join(SHOTS, `login-register-${lang}-${size}.png`) });
+        await shot.locator('#cancelRegister').click();
         await shot.locator('#userList .userSelect[data-handle="alice"]').click();
         await shot.screenshot({ path: path.join(SHOTS, `login-password-${lang}-${size}.png`) });
         await shot.locator('#userList .userSelect[data-handle="default-user"]').click();
@@ -355,6 +525,12 @@ window.__userCheck = { isAdmin: isAdmin(), handle: getCurrentUserHandle(), accou
         await shot.locator('dialog.popup[open] .newUserButton').click();
         await shot.waitForTimeout(300);
         await shot.screenshot({ path: path.join(SHOTS, `admin-new-${lang}-${size}.png`) });
+        await shot.locator('dialog.popup[open] .signInSettingsButton').click();
+        await shot.waitForFunction(() => document.querySelector('dialog.popup[open] .signInSettingsForm [name="minPasswordLength"]')?.value === '8', null, { timeout: 15000 });
+        await shot.waitForTimeout(300);
+        await shot.screenshot({ path: path.join(SHOTS, `admin-signin-${lang}-${size}.png`), fullPage: true });
+        await shot.locator('dialog.popup[open] .signInSettingsForm .signInProvider[data-provider="discord"]').scrollIntoViewIfNeeded();
+        await shot.screenshot({ path: path.join(SHOTS, `admin-signin-discord-${lang}-${size}.png`) });
         await shotContext.close();
       }
     }
@@ -382,4 +558,5 @@ window.__userCheck = { isAdmin: isAdmin(), handle: getCurrentUserHandle(), accou
 } finally {
   await browser?.close().catch(() => {});
   for (const child of servers) child.kill();
+  github?.close();
 }

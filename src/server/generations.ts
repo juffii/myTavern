@@ -131,6 +131,11 @@ export class Generations {
     return undefined;
   }
 
+  /** The jobs whose answer is still coming (a sync leaves their chats alone: sync/manager.ts). */
+  active(): Job[] {
+    return [...this.jobs.values()].filter(job => !job.done);
+  }
+
   /** Whether the job is another page's than `page`: that page receives its answer, or is open and applies it. */
   held(job: Job, page: string): boolean {
     return job.owner !== page && (job.followers > 0 || this.opts.live(job.owner));

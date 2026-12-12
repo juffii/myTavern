@@ -12,6 +12,7 @@ import {
 import { registerPublicAccountRoutes, sessionMiddleware, tokenAllowed, userMiddleware, type AccountsDeps } from '../src/server/accounts';
 import type { ServerConfig } from '../src/server/config';
 import type { UserContext } from '../src/server/user-context';
+import { StorageMeter } from '../src/server/quota';
 
 let data: string;
 let store: UserStore;
@@ -226,7 +227,7 @@ describe('login over HTTP (the public routes)', () => {
       config: { ...config, dataDir: dir }, store: users, secret: 'unit',
       openUser: async handle => { if (!contexts.has(handle)) contexts.set(handle, { handle, profile: { handle, name: handle } } as UserContext); return contexts.get(handle)!; },
       closeUser: async () => {}, openedUser: () => undefined, userByToken: () => undefined, resetUser: async () => {},
-      loginPage: () => null, publicFile: () => false,
+      loginPage: () => null, publicFile: () => false, meter: new StorageMeter(dir),
     };
     app = new Hono();
     app.use('*', sessionMiddleware(deps));

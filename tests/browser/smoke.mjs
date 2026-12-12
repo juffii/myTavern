@@ -61,6 +61,10 @@ try {
     assert.match(res.headers.get('content-type'), /^image\/png/, address);
   }
   assert.equal((await fetch(`${url}/User%20Avatars/missing.png`)).status, 404);
+  // ST's CORS proxy is off unless the configuration turns it on: an error then, not the app page as the site's content
+  const proxied = await fetch(`${url}/proxy/https://example.com/`);
+  assert.equal(proxied.status, 404);
+  assert.match(await proxied.text(), /CORS proxy is disabled/);
   // no background compression: its job writes ids and state into the chat while later checks expect it unchanged
   const settings = await fetch(`${url}/api/settings`).then(r => r.json());
   const extensionSettings = { ...(settings.extensionSettings ?? {}), context_manager: { ...settings.extensionSettings?.context_manager, compression: { enabled: false } } };

@@ -68,12 +68,13 @@ Backups are sorted into folders by kind (the locations below are in `default-use
 | `backups/worlds`, `backups/presets`, `backups/quick-replies` | Worldbooks, presets and quick reply sets as they were before being changed or deleted |
 | `backups/groups`, `backups/group-chats` | Groups and group chats as they were before being changed |
 | `backups/groups-deleted`, `backups/group-chats-deleted`, `backups/user-avatars`, `backups/backgrounds` | Deleted groups, group chats, persona avatars and background images |
+| `backups/sync`, `backups/import` | Files a sync overwrote or deleted, and the copies of the data from before a backup import, each kept for 30 days; see [Backup and sync](/en/admin/sync) |
 
 A backup file is named after the original with a time stamp added, as `name.year-month-day-hour.extension`, for example `Some chat.2026-12-11-08.jsonl`. The time stamp is in UTC, not local time.
 
 Each file gets at most one backup per hour, holding what it looked like before the first change in that hour. A chat that went on all afternoon therefore leaves the version from the start of each hour, not one per message.
 
-Backups are kept for 7 days. A cleanup runs shortly after the server starts and every 24 hours after that, deleting backup files whose time stamp is more than 7 days old. Files without such a time stamp in their name, and files placed directly in `backups` itself, are never cleaned up, so anything you want to keep longer can be renamed or copied elsewhere.
+Backups are kept for 7 days. A cleanup runs shortly after the server starts and every 24 hours after that, deleting backup files whose time stamp is more than 7 days old. Files without such a time stamp in their name, files placed directly in `backups` itself, and `backups/sync` and `backups/import`, which keep their files for 30 days by a rule of their own, are not affected by this rule, so anything you want to keep longer can be renamed or copied elsewhere.
 
 The interface has no function for restoring a backup. To restore one, close the chat concerned or stop the server, copy the backup file back into the matching folder of the user folder, remove the time stamp from its name, and reload the page. For example, copy `default-user/backups/chats/Some character/Some chat.2026-12-11-08.jsonl` to `default-user/chats/Some character/Some chat.jsonl`.
 
@@ -89,7 +90,7 @@ Only two things need backing up: the data folder and `config.json`. Stop the ser
 
 `_cache` can be left out; its contents are made or downloaded again when needed. If SillyTavern is installed on the computer, the character cards, worldbooks and presets that show read-only are in SillyTavern's folder and need their own backup.
 
-With user accounts on, each user can also click **Download Backup** in the account panel to get a zip archive of their whole user folder, without stopping the server; an admin can download any user's backup from the admin panel. The archive leaves out the API keys unless `allowKeysExposure` is on in `config.json`, and with `backups.allowFullDataBackup` set to `false` it cannot be downloaded. See [User accounts](/en/admin/accounts#the-account-panel).
+Each user can also download a backup of their whole user folder from **Backup & sync** in **User Settings**, and replace their data with a backup there; see [Backup and sync](/en/admin/sync). With user accounts on, each user can also click **Download Backup** in the account panel to get a zip archive of their whole user folder, without stopping the server; an admin can download any user's backup from the admin panel. The archive leaves out the API keys unless `allowKeysExposure` is on in `config.json`, and with `backups.allowFullDataBackup` set to `false` it cannot be downloaded. See [User accounts](/en/admin/accounts#the-account-panel).
 
 ## Moving to another place or another computer
 

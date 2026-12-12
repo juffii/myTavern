@@ -6,7 +6,9 @@
  *
  * myTavern's additions: the texts in the page's language (ST's login page is English only; locales/login.json),
  * and what this browser is told of a sign-in (account.ts in the app): the other tabs, and the service worker
- * that keeps each user's pictures apart.
+ * that keeps each user's pictures apart. And what an admin opens in the admin panel's "Sign-in & limits": a form
+ * to create an account (open registration), and buttons to sign in with GitHub or Discord, whose outcome comes
+ * back to this page as ?oauth=<code> (server/oauth.ts).
  */
 
 /**
@@ -22,6 +24,8 @@ const $ = id => document.getElementById(id);
 const show = (id, visible = true) => { $(id).style.display = visible ? '' : 'none'; };
 const isShown = id => $(id).style.display !== 'none' && $(id).offsetParent !== null;
 const translate = text => strings[text] ?? text;
+/** A text whose locale key has ${0}, ${1}…, filled in with `values` (as ST's t template tag does). */
+const translateWith = (key, ...values) => translate(key).replace(/\$\{(\d+)\}/g, (_, i) => String(values[Number(i)]));
 
 /** The page's language, picked as the app picks it (src/web/i18n.ts): localStorage `language`, then the browser. */
 async function loadStrings() {
@@ -351,11 +355,137 @@ function configureDiscreetLogin() {
     };
 }
 
+// ---- myTavern: open registration and the sign-in providers ------------------------------------------------
+
+/**
+ * What the server offers besides the users (server/accounts.ts /api/users/sign-in-options): registration, its
+ * password rule, the providers. Nothing when the server is older or says nothing.
+ */
+async function getSignInOptions() {
+    try {
+        const response = await fetch('/api/users/sign-in-options');
+        return response.ok ? await response.json() : null;
+    } catch {
+        return null;
+    }
+}
+
+/** What the provider's return to this page (?oauth=<code>, server/oauth.ts) means. */
+const OAUTH_OUTCOMES = {
+    'state': 'The sign-in took too long or was started in another browser. Try again.',
+    'denied': 'The sign-in was cancelled.',
+    'failed': 'Signing in with the provider failed. Try again later, or ask your admin.',
+    'provider-off': 'This way of signing in is not available.',
+    'not-linked': 'No account here is linked to that account, and new accounts can\'t be made this way. Sign in with your password and link it in your account, or ask your admin.',
+    'disabled': 'User is disabled',
+    'guild': 'Your Discord account is not in a server, or does not have a role, that this site admits.',
+};
+
+/** The message of a provider's return, shown once: the address loses its ?oauth so a reload does not repeat it. */
+function showOAuthOutcome() {
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get('oauth');
+    if (!code) return;
+    url.searchParams.delete('oauth');
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+    displayError(OAUTH_OUTCOMES[code] ?? OAUTH_OUTCOMES.failed);
+}
+
+let registering = false;
+let minPasswordLength = 0;
+/** whether the handle was typed rather than made from the name */
+let handleTyped = false;
+let slugTimer = 0;
+
+/** The register form in place of the users and the password, or back. */
+function showRegister(visible) {
+    registering = visible;
+    show('registerBlock', visible);
+    show('registerPrompt', visible);
+    show('userListBlock', !visible);
+    show('otherLoginBlock', !visible);
+    show(discreetLogin ? 'discreetLoginPrompt' : 'normalLoginPrompt', !visible);
+    displayError('');
+    if (visible) $('registerName').focus();
+}
+
+/** The handle as the server would make it from the name (its slug rule), while the handle was not typed. */
+function onRegisterNameInput() {
+    if (handleTyped) return;
+    clearTimeout(slugTimer);
+    const text = String($('registerName').value);
+    slugTimer = setTimeout(async () => {
+        if (!text.trim()) {
+            $('registerHandle').value = '';
+            return;
+        }
+        try {
+            const response = await fetch('/api/users/register-slugify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+                body: JSON.stringify({ text }),
+            });
+            if (response.ok && !handleTyped) $('registerHandle').value = await response.text();
+        } catch { /* the handle stays as it is */ }
+    }, 250);
+}
+
+async function performRegister() {
+    const name = String($('registerName').value).trim();
+    const handle = String($('registerHandle').value).trim();
+    const password = String($('registerPassword').value);
+    if (!name || !handle) return displayError('Missing required fields');
+    if (password.length < minPasswordLength) return displayError(translateWith('The password must be at least ${0} characters long', minPasswordLength));
+    if (password !== String($('registerConfirm').value)) return displayError('Passwords do not match');
+    try {
+        const response = await fetch('/api/users/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+            body: JSON.stringify({ name, handle, password }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) return displayError(data.error || 'An error occurred');
+        signedIn(data.handle);
+        redirectToHome();
+    } catch (error) {
+        console.error('Error registering:', error);
+        displayError(String(error));
+    }
+}
+
+/** The providers' buttons and the way to the register form, as the server offers them. */
+function configureOtherLogins(options) {
+    const providers = Array.isArray(options?.providers) ? options.providers : [];
+    for (const provider of providers) {
+        const button = document.createElement('div');
+        button.className = 'menu_button oauthButton';
+        button.dataset.provider = provider.id;
+        button.textContent = translateWith('Sign in with ${0}', provider.name);
+        button.addEventListener('click', () => {
+            window.location.href = `/api/users/oauth/${encodeURIComponent(provider.id)}`;
+        });
+        $('oauthButtons').append(button);
+    }
+    show('oauthButtons', providers.length > 0);
+    show('showRegister', !!options?.registration);
+    show('otherLoginBlock', providers.length > 0 || !!options?.registration);
+    if (!options?.registration) return;
+    minPasswordLength = Number(options.minPasswordLength) || 0;
+    if (minPasswordLength) $('registerPassword').placeholder = translateWith('Password (at least ${0} characters)', minPasswordLength);
+    $('showRegister').addEventListener('click', () => showRegister(true));
+    $('cancelRegister').addEventListener('click', () => showRegister(false));
+    $('registerButton').addEventListener('click', () => void performRegister());
+    $('registerName').addEventListener('input', onRegisterNameInput);
+    $('registerHandle').addEventListener('input', () => {
+        handleTyped = String($('registerHandle').value) !== '';
+    });
+}
+
 (async function () {
     // on this page nobody is signed in: the service worker keeps no user's pictures meanwhile
     tellWorker(null);
-    // the token, the list and the strings at once: each is a round trip over a remote link
-    const [token, userList] = await Promise.all([getCsrfToken().catch(() => ''), getUserList(), loadStrings()]);
+    // the token, the list, the other ways in and the strings at once: each is a round trip over a remote link
+    const [token, userList, options] = await Promise.all([getCsrfToken().catch(() => ''), getUserList(), getSignInOptions(), loadStrings()]);
     csrfToken = token;
     applyLocale();
 
@@ -364,11 +494,15 @@ function configureDiscreetLogin() {
     } else {
         configureNormalLogin(userList ?? []);
     }
+    configureOtherLogins(options);
+    showOAuthOutcome();
     document.getElementById('shadow_popup').style.opacity = '';
     $('cancelRecovery').addEventListener('click', onCancelRecoveryClick);
     document.addEventListener('keydown', (evt) => {
         if (evt.key === 'Enter' && document.activeElement.tagName === 'INPUT') {
-            if (isShown('passwordRecoveryBlock')) {
+            if (registering) {
+                $('registerButton').click();
+            } else if (isShown('passwordRecoveryBlock')) {
                 $('sendRecovery').click();
             } else {
                 $('loginButton').click();

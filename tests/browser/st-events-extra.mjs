@@ -79,6 +79,8 @@ try {
   // SETTINGS_UPDATED follows the save that reached the server (extensions confirm their writes by it).
   const saves = await page.evaluate(async () => {
     const ctx = window.SillyTavern.getContext();
+    // built-in extensions save their settings as they start: those saves are through first
+    await new Promise(resolve => { let timer = setTimeout(resolve, 2500); ctx.eventSource.on(ctx.eventTypes.SETTINGS_UPDATED, () => { clearTimeout(timer); timer = setTimeout(resolve, 2500); }); });
     const times = [];
     ctx.eventSource.on(ctx.eventTypes.SETTINGS_UPDATED, () => times.push(performance.now()));
     const started = performance.now();

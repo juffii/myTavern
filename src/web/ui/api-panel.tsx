@@ -8,7 +8,7 @@ import { eventSource, event_types } from '../st/bus';
 import { callGenericPopup, Popup, POPUP_TYPE, POPUP_RESULT } from '../st/popup';
 import { copyText, uuidv4 } from '../st/util';
 import { api, type OpenRouterModel, type Profile } from '../api';
-import { activeProfile, notify, persistSettings, refreshSession, saveSettings, useApp } from '../store';
+import { activeProfile, forgetServerSettings, notify, persistSettings, refreshSession, saveSettings, useApp } from '../store';
 import { t } from '../i18n';
 import { Select2, useVersion } from './kit';
 import { extensionEnabled } from '../st/extensions';
@@ -56,6 +56,8 @@ function profilePopup(profile: Profile) {
 
 function acceptKeys(settings: { profiles: Profile[] }) {
   if (!st.settings) return;
+  // the server's profiles changed outside a settings save (store.ts)
+  forgetServerSettings(['profiles', 'activeProfile']);
   st.settings.profiles = st.settings.profiles.map(p => {
     const saved = settings.profiles.find(x => x.id === p.id);
     return saved && sourceOf(saved).id === sourceOf(p).id ? { ...p, hasKey: saved.hasKey, keyId: saved.keyId, hasProxyPassword: saved.hasProxyPassword } : p;
@@ -66,6 +68,7 @@ function acceptKeys(settings: { profiles: Profile[] }) {
 function acceptProxySettings(settings: Awaited<ReturnType<typeof api.saveProxy>>) {
   if (!st.settings) return;
   st.settings.proxyPresets = settings.proxyPresets;
+  forgetServerSettings(['proxyPresets']);
   acceptKeys(settings);
   for (const p of st.settings.profiles) {
     const saved = settings.profiles.find(x => x.id === p.id);

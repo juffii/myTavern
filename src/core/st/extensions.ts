@@ -42,6 +42,9 @@ export interface ExtensionVersion {
   behind?: number;
 }
 
+/** The built-in extensions, under SillyTavern's names for the ones it has: what the page lists as system extensions and the server answers in /api/extensions/discover. */
+export const BUILTIN_EXTENSION_NAMES = ['expressions', 'stable-diffusion', 'attachments', 'quick-reply', 'regex', 'connection-manager', 'vectors', 'context-manager'] as const;
+
 export interface BuiltinRef {
   name: string;
   /** folder names (or repository names in `homePage`) of the extensions this port stands in for */

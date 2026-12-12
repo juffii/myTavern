@@ -1,6 +1,7 @@
 /**
  * Retention for a user's `backups` folder: copies older than KEEP_DAYS go, deleted items' included. Files not
- * named `<name>.<YYYY-MM-DD-HH><ext>` (`before-key-migration` and anything put there by hand) are never touched.
+ * named `<name>.<YYYY-MM-DD-HH><ext>` (`before-key-migration` and anything put there by hand) are never touched,
+ * nor the sync's and the import's folders (`sync`, `import`), which keep their files 30 days.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +25,8 @@ export function pruneBackups(root: string, now = Date.now()): string[] {
     for (const e of entries) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (dir !== root || e.name !== 'before-key-migration') walk(full);
+        // the sync's run folders and the import's copies keep 30 days by their own rule (sync/local.ts)
+        if (dir !== root || !['before-key-migration', 'sync', 'import'].includes(e.name)) walk(full);
         continue;
       }
       const m = e.isFile() && dir !== root ? STAMPED.exec(e.name) : null;

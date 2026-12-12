@@ -28,6 +28,8 @@ import { DEFAULT_WI_SETTINGS, type LoreBookRef } from '@core/worldinfo/scan';
 import type { PostProcessing } from '@core/prompt/postprocess';
 import { RegexPlacement, type Character, type CharacterSummary, type ChatFile, type ChatSummary, type Preset } from '@core/st/types';
 import { api, ChatBusyError, hasClosingSaves, onOtherPageWrite, trackClosingSave, type AppSettings, type Profile } from './api';
+import { WIRE_SETTINGS, toSTSettings } from '@core/st/settings-wire';
+import { setRequestCompressionConfig } from './st/request-compression';
 import type { LLMStreamEvent } from '@core/llm/types';
 import { chatBusy, ownChat, replyJob, replySaved, takeUpReply, watchGenerations } from './st/generations';
 import { st, extensionSettings, setOpenCharacter, syncCharacters, currentPersona } from './st/state';
@@ -55,6 +57,7 @@ import { setUserCacheRules } from '@core/context/cache-rules';
 import { offerRollback, type ChatVars } from './st/changes';
 import { capturedStream, previewCapture, TAB } from './st/tab-page';
 import { onLiveSettings } from './st/live';
+import { watchSync } from './st/sync-live';
 // asks before AI tool calls read or change cards, books and presets, run commands or change messages
 import './st/permissions';
 
@@ -111,6 +114,20 @@ const serverSettings = new Map<string, string | undefined>();
 function rememberServerSettings(values: Partial<AppSettings>): void {
   for (const [key, value] of Object.entries(values)) serverSettings.set(key, JSON.stringify(value));
 }
+/**
+ * The server changed these settings by a route of their own (a key added or selected changes the profiles):
+ * what this page remembered of them is no longer the server's, so its next save of them goes out even when it
+ * equals that. Otherwise putting a profile back as it was recorded would be taken for nothing to save.
+ */
+export function forgetServerSettings(keys: string[]): void {
+  for (const key of keys) serverSettings.delete(key);
+}
+/**
+ * ST's settings (core/st/settings-wire.ts): a save of any of them posts ST's whole settings object to
+ * /api/settings/save, as ST's page does at every save and whether or not anything changed. Extensions watch for
+ * that request (and wait for it after asking for a save); myTavern's other settings are saved by their own keys.
+ */
+const ST_SETTINGS = new Set<string>(WIRE_SETTINGS);
 /** Settings the server takes only whole (it rewrites them on the way in, or they are small): server/versioned.ts. */
 const WHOLE_SETTINGS = new Set(['version', 'profiles', 'activeProfile', 'proxyPresets', 'vectorKeyRefs', 'cacheRules']);
 /**
@@ -137,7 +154,9 @@ const flushSettings = debounce(() => {
     const patch: Partial<AppSettings> = {};
     const sent = new Map<string, string | undefined>();
     const changes: Record<string, { base: string; ops: PatchOp[] }> = {};
+    const whole = Object.keys(queued).filter(key => ST_SETTINGS.has(key));
     for (const [key, value] of Object.entries(queued)) {
+      if (ST_SETTINGS.has(key)) continue;
       const text = JSON.stringify(value);
       if (serverSettings.has(key) && serverSettings.get(key) === text) continue;
       const change = settingChange(key, serverSettings.get(key), text);
@@ -146,6 +165,8 @@ const flushSettings = debounce(() => {
       sent.set(key, text);
     }
     try {
+      // the settings as they are now: the live objects, which the queue only names
+      if (whole.length && st.settings) await api.saveSTSettings(JSON.stringify(toSTSettings(st.settings)));
       if (sent.size) {
         let saved: Awaited<ReturnType<typeof api.patchSettingChanges>> = null;
         if (Object.keys(changes).length) {
@@ -168,7 +189,7 @@ const flushSettings = debounce(() => {
     } catch (err) {
       settingsWriteError = err as Error;
       // the live objects again, as they are when the save is retried
-      pending = { ...Object.fromEntries([...sent.keys()].map(key => [key, (queued as any)[key]])), ...pending };
+      pending = { ...Object.fromEntries([...whole, ...sent.keys()].map(key => [key, (queued as any)[key]])), ...pending };
       notify('error', t`Could not save settings: ${(err as Error).message}`);
     }
     for (const w of waiters) w();
@@ -1037,6 +1058,7 @@ export async function boot(): Promise<void> {
     const [b] = await Promise.all([bootstrap, loadLocale()]);
     applyLocale();
     st.boot = b;
+    setRequestCompressionConfig(b.requestCompression);
     // who is signed in, before anything reads a user's keys in this browser (account.ts), and ST's user.js
     initAccount(b.account);
     initUserControls(b.account);
@@ -1090,6 +1112,8 @@ export async function boot(): Promise<void> {
     onOtherPageWrite(w => void (async () => {
       if (await (await import('./st/data')).otherPageWrote(w)) await refreshSession({ reloadPreset: w.kind === 'preset' });
     })().catch(err => console.warn('[myTavern] a write in another page could not be taken in', err)));
+    // what a sync or a backup import changed on the server: chats, the card list, … (st/sync-live.ts)
+    watchSync();
     await eventSource.emit(event_types.APP_INITIALIZED);
     await eventSource.emit(event_types.APP_READY);
 

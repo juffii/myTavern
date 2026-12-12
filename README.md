@@ -32,6 +32,7 @@ myTavern 是一个运行在自己电脑上的角色扮演前端。它使用和 S
 - **看得见的上下文。** 上下文占用、用量与费用统计、上下文压缩，以及提示词缓存的命中预测。
 - **独立运行，随处访问。** 不需要安装 ST；本机装有 ST 时直接显示它的角色卡、世界书和预设，并且不改动 ST 的文件。设置密码后可以从手机或其他电脑访问。
 - **多人共用。** 开启用户账户后，每个人登录自己的账户，各有自己的角色卡、聊天、设置和 API 密钥，账户格式与 ST 的相同。
+- **备份与同步。** 一键下载或导入整个账户的备份（也能导入 ST 的用户备份），并与另一台 myTavern 或加密的 S3 存储桶双向同步，同步覆盖的文件保留 30 天，可以撤销。
 
 ## 快速开始
 
@@ -67,7 +68,7 @@ Windows 下可以直接双击 `Start.bat`：它会安装缺少的依赖，在程
 | [智能体](https://jyf050709.github.io/myTavern/agent/overview) | 工具调用、权限、撤销工具改动、本机文件与命令、预览与工作台、后台生成 |
 | [Lyra](https://jyf050709.github.io/myTavern/lyra/overview) | 认识 Lyra、用 Lyra 写卡与改卡、试玩与检查 |
 | [扩展](https://jyf050709.github.io/myTavern/extensions/installing) | 安装与管理扩展、酒馆助手与提示词模板、角色表情、向量存储与 Data Bank、图像生成、上下文管理、提示词缓存、服务器插件 |
-| [部署与管理](https://jyf050709.github.io/myTavern/admin/configuration) | config.json、数据与备份、远程访问、用户账户 |
+| [部署与管理](https://jyf050709.github.io/myTavern/admin/configuration) | config.json、数据与备份、远程访问、用户账户、备份与同步 |
 | [开发](https://jyf050709.github.io/myTavern/dev/compatibility) | 兼容范围、注册 AI 工具、参与开发 |
 
 文档的源文件在 [docs/](docs/)，是一个 VitePress 站点。

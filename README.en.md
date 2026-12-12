@@ -32,6 +32,7 @@ myTavern is a roleplay frontend that runs on your own computer. It uses the same
 - **A context you can see.** Context usage, usage and cost statistics, context compaction, and a prediction of prompt-cache hits.
 - **Standalone, reachable anywhere.** ST is not required. When ST is installed on the same computer, its character cards, worldbooks and presets show up directly, and ST's files are never changed. With a password set, myTavern can be used from a phone or another computer.
 - **Shared by several people.** With user accounts on, each person signs in to an account of their own with their own character cards, chats, settings and API keys, in ST's account format.
+- **Backup and sync.** Download or import a backup of a whole account (ST's user backups import too), and sync it both ways with another myTavern or an encrypted S3 bucket; what a sync overwrites is kept for 30 days, and a sync can be undone.
 
 ## Quick start
 
@@ -67,7 +68,7 @@ The full documentation is at <https://jyf050709.github.io/myTavern/en/>, with th
 | [Agent](https://jyf050709.github.io/myTavern/en/agent/overview) | Tool calls, permissions, undoing tool changes, files and commands on this computer, previews and the workbench, background generation |
 | [Lyra](https://jyf050709.github.io/myTavern/en/lyra/overview) | Meet Lyra, writing and editing cards with Lyra, play-testing and checking |
 | [Extensions](https://jyf050709.github.io/myTavern/en/extensions/installing) | Installing and managing extensions, Tavern Helper and Prompt Template, character expressions, vector storage and Data Bank, image generation, Context Manager, prompt caching, server plugins |
-| [Administration](https://jyf050709.github.io/myTavern/en/admin/configuration) | config.json, data and backups, remote access, user accounts |
+| [Administration](https://jyf050709.github.io/myTavern/en/admin/configuration) | config.json, data and backups, remote access, user accounts, backup and sync |
 | [Development](https://jyf050709.github.io/myTavern/en/dev/compatibility) | Compatibility, registering AI tools, contributing |
 
 The sources are in [docs/](docs/), a VitePress site.

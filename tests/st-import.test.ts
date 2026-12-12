@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySTImport, planSTImport } from '../src/server/st-import';
+import { applySTImport, customSourceParameters, planSTImport } from '../src/server/st-import';
 
 /** A SillyTavern settings.json and secrets.json, made up for the test. */
 const settings = {
@@ -73,5 +73,26 @@ describe('re-import from SillyTavern', () => {
     const { profiles, secrets: values } = applySTImport(planSTImport(settings, [], []), {});
     expect(values).toEqual({ [Object.keys(values)[0]]: 'proxypass' });
     expect(profiles[0].keyRef).toBeUndefined();
+  });
+});
+
+describe("a request to ST's Custom source", () => {
+  it('takes additional headers and body parameters as JSON or YAML text, as ST merges them', () => {
+    expect(customSourceParameters({
+      custom_include_headers: JSON.stringify({ Authorization: 'Bearer k', 'X-Count': 2, nested: { no: 1 }, empty: null }),
+      custom_include_body: JSON.stringify({ enable_thinking: false, extra: { a: 1 } }),
+      custom_exclude_body: JSON.stringify(['temperature', 'top_p']),
+    })).toEqual({ extraHeaders: { Authorization: 'Bearer k', 'X-Count': '2' }, extraBody: { enable_thinking: false, extra: { a: 1 } }, excludeBody: ['temperature', 'top_p'] });
+    expect(customSourceParameters({
+      custom_include_headers: 'Authorization: Bearer k\nX-Probe: yes',
+      custom_include_body: '- top_k: 5\n- seed: 7\n- skipped',
+      custom_exclude_body: '- temperature',
+    })).toEqual({ extraHeaders: { Authorization: 'Bearer k', 'X-Probe': 'yes' }, extraBody: { top_k: 5, seed: 7 }, excludeBody: ['temperature'] });
+  });
+  it('leaves out the keys of an object or one name, and nothing for text that does not parse', () => {
+    expect(customSourceParameters({ custom_exclude_body: 'temperature: 1\ntop_p: 1' }).excludeBody).toEqual(['temperature', 'top_p']);
+    expect(customSourceParameters({ custom_exclude_body: 'temperature' }).excludeBody).toEqual(['temperature']);
+    expect(customSourceParameters({ custom_include_headers: '{ not: [closed', custom_include_body: 5, custom_exclude_body: '' })).toEqual({ extraHeaders: {}, extraBody: {}, excludeBody: [] });
+    expect(customSourceParameters({})).toEqual({ extraHeaders: {}, extraBody: {}, excludeBody: [] });
   });
 });

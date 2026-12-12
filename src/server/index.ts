@@ -25,10 +25,12 @@ import { type AppSettings } from './settings';
 import { readCardFromPng, writeCardToPng } from './png';
 import { normalizeCard } from '../core/st/card';
 import { humanizedDateTime } from '../core/st/chat';
-import { charaFormatData, flattenChubChat, formFields, importJsonChat, isChatHeader } from './st-characters';
+import { get as lodashGet, isPlainObject } from 'lodash-es';
+import { FORBIDDEN_FILE_NAME, charaFormatData, duplicateCardName, flattenChubChat, forbiddenFileName, formFields, getCharaCardV2, importJsonChat, isChatHeader, mergeCard, unsetPrivateFields } from './st-characters';
+import { chatInfo, formatBytes, integrityRefusal, searchChats } from './st-chats';
 import { cardFormat, importCardFile } from './card-import';
 import { ContentError, importFromUrl, importFromUuid } from './content-import';
-import { streamOpenAI, listOpenAIModels } from './llm/openai';
+import { streamOpenAI, listOpenAIModels, withExtraHeaders } from './llm/openai';
 import { streamAnthropic, listAnthropicModels } from './llm/anthropic';
 import { streamGemini, listGeminiModels } from './llm/gemini';
 import { COMPLETION_SOURCES, inlineProfile, normalizeEndpoint, sourceOf, type InlineConnection } from '../core/llm/connections';
@@ -48,13 +50,16 @@ import { normalizeUserCacheRules } from '../core/context/cache-user-rules';
 import { UsageCollector } from '../core/context/usage';
 import { registerVectorRoutes } from './vectors';
 import { foldersOf } from '../core/worldinfo/folders';
-import { ExtensionError, deleteExtension, discoverExtensions, extensionVersion, installExtension, stExtensionVersion, stModuleShim, updateExtension } from './extensions';
-import { stLibBundle, stModelCatalog, stVersion } from './st';
+import mime from 'mime-types';
+import { BUILTIN_EXTENSION_NAMES } from '../core/st/extensions';
+import { fromSTSettings, parseBytes, toSTSettings, type RequestCompression } from '../core/st/settings-wire';
+import { ExtensionError, deleteExtension, discoverExtensions, extensionBranches, extensionVersion, installExtension, moveExtension, stExtensionVersion, stModuleShim, switchExtensionBranch, updateExtension } from './extensions';
+import { stDefaultPreset, stLibBundle, stModelCatalog, stVersion } from './st';
 import { spriteRoutes } from './sprites';
 import { startBackupPruning } from './backups';
 import { HeadlessBrowser } from './browser';
 import { registerGenerationRoutes } from './generations';
-import type { JobSpec } from '../core/generation-job';
+import { jobKey, type JobSpec } from '../core/generation-job';
 import { PAGE_HEADER, registerLiveRoutes } from './live';
 import { applySettingChanges, cardFile, fileVersion, patchDoc, presetFile, savedVersion, settingHashes, worldFile, type PatchAnswer } from './versioned';
 import { batchCards, cardBatchLines, ndjsonResponse } from './card-batch';
@@ -62,14 +67,21 @@ import { attachPreviewSockets, registerPreviewRedirect, registerPreviewRoutes } 
 import { ServerPlugins } from './plugins';
 import express from 'express';
 import { mountSTSecrets } from './st-secrets';
+import { registerSTRoutes } from './st-routes';
+import { removeMetadata, renameMetadata } from './image-metadata';
 import { MigrationError, moveToUserFolder } from './user-migration';
-import { DEFAULT_USER_HANDLE, closeUser, currentUser, forward, initUsers, openUser, openedUser, openedUsers, userByToken } from './user-context';
+import { DEFAULT_USER_HANDLE, closeUser, currentUser, forward, initUsers, openUser, openedUser, openedUsers, requestUser, userByToken } from './user-context';
 import { HANDLE, UserStore, getCookieSecret, normalizeIp, basicCredentials, verifySecuritySettings } from './users';
 import { basicAuthMiddleware, basicAuthPasses, liveTag, loginWall, rawRequestUser, registerAccountRoutes, registerPublicAccountRoutes, sessionMiddleware, tokenUser, userMiddleware, type AccountsDeps } from './accounts';
 import { UsageLedger } from './usage';
-import { applySTImport, planSTImport } from './st-import';
+import { applySTImport, customSourceParameters, planSTImport } from './st-import';
 import { createImageGenerationRouter } from './image-generation';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
+import { initPrivateAddressFilter } from './private-address';
+import { StorageMeter, quotaBytes, quotaMiddleware, quotaRefusal } from './quota';
+import { configureSync, startSyncForUsers } from './sync/manager';
+import { registerSyncRemoteRoutes, registerSyncRoutes } from './sync/routes';
+import { setStorageHooks } from './sync/quota';
 
 const config = loadConfig();
 // before anything opens a file in the data folder: an earlier version's data moves into the default user's folder
@@ -99,6 +111,12 @@ const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
     process.exit(1);
   }
 }
+// ST's private request filter (private-address.ts), before anything is fetched: with accounts, a user who is not an
+// admin always goes through it
+initPrivateAddressFilter({
+  config: config.privateAddressWhitelist, accounts, listen: !LOOPBACK_HOSTS.includes(config.host),
+  restricted: () => { const user = requestUser(); return accounts && !!user && !user.profile.admin; },
+});
 // the headless browser of the previews' screenshots (browser.ts), which every user's previews share
 const browser = new HeadlessBrowser({ dataDir: config.dataDir, auth: config.auth });
 initUsers({ config, browser, accounts });
@@ -122,6 +140,8 @@ const userHandles = async (): Promise<string[]> => (accounts
   ? (await userStore.handles()).filter(h => HANDLE.test(h) && fs.existsSync(path.join(config.dataDir, h)))
   : openedUsers().map(u => u.handle));
 startBackupPruning(async () => (await userHandles()).map(h => path.join(config.dataDir, h, 'backups')));
+// the users whose automatic sync is on: their contexts open now, so its timers run before they come back
+void startSyncForUsers(userHandles, openUser, config.dataDir);
 /** ST's global third-party extensions: every user has them, after the user's own of the same name */
 const globalExtensionsDir = path.join(config.dataDir, '_extensions');
 fs.mkdirSync(globalExtensionsDir, { recursive: true });
@@ -168,6 +188,9 @@ app.onError((err, c) => {
 const webDir = path.resolve(process.env.MYTAVERN_WEB_DIR || 'dist/web');
 const publicDir = path.resolve('public');
 const isFile = (full: string | null) => { try { return !!full && fs.statSync(full).isFile(); } catch { return false; } };
+/** each user's storage usage, for the quotas (quota.ts) */
+const meter = new StorageMeter(config.dataDir);
+const quotaDeps = { accounts, store: userStore, meter };
 /** What the accounts work with (accounts.ts). */
 const accountsDeps: AccountsDeps = {
   config,
@@ -193,10 +216,24 @@ const accountsDeps: AccountsDeps = {
     if (/(^|\/)index\.html$/i.test(rel)) return false;
     return [webDir, publicDir].some(base => isFile(resolveUnder(base, rel)));
   },
+  meter,
 };
 /** Whether the request's user may do what only admins may with accounts (everyone may without them). */
 const isAdmin = () => !accounts || !!currentUser().profile.admin;
 const ADMINS_ONLY = 'Only an admin may do this';
+// backup sync (sync/): the routes another myTavern calls with a pairing's key come before the site password and
+// the login wall, which that key stands in for (it opens nothing else); the quotas are the accounts' (quota.ts)
+const syncRouteDeps = { config, accounts, store: userStore, openUser, listenPort: () => (server.address() as import('node:net').AddressInfo | null)?.port ?? config.port };
+configureSync({ accounts, allowPrivateAddressesForUsers: config.sync.allowPrivateAddressesForUsers, isAdmin: async handle => !!(await userStore.get(handle))?.admin });
+setStorageHooks({
+  room: async user => {
+    if (!accounts) return null;
+    const quota = quotaBytes(await userStore.get(user.handle), (await userStore.signInSettings()).defaultQuotaMb);
+    return quota ? quota - (await meter.measure(user.handle)) : null;
+  },
+  changed: user => void meter.measure(user.handle).catch(() => {}),
+});
+registerSyncRemoteRoutes(app, syncRouteDeps);
 // ST's basicAuthMode: one password for the UI and the API (the browser remembers it for the whole site, frames
 // included), or each user's own with perUserBasicAuth
 if (config.auth) app.use('*', basicAuthMiddleware(accountsDeps));
@@ -206,6 +243,36 @@ const gzip = compress({ encoding: 'gzip' });
 // nor a port preview's (preview.ts), which may stream
 app.use('*', (c, next) => (c.req.path.startsWith('/api/plugins/') || c.req.path.startsWith('/preview/port/') || IMAGE_GENERATION_PATHS.test(c.req.path) ? next() : gzip(c, next)));
 registerPreviewRedirect(app);
+
+/**
+ * ST's request compression (config.json performance.requestCompression): the page gzips the large bodies it
+ * saves, and every route reads such a body as what it holds. ST's body limit (500 MB) holds for what comes out.
+ */
+const requestCompression: RequestCompression = {
+  enabled: config.performance.requestCompression.enabled,
+  minPayloadSize: parseBytes(config.performance.requestCompression.minPayloadSize, 256 * 1024),
+  maxPayloadSize: parseBytes(config.performance.requestCompression.maxPayloadSize, 8 * 1024 * 1024),
+  timeout: config.performance.requestCompression.timeout,
+};
+const MAX_INFLATED_BODY = 500 * 1024 * 1024;
+app.use('*', async (c, next) => {
+  const body = c.req.header('content-encoding')?.trim().toLowerCase() === 'gzip' ? c.req.raw.body : null;
+  if (body) {
+    let size = 0;
+    const limit = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength;
+        if (size > MAX_INFLATED_BODY) controller.error(new Error('request entity too large'));
+        else controller.enqueue(chunk);
+      },
+    });
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+    c.req.raw = new Request(c.req.url, { method: c.req.method, headers, body: body.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>).pipeThrough(limit), duplex: 'half' } as RequestInit);
+  }
+  await next();
+});
 
 // only accept requests from the UI itself (blocks cross-site requests from other origins)
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -233,7 +300,16 @@ app.use('*', userMiddleware(accountsDeps));
 registerPublicAccountRoutes(app, accountsDeps);
 app.get('/csrf-token', c => c.json({ token: 'disabled' }));
 app.use('*', loginWall(accountsDeps));
+// a user at its storage quota is refused what adds data (quota.ts)
+app.use('*', quotaMiddleware(quotaDeps));
 registerAccountRoutes(app, accountsDeps);
+// the backup and sync panel (sync/routes.ts); after it, a request that changed something starts the automatic
+// sync's wait (sync/manager.ts touched)
+registerSyncRoutes(app, syncRouteDeps);
+app.use('/api/*', async (c, next) => {
+  await next();
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.res.status < 400) currentUser().sync.touched();
+});
 
 // what one page changed, for the others (live.ts): before the routes, to see the settings changes
 registerLiveRoutes(app, live, liveTag);
@@ -381,7 +457,17 @@ async function jsonFromFile(c: Context, file: string | null, read: () => Promise
 }
 
 /** Mount a directory at a URL prefix (ST-compatible paths). */
-function mount(prefix: string, dirs: () => string[], cache?: string) {
+/**
+ * `res` with the headers `set` (a value added to one it has when `append`). Made anew: headers changed on a
+ * response after it was made are lost when the compression wraps it, as the server adapter copies the ones it
+ * was made with.
+ */
+function withHeaders(res: Response, set: Record<string, string>, append = false): Response {
+  const headers = new Headers(res.headers);
+  for (const [name, value] of Object.entries(set)) (append ? headers.append(name, value) : headers.set(name, value));
+  return new Response(res.body, { status: res.status, headers });
+}
+function mount(prefix: string, dirs: () => string[], cache?: string, keptPerUser = false) {
   const urlPrefix = prefix.split('/').map(encodeURIComponent).join('/');
   // the router matches the decoded path ("/User Avatars/…" for a request of "/User%20Avatars/…"): a prefix
   // with a space is registered as it is written, and as it is encoded for a router that does not decode
@@ -389,8 +475,10 @@ function mount(prefix: string, dirs: () => string[], cache?: string) {
     const rel = decodeURIComponent(new URL(c.req.url).pathname).slice(prefix.length);
     for (const d of dirs()) {
       if (!d) continue;
-      const res = await sendFile(c, resolveUnder(d, rel), userCacheControl(cache ?? 'max-age=300'), undefined, userSalt());
-      if (res) return res;
+      // keptPerUser: a browser may keep the file without asking again also with accounts, for the session that got it
+      const kept = keptPerUser && accounts && cache !== 'no-cache';
+      const res = await sendFile(c, resolveUnder(d, rel), kept ? `private, ${cache}` : userCacheControl(cache ?? 'max-age=300'), undefined, userSalt());
+      if (res) return kept ? withHeaders(res, { Vary: 'Cookie' }, true) : res;
     }
     // Missing extension scripts must never become the SPA's index.html.
     return c.notFound();
@@ -398,7 +486,32 @@ function mount(prefix: string, dirs: () => string[], cache?: string) {
 }
 
 // third-party extensions, independent of SillyTavern's extension folders: the user's own, then the global ones (as ST serves them)
-mount('/scripts/extensions/third-party', () => [currentUser().extensionsDir, globalExtensionsDir], 'no-cache');
+// A browser keeps their files for extensions.cacheSeconds, and for a day after that shows what it kept while it
+// asks again in the background: an extension of hundreds of files otherwise costs a remote link a request for each
+// at every load. What changes them through this server makes the browser that asked forget what it kept.
+const EXTENSION_CACHE = config.extensions.cacheSeconds > 0 ? `max-age=${config.extensions.cacheSeconds}, stale-while-revalidate=86400` : 'no-cache';
+mount('/scripts/extensions/third-party', () => [currentUser().extensionsDir, globalExtensionsDir], EXTENSION_CACHE, true);
+/** Clear-Site-Data for the browser's kept files (not its storage): it needs HTTPS or localhost, and is ignored elsewhere. */
+const forgetKeptFiles = (c: Context) => { if (EXTENSION_CACHE !== 'no-cache') c.res = withHeaders(c.res, { 'Clear-Site-Data': '"cache"' }); };
+// an extension updated (when the update brought something), deleted, moved or switched to another branch
+app.use('/api/extensions/*', async (c, next) => {
+  await next();
+  if (c.req.method === 'GET' || c.res.status >= 400) return;
+  const action = c.req.method === 'DELETE' ? 'delete' : c.req.path.split('/').pop();
+  if (!['update', 'delete', 'switch', 'move'].includes(action ?? '')) return;
+  if (action === 'update' && (await c.res.clone().json().catch(() => null) as { isUpToDate?: boolean } | null)?.isUpToDate === true) return;
+  forgetKeptFiles(c);
+});
+// a file of an extension written, moved, copied or deleted through the file routes (an assistant editing an extension)
+app.use('/api/files/*', async (c, next) => {
+  const changes = ['PUT', 'POST', 'DELETE'].includes(c.req.method) && /^\/api\/files(\/(write|move|copy))?$/.test(c.req.path);
+  const body = changes && c.req.method === 'POST' ? await c.req.raw.clone().json().catch(() => null) as Record<string, unknown> | null : null;
+  await next();
+  if (!changes || c.res.status >= 400) return;
+  const paths = [c.req.query('path'), ...Object.values(body ?? {})].filter((p): p is string => typeof p === 'string' && !!p);
+  const roots = [currentUser().extensionsDir, globalExtensionsDir].filter(Boolean).map(dir => slashPath(path.resolve(dir)));
+  if (paths.some(p => roots.some(root => isWithin(slashPath(path.resolve(p)), root)))) forgetKeptFiles(c);
+});
 const LARGE_SHIM = 200_000;
 const brotliCompress = promisify(zlibBrotliCompress);
 /** by ETag: the two forms of the library bundle */
@@ -447,6 +560,8 @@ mount('/backgrounds', () => [library.dir('backgrounds')], 'max-age=3600');
 // ST's res.sendFile default: asked about on every load (304 when unchanged), since these files get overwritten
 mount('/user/images', () => [library.dir(path.join('user', 'images'))], 'public, max-age=0');
 mount('/user/files', () => [library.dir(path.join('user', 'files'))], 'public, max-age=0');
+// ST's assets (st-assets.ts): music, sounds and models in the user's assets folder
+mount('/assets', () => [library.dir('assets')]);
 
 // card art is often several MB; lists and chat show it small, so send a resized copy (cached on disk). The
 // cache is the server's: a copy is named by its image's full path, so two users' images never share one
@@ -622,7 +737,9 @@ app.post('/api/backends/chat-completions/status', async c => {
       const models = await listGeminiModels({ id: '', name: '', provider: 'gemini', source: 'makersuite', baseUrl: url, model: '' }, key);
       return c.json({ data: models.map(id => ({ id })) });
     }
-    const res = await fetch(`${url}/models`, { headers: { ...(endpointService(url) === 'opencode-go' ? opencodeHeaders() : {}), ...(key ? { Authorization: `Bearer ${key}` } : {}) } });
+    // ST: the Custom source's additional headers go to its model list too, over the key
+    const extra = body?.chat_completion_source === 'custom' ? customSourceParameters(body).extraHeaders : {};
+    const res = await fetch(`${url}/models`, { headers: withExtraHeaders({ ...(endpointService(url) === 'opencode-go' ? opencodeHeaders() : {}), ...(key ? { Authorization: `Bearer ${key}` } : {}) }, extra) });
     if (!res.ok) return c.json({ error: true, message: `${res.status}`, data: [] });
     const j: any = await res.json();
     return c.json({ ...j, data: j.data ?? (j.models ?? []).map((m: any) => ({ id: m.id ?? m.name })) });
@@ -644,11 +761,42 @@ app.post('/api/worldinfo/get', async c => {
   return c.json(w ?? {});
 });
 app.post('/api/worldinfo/edit', async c => {
-  const { name, data } = await c.req.json<{ name: string; data: any }>();
+  const { name, data } = await c.req.json<{ name?: string; data?: any }>().catch(() => ({} as { name?: string; data?: any }));
+  if (!name) return c.text('World file must have a name', 400);
+  if (!data || typeof data !== 'object' || !('entries' in data)) return c.text('Is not a valid world info file', 400);
   await library.saveWorld(name, data);
   return c.json({ ok: true });
 });
 app.post('/api/worldinfo/list', async c => c.json((await library.listWorlds()).map(n => ({ file_id: n, name: n }))));
+// ST's delete ({ name }; a book that is not there is ST's 500) and import (the file in the form's `avatar`, or its
+// converted text in `convertedData`, saved under the file's name)
+app.post('/api/worldinfo/delete', async c => {
+  const { name } = await c.req.json<{ name?: unknown }>().catch(() => ({ name: undefined }));
+  if (!name) return c.body(null, 400);
+  const fileName = sanitizeFilenamePackage(`${name}.json`);
+  const world = fileName.replace(/\.json$/, '');
+  if (!world || !library.worldFile(world)) return c.text(`World info file ${fileName} doesn't exist.`, 500);
+  await library.deleteWorld(world);
+  return c.text('OK');
+});
+app.post('/api/worldinfo/import', async c => {
+  const form = await c.req.parseBody();
+  const upload = form.avatar;
+  const buf = await formFile(upload);
+  if (!buf) return c.body(null, 400);
+  const name = path.parse(sanitizeFilenamePackage((upload as File).name ?? '')).name;
+  const text = typeof form.convertedData === 'string' && form.convertedData ? form.convertedData : buf.toString('utf8');
+  let book: any;
+  try {
+    book = JSON.parse(text);
+    if (!('entries' in book)) throw new Error('File must contain a world info entries list');
+  } catch {
+    return c.text('Is not a valid world info file', 400);
+  }
+  if (!name) return c.text('World file must have a name', 400);
+  await library.saveWorld(name, book);
+  return c.json({ name });
+});
 // ST's character endpoints (src/endpoints/characters.js processCharacter): each card in full, or shallow
 // under performance.lazyLoadCharacters as there; /get always in full
 const lazyCharacters = config.performance.lazyLoadCharacters;
@@ -726,13 +874,6 @@ app.post('/api/chats/group/import', async c => {
     return c.json({ error: true });
   }
 });
-/** ST's formatBytes (the `bytes` package): 512B, 1.5KB, 2MB. */
-const formatBytes = (n: number): string => {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return `${Number(n.toFixed(2))}${units[i]}`;
-};
 // ST's chat list of a character: { file_name, file_id } with `simple`, else ST's chat info fields
 app.post('/api/characters/chats', async c => {
   const { avatar_url, simple } = await c.req.json<{ avatar_url?: string; simple?: boolean }>();
@@ -747,7 +888,12 @@ app.post('/api/chats/group/get', async c => {
   const { id } = await c.req.json<{ id?: string }>();
   if (!id) return c.json({ error: 'id required' }, 400);
   const group = (await library.listGroups()).find(g => g.chats.includes(String(id)));
-  if (!group) return c.json([]);
+  if (!group) {
+    // a chat file no group lists (ST's /group/save writes one by its name): its lines as they are, as ST reads it
+    const file = library.groupChatFile(sanitizeFilenamePackage(`${id}.jsonl`).replace(/\.jsonl$/, ''));
+    const text = await fsp.readFile(file, 'utf8').catch(() => '');
+    return c.json(text.split('\n').map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean));
+  }
   try {
     const { header, messages } = await library.readGroupChat(group.id, String(id));
     return c.json([header, ...messages]);
@@ -756,12 +902,120 @@ app.post('/api/chats/group/get', async c => {
     throw err;
   }
 });
+// ST's chat save (src/endpoints/chats.js trySaveChat): a chat read with integrity id X is not saved over a file
+// whose header has another one ({ error: 'integrity' }, 400), unless `force` (the page asked the user)
 app.post('/api/chats/save', async c => {
-  const { avatar_url, file_name, chat } = await c.req.json<{ avatar_url?: string; file_name?: string; chat?: unknown }>();
+  const { avatar_url, file_name, chat, force } = await c.req.json<{ avatar_url?: string; file_name?: string; chat?: unknown; force?: unknown }>();
+  if (forbiddenFileName({ avatar_url }, 'avatar_url')) return c.body(null, 400);
   if (!avatar_url || !file_name) return c.json({ error: 'avatar_url and file_name required' }, 400);
   if (!Array.isArray(chat) || !chat.length) return c.json({ error: "The request's body.chat is not an array." }, 400);
+  const file = String(file_name).replace(/\.jsonl$/, '');
+  const refused = await integrityRefusal(chat, library.chatFile(String(avatar_url), file), force);
+  if (refused) return c.json(refused, 400);
   const [header, ...messages] = chat as [ChatHeader, ...ChatMessage[]];
-  await library.writeChat(String(avatar_url), String(file_name).replace(/\.jsonl$/, ''), header, messages, currentUser().chatBackupDir);
+  await library.writeChat(String(avatar_url), file, header, messages, currentUser().chatBackupDir);
+  return c.json({ ok: true });
+});
+/** The group whose chats include the chat file `id` (ST names a group chat by its file alone). */
+const groupOfChat = async (id: string) => (await library.listGroups()).find(g => g.chats.includes(id));
+// ST's group chat save: the chat file `id`, through its group when one has it (a chat no group lists is written
+// alone, as ST does)
+app.post('/api/chats/group/save', async c => {
+  const { id, chat, force } = await c.req.json<{ id?: unknown; chat?: unknown; force?: unknown }>().catch(() => ({} as { id?: unknown; chat?: unknown; force?: unknown }));
+  if (!id) return c.body(null, 400);
+  const file = sanitizeFilenamePackage(`${id}.jsonl`).replace(/\.jsonl$/, '');
+  if (!Array.isArray(chat)) return c.json({ error: "The request's body.chat is not an array." }, 400);
+  const refused = await integrityRefusal(chat, library.groupChatFile(file), force);
+  if (refused) return c.json(refused, 400);
+  const [header = { chat_metadata: {}, user_name: 'unused', character_name: 'unused' }, ...messages] = chat as [ChatHeader, ...ChatMessage[]];
+  const group = await groupOfChat(file);
+  if (group) await library.writeGroupChat(group.id, file, header, messages);
+  else await library.writeGroupChatFile(file, header, messages);
+  return c.json({ ok: true });
+});
+/** ST's chat file name from a request: sanitized, `.jsonl` added when it has no extension. */
+const stChatFileName = (name: unknown) => {
+  const file = String(name ?? '');
+  return sanitizeFilenamePackage(path.extname(file) ? file : `${file}.jsonl`);
+};
+app.post('/api/chats/delete', async c => {
+  const body = await c.req.json<{ avatar_url?: unknown; chatfile?: unknown }>().catch(() => ({} as { avatar_url?: unknown; chatfile?: unknown }));
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  const avatar = String(body.avatar_url ?? '');
+  const file = stChatFileName(body.chatfile).replace(/\.jsonl$/, '');
+  if (!avatar || !file || !fs.existsSync(library.chatFile(avatar, file))) {
+    console.error('The chat file was not deleted.');
+    return c.body(null, 400);
+  }
+  await library.deleteChat(avatar, file);
+  // a deleted chat's reply job goes with it, as with the page's own delete (generations.ts)
+  const job = generations.of(jobKey({ avatar, file }));
+  if (job) await generations.remove(job.id);
+  return c.json({ ok: true });
+});
+app.post('/api/chats/rename', async c => {
+  const body = await c.req.json<{ avatar_url?: unknown; original_file?: unknown; renamed_file?: unknown; is_group?: unknown }>().catch(() => null);
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  if (!body?.original_file || !body.renamed_file) return c.body(null, 400);
+  const from = sanitizeFilenamePackage(String(body.original_file)).replace(/\.jsonl$/, '');
+  const to = path.parse(sanitizeFilenamePackage(String(body.renamed_file))).name;
+  const avatar = String(body.avatar_url ?? '');
+  const fileOf = (name: string) => (body.is_group ? library.groupChatFile(name) : library.chatFile(avatar, name));
+  if (!from || !to || (!body.is_group && !avatar) || !fs.existsSync(fileOf(from)) || fs.existsSync(fileOf(to))) {
+    console.error('Either Source or Destination files are not available');
+    return c.json({ error: true }, 400);
+  }
+  if (!body.is_group) await library.renameChat(avatar, from, to);
+  else {
+    const group = await groupOfChat(from);
+    if (group) await library.renameGroupChat(group.id, from, to);
+    else await fsp.rename(fileOf(from), fileOf(to));
+  }
+  return c.json({ ok: true, sanitizedFileName: to });
+});
+// ST's chat search: a character's chats, or a group's (group_id), by the words of `query`
+app.post('/api/chats/search', async c => {
+  const body = await c.req.json<{ query?: unknown; avatar_url?: unknown; group_id?: unknown }>().catch(() => ({} as { query?: unknown; avatar_url?: unknown; group_id?: unknown }));
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  try {
+    let files: string[];
+    if (body.group_id) {
+      const group = (await library.listGroups()).find(g => g.id === body.group_id);
+      if (!group) return c.json([]);
+      files = group.chats.map(id => library.groupChatFile(id)).filter(file => fs.existsSync(file));
+    } else {
+      if (typeof body.avatar_url !== 'string') throw new TypeError('avatar_url is required');
+      const dir = library.chatDir(body.avatar_url);
+      if (!fs.existsSync(dir)) return c.json([]);
+      files = (await fsp.readdir(dir)).filter(file => path.extname(file) === '.jsonl').map(file => path.join(dir, file));
+    }
+    return c.json(await searchChats(files, body.query));
+  } catch (error) {
+    console.error('Chat search error:', error);
+    return c.json({ error: 'Search failed' }, 500);
+  }
+});
+app.post('/api/chats/group/info', async c => {
+  const { id } = await c.req.json<{ id?: unknown }>().catch(() => ({ id: undefined }));
+  if (!id) return c.body(null, 400);
+  return c.json(await chatInfo(library.groupChatFile(sanitizeFilenamePackage(`${id}.jsonl`).replace(/\.jsonl$/, ''))));
+});
+// ST's group chat delete: the file goes (the page has taken it out of its group first; a group that still lists
+// it is told too)
+app.post('/api/chats/group/delete', async c => {
+  const { id } = await c.req.json<{ id?: unknown }>().catch(() => ({ id: undefined }));
+  if (!id) return c.body(null, 400);
+  const file = sanitizeFilenamePackage(`${id}.jsonl`).replace(/\.jsonl$/, '');
+  if (!file || !fs.existsSync(library.groupChatFile(file))) {
+    console.error('The group chat file was not deleted.');
+    return c.body(null, 400);
+  }
+  const group = await groupOfChat(file);
+  if (group) {
+    await library.deleteGroupChat(group.id, file);
+    const job = generations.of(jobKey({ group: group.id, file }));
+    if (job) await generations.remove(job.id);
+  } else await library.deleteGroupChatFile(file);
   return c.json({ ok: true });
 });
 // files and images extensions store, served back under /user/files and /user/images
@@ -815,6 +1069,50 @@ app.post('/api/images/upload', async c => {
   await fsp.writeFile(path.join(dir, file), Buffer.from(image, 'base64'));
   return c.json({ path: `/${['user', 'images', folder, file].filter(Boolean).join('/')}` });
 });
+// ST's media listing (src/endpoints/images.js, getImages in src/util.js): the file names of one folder of
+// user/images by their MIME type, by name or by date, and the folders there
+const MEDIA_REQUEST_TYPE = { IMAGE: 0b001, VIDEO: 0b010, AUDIO: 0b100 };
+app.post('/api/images/list/:folder?', async c => {
+  try {
+    const body = await c.req.json<{ folder?: string; type?: number; sortField?: string; sortOrder?: string }>().catch(() => ({} as { folder?: string; type?: number; sortField?: string; sortOrder?: string }));
+    const inUrl = c.req.param('folder');
+    if (inUrl && body.folder) return c.json({ error: 'Folder specified in both URL and body' }, 400);
+    const folder = inUrl || body.folder;
+    if (!folder) return c.json({ error: 'No folder specified' }, 400);
+    const dir = path.join(library.dir(path.join('user', 'images')), sanitizeFileName(String(folder)));
+    const type = Number(body.type ?? MEDIA_REQUEST_TYPE.IMAGE);
+    await fsp.mkdir(dir, { recursive: true });
+    const files = (await fsp.readdir(dir, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name).filter(file => {
+      const fileType = mime.lookup(file);
+      if (!fileType) return false;
+      return Boolean((type & MEDIA_REQUEST_TYPE.IMAGE) && fileType.startsWith('image/'))
+        || Boolean((type & MEDIA_REQUEST_TYPE.VIDEO) && fileType.startsWith('video/'))
+        || Boolean((type & MEDIA_REQUEST_TYPE.AUDIO) && fileType.startsWith('audio/'));
+    });
+    const sort = body.sortField || 'date';
+    if (sort === 'name') files.sort(Intl.Collator().compare);
+    else if (sort === 'date') {
+      const mtimes = new Map<string, number>();
+      for (const file of files) mtimes.set(file, await fsp.stat(path.join(dir, file)).then(s => s.mtimeMs, err => { if (err?.code !== 'ENOENT') throw err; return 0; }));
+      files.sort((a, b) => mtimes.get(a)! - mtimes.get(b)!);
+    }
+    if ((body.sortOrder || 'asc') === 'desc') files.reverse();
+    return c.json(files);
+  } catch (err) {
+    console.error(err);
+    return c.json({ error: 'Unable to retrieve files' }, 500);
+  }
+});
+app.post('/api/images/folders', async c => {
+  try {
+    const dir = library.dir(path.join('user', 'images'));
+    await fsp.mkdir(dir, { recursive: true });
+    return c.json((await fsp.readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name));
+  } catch (err) {
+    console.error(err);
+    return c.json({ error: 'Unable to retrieve folders' }, 500);
+  }
+});
 // remove a stored image or file: `path` as the upload returned it, and only under that folder
 for (const [route, folder] of [['/api/images/delete', 'images'], ['/api/files/delete', 'files']] as const) {
   app.post(route, async c => {
@@ -835,35 +1133,106 @@ for (const [route, folder] of [['/api/images/delete', 'images'], ['/api/files/de
 }
 // ST's settings.json and the lists that come with it, rebuilt from myTavern's settings
 app.post('/api/settings/get', async c => {
-  const s = settings.data;
-  const wi = s.worldInfo;
   const presetNames = await library.listPresets();
   const presets = await Promise.all(presetNames.map(async name => JSON.stringify((await library.getPreset(name)) ?? {})));
-  const stSettings = {
-    username: s.personas.find(p => p.avatar === s.personaAvatar)?.name ?? 'User',
-    user_avatar: s.personaAvatar,
-    main_api: 'openai',
-    currentVersion: s.currentVersion,
-    power_user: s.powerUser,
-    extension_settings: s.extensionSettings,
-    tags: s.tags ?? [],
-    tag_map: s.tagMap ?? {},
-    world_info_settings: {
-      world_info: { globalSelect: s.globalLorebooks, charLore: s.charLore },
-      world_info_depth: wi.depth, world_info_min_activations: wi.minActivations, world_info_min_activations_depth_max: wi.minActivationsDepthMax,
-      world_info_budget: wi.budgetPercent, world_info_include_names: wi.includeNames, world_info_recursive: wi.recursive, world_info_overflow_alert: !!wi.overflowAlert,
-      world_info_case_sensitive: wi.caseSensitive, world_info_match_whole_words: wi.matchWholeWords, world_info_character_strategy: wi.characterStrategy,
-      world_info_budget_cap: wi.budgetCap, world_info_use_group_scoring: wi.useGroupScoring, world_info_max_recursion_steps: wi.maxRecursionSteps,
-    },
-  };
   return c.json({
-    settings: JSON.stringify(stSettings),
+    // ST's settings.json, of the settings myTavern keeps (core/st/settings-wire.ts): what /api/settings/save takes back
+    settings: JSON.stringify(toSTSettings(settings.data)),
     world_names: await library.listWorlds(),
     openai_settings: presets, openai_setting_names: presetNames,
     koboldai_settings: [], koboldai_setting_names: [], novelai_settings: [], novelai_setting_names: [], textgenerationwebui_presets: [], textgenerationwebui_preset_names: [],
     themes: [], movingUIPresets: [], quickReplyPresets: [], instruct: [], context: [], sysprompt: [], reasoning: [],
     enable_extensions: true, enable_extensions_auto_update: config.extensions.autoUpdate, enable_accounts: accounts,
+    request_compression: requestCompression,
   });
+});
+/**
+ * ST's settings save (src/endpoints/settings.js /save): the page's whole settings object, as ST's page sends it
+ * at every save. Of it the settings myTavern keeps are saved (core/st/settings-wire.ts); the app's other pages
+ * are told which of them changed. Answered { result: 'ok' }, and an error as ST answers it (with 200).
+ */
+app.post('/api/settings/save', async c => {
+  try {
+    saveSTSettings(await c.req.json(), c);
+    return c.json({ result: 'ok' });
+  } catch (err) {
+    console.error(err);
+    return c.json({ error: String((err as Error)?.message ?? err) });
+  }
+});
+/** Saves the settings myTavern keeps of ST's settings object `body`, and tells the app's other pages which changed. */
+function saveSTSettings(body: unknown, c: Context): void {
+  const before = settings.data as unknown as Record<string, unknown>;
+  const patch = fromSTSettings(body, settings.data) as Record<string, unknown>;
+  const changed = Object.keys(patch).filter(key => JSON.stringify(before[key]) !== JSON.stringify(patch[key]));
+  if (!changed.length) return;
+  settings.update(Object.fromEntries(changed.map(key => [key, patch[key]])) as Partial<AppSettings>);
+  live.publish('settings', { keys: changed }, c.req.header(PAGE_HEADER));
+}
+/**
+ * ST's settings snapshots (src/endpoints/settings.js): copies of the settings in the user's backups folder, named
+ * settings_<handle>_<time>.json as ST's, the newest 50 kept. A snapshot holds ST's settings object as
+ * /api/settings/get gives it, and restoring one saves it as /api/settings/save would, so a snapshot made by
+ * SillyTavern restores too; the settings ST's object does not carry stay as they are.
+ */
+const MAX_SETTINGS_SNAPSHOTS = 50;
+const snapshotPrefix = () => `settings_${currentUser().handle}_`;
+/** The file of the snapshot a request names: 400 for a name that is none of the user's, 404 for one that is gone. */
+async function snapshotFile(c: Context): Promise<string | Response> {
+  const name = (await c.req.json().catch(() => ({})) as { name?: unknown } | null)?.name;
+  if (typeof name === 'string' && sanitizeFilenamePackage(name) !== name) return c.body(null, 400);
+  if (typeof name !== 'string' || !name.startsWith(snapshotPrefix())) return c.json({ error: 'Invalid snapshot name' }, 400);
+  const file = path.join(currentUser().backupsDir, name);
+  return fs.existsSync(file) ? file : c.body(null, 404);
+}
+app.post('/api/settings/get-snapshots', async c => {
+  try {
+    const dir = currentUser().backupsDir;
+    const names = (await fsp.readdir(dir).catch(() => [] as string[])).filter(name => name.startsWith(snapshotPrefix()));
+    return c.json(await Promise.all(names.map(async name => {
+      const stat = await fsp.stat(path.join(dir, name));
+      return { date: stat.ctimeMs, name, size: stat.size };
+    })));
+  } catch (err) {
+    console.error(err);
+    return c.body(null, 500);
+  }
+});
+app.post('/api/settings/make-snapshot', async c => {
+  try {
+    const dir = currentUser().backupsDir;
+    await fsp.mkdir(dir, { recursive: true });
+    const now = new Date();
+    const two = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+    await fsp.writeFile(path.join(dir, `${snapshotPrefix()}${stamp}.json`), JSON.stringify(toSTSettings(settings.data), null, 4), 'utf8');
+    const kept = await Promise.all((await fsp.readdir(dir)).filter(name => name.startsWith(snapshotPrefix())).map(async name => ({ file: path.join(dir, name), time: (await fsp.stat(path.join(dir, name))).mtimeMs })));
+    for (const old of kept.sort((a, b) => b.time - a.time).slice(MAX_SETTINGS_SNAPSHOTS)) await fsp.unlink(old.file);
+    return c.body(null, 204);
+  } catch (err) {
+    console.error(err);
+    return c.body(null, 500);
+  }
+});
+app.post('/api/settings/load-snapshot', async c => {
+  try {
+    const file = await snapshotFile(c);
+    return typeof file === 'string' ? c.text(await fsp.readFile(file, 'utf8')) : file;
+  } catch (err) {
+    console.error(err);
+    return c.body(null, 500);
+  }
+});
+app.post('/api/settings/restore-snapshot', async c => {
+  try {
+    const file = await snapshotFile(c);
+    if (typeof file !== 'string') return file;
+    saveSTSettings(JSON.parse(await fsp.readFile(file, 'utf8')), c);
+    return c.body(null, 204);
+  } catch (err) {
+    console.error(err);
+    return c.body(null, 500);
+  }
 });
 // ST's "Import content from external URL" (content-import.ts): a character card or a lorebook from a site ST
 // knows, by link (importURL) or by ID (importUUID), or a direct link; the page imports the file it gets
@@ -1013,6 +1382,8 @@ app.get('/api/bootstrap', async c => taggedJson(c, async () => JSON.stringify({
     // without the cards: the page reads each on its own, or with lazy loading the ones it opens
     characters: await library.listCharacters({ shallow: lazyCharacters }),
     lazyLoadCharacters: lazyCharacters,
+    // config.json performance.requestCompression (ST's request_compression): whether the page gzips its settings saves
+    requestCompression,
     // config.json extensions.autoUpdate (ST's): third-party extensions are updated when the followed ST version changes
     enableExtensionsAutoUpdate: config.extensions.autoUpdate,
     startupModules: await readStartupModules(),
@@ -1033,9 +1404,12 @@ app.post('/api/characters/batch', async c => {
   if (!Array.isArray(cards)) return c.json(cards, 400);
   return ndjsonResponse(cardBatchLines(currentUser().library, userCode(), cards), c.req.header('accept-encoding'));
 });
-app.post('/api/characters/:avatar/rename', async c => {
-  const avatar = c.req.param('avatar'), { name, chats = false } = await c.req.json();
-  const next = await library.renameCharacter(avatar, String(name), !!chats);
+/**
+ * Rename a card (its file follows its name, `chats`: its messages' names too), and what names it in the settings
+ * (variables, Quick Reply links, tags, trusted scripts, persona links, character lorebooks). Returns its new file.
+ */
+async function renameCharacterEverywhere(avatar: string, name: string, chats: boolean): Promise<string> {
+  const next = await library.renameCharacter(avatar, name, chats);
   if (next !== avatar) {
     const data = settings.data;
     const moveKey = (map: Record<string, any> | undefined) => { if (map?.[avatar] !== undefined) { map[next] = map[avatar]; delete map[avatar]; } };
@@ -1045,6 +1419,11 @@ app.post('/api/characters/:avatar/rename', async c => {
     data.charLore = data.charLore.map(link => link.name === avatar.replace(/\.[^.]+$/, '') ? { ...link, name: next.replace(/\.[^.]+$/, '') } : link);
     settings.update({ characterVars: data.characterVars, extensionSettings: data.extensionSettings, tagMap: data.tagMap, trustedScripts: data.trustedScripts, allowedRegex: data.allowedRegex, personas: data.personas, charLore: data.charLore });
   }
+  return next;
+}
+app.post('/api/characters/:avatar/rename', async c => {
+  const { name, chats = false } = await c.req.json();
+  const next = await renameCharacterEverywhere(c.req.param('avatar'), String(name), !!chats);
   return c.json({ avatar: next, settings: await settings.publicView() });
 });
 
@@ -1056,6 +1435,48 @@ app.post('/api/groups', async c => {
 });
 app.put('/api/groups/:id', async c => { const group = { ...(await c.req.json()), id: c.req.param('id') }; await library.saveGroup(group); return c.json(group); });
 app.delete('/api/groups/:id', async c => { await library.deleteGroup(c.req.param('id'), c.req.query('chats') !== '0'); return c.json({ ok: true }); });
+// ST's group endpoints (src/endpoints/groups.js), over the same group files: /all with ST's dates and chat sizes;
+// /create with ST's fields and a time-based id; /edit writes the group as sent; /delete takes its chats along
+app.post('/api/groups/all', async c => c.json(await library.stGroups()));
+/** ST warnOnGroupMetadata: the old group-level chat metadata keys are dropped (each chat's header has its own). */
+const dropGroupMetadata = (group: Record<string, unknown>) => {
+  for (const key of ['chat_metadata', 'past_metadata']) {
+    if (Object.hasOwn(group, key)) {
+      console.warn(`Group JSON data for "${group.id}" contains deprecated key "${key}".`);
+      delete group[key];
+    }
+  }
+};
+app.post('/api/groups/create', async c => {
+  const body = await c.req.json<Record<string, any>>().catch(() => null);
+  if (!body || typeof body !== 'object') return c.body(null, 400);
+  dropGroupMetadata(body);
+  const id = String(Date.now());
+  const group = {
+    id, name: body.name ?? 'New Group', members: body.members ?? [], avatar_url: body.avatar_url, allow_self_responses: !!body.allow_self_responses,
+    activation_strategy: body.activation_strategy ?? 0, generation_mode: body.generation_mode ?? 0, disabled_members: body.disabled_members ?? [], fav: body.fav,
+    chat_id: body.chat_id ?? id, chats: body.chats ?? [id], auto_mode_delay: body.auto_mode_delay ?? 5,
+    generation_mode_join_prefix: body.generation_mode_join_prefix ?? '', generation_mode_join_suffix: body.generation_mode_join_suffix ?? '',
+  };
+  await library.saveGroup(group as any);
+  return c.json(group);
+});
+app.post('/api/groups/edit', async c => {
+  const body = await c.req.json<Record<string, any>>().catch(() => null);
+  if (forbiddenFileName(body, 'id')) return c.body(null, 400);
+  if (!body?.id) return c.body(null, 400);
+  dropGroupMetadata(body);
+  await library.saveGroup(body as any);
+  return c.json({ ok: true });
+});
+app.post('/api/groups/delete', async c => {
+  const body = await c.req.json<{ id?: unknown }>().catch(() => null);
+  if (forbiddenFileName(body, 'id')) return c.body(null, 400);
+  if (!body?.id) return c.body(null, 400);
+  const id = sanitizeFilenamePackage(String(body.id));
+  if ((await library.listGroups()).some(g => g.id === id)) await library.deleteGroup(id, true);
+  return c.json({ ok: true });
+});
 app.get('/api/groups/:id/chats', async c => c.json(await library.listGroupChats(c.req.param('id'))));
 app.get('/api/groups/:id/chats/:file', async c => withChatVersion(c.json(await library.readGroupChat(c.req.param('id'), c.req.param('file'))), library.groupChatFile(c.req.param('file'))));
 app.patch('/api/groups/:id/chats/:file', c => {
@@ -1159,6 +1580,188 @@ app.post('/api/characters/edit', async c => {
   const image = upload ? await avatarPng(upload, c.req.query('crop')).catch(() => undefined) : undefined;
   await library.writeRawCard(avatar.replace(/\.png$/i, ''), char, image);
   return c.body(null, 200);
+});
+// ST's picture change (characters.js /edit-avatar): the upload in `avatar`, cut as `?crop=` says, under the card's
+// data as it is; a picture that cannot be read becomes ST's default one, as in ST
+app.post('/api/characters/edit-avatar', async c => {
+  const body = formFields(await c.req.parseBody({ all: true }));
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  try {
+    const upload = await formFile(body.avatar);
+    if (!upload) return c.text('Error: no file uploaded', 400);
+    if (!body.avatar_url) return c.text('Error: no avatar_url in request body', 400);
+    const avatar = String(body.avatar_url);
+    if (!fs.existsSync(library.avatarPath(avatar))) return c.text('Error: character file does not exist', 400);
+    const card = await library.readRawCard(avatar).catch(() => null);
+    if (!card) return c.text('Error: failed to read character data', 400);
+    const image = await avatarPng(upload, c.req.query('crop')).catch(async err => {
+      console.warn('Failed to read image buffer. Using a fallback image.', err);
+      return library.defaultAvatar();
+    });
+    await library.writeRawCard(avatar.replace('.png', ''), card, image);
+    return c.text('OK');
+  } catch (err) {
+    console.error('An error occurred while editing avatar', err);
+    return c.text('Internal Server Error', 500);
+  }
+});
+// ST's one-field change ({ avatar_url, ch_name, field, value }): the field set at the card's top and in its data
+app.post('/api/characters/edit-attribute', async c => {
+  const body = await c.req.json<Record<string, any>>().catch(() => null);
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  if (!body) return c.text('Error: no response body detected', 400);
+  if (body.ch_name === '' || body.ch_name === undefined || body.ch_name === '.') return c.text('Error: invalid name.', 400);
+  if (body.field === 'json_data') return c.text('Error: cannot edit json_data field.', 400);
+  try {
+    const avatar = String(body.avatar_url);
+    const card = await library.readRawCard(avatar);
+    if (card[body.field] === undefined && card.data?.[body.field] === undefined) return c.text('Error: invalid field.', 400);
+    card[body.field] = body.value;
+    card.data[body.field] = body.value;
+    await library.writeRawCard(avatar.replace('.png', ''), card);
+    return c.text('OK');
+  } catch (err) {
+    console.error('An error occurred, character edit invalidated.', err);
+    return c.text('Internal Server Error', 500);
+  }
+});
+/** ST mergeCharacterUpdate: `update` merged into the card `avatar` and saved, or why not (ST's answers). */
+async function mergeIntoCard(avatar: string, update: unknown, skip?: (card: any) => boolean): Promise<{ ok: true } | { ok: false; skipped?: true; error?: string }> {
+  const card = await library.readRawCard(avatar);
+  if (!card) return { ok: false, error: 'Invalid character file' };
+  if (skip?.(card)) return { ok: false, skipped: true };
+  const merged = mergeCard(card, update);
+  if (merged.error !== undefined) return { ok: false, error: merged.error };
+  await library.writeRawCard(avatar.replace('.png', ''), merged.card);
+  return { ok: true };
+}
+/**
+ * ST's merge (characters.js /merge-attributes): `{ avatar, ...fields }` deep-merged into one card, or with
+ * `avatars` (every card when empty) the same `data` into each, only those where `filter.path` is set when given.
+ * A value `__@@UNSET@@__` removes its key; the result must still be a V1, V2 or V3 card.
+ */
+app.post('/api/characters/merge-attributes', async c => {
+  const body = await c.req.json<Record<string, any>>().catch(() => ({} as Record<string, any>));
+  if (forbiddenFileName(body, 'avatar')) return c.body(null, 400);
+  try {
+    if (Array.isArray(body.avatars)) {
+      const { avatars, data, filter } = body;
+      if (!isPlainObject(data)) return c.json({ message: 'No valid update data provided.' }, 400);
+      for (const avatar of avatars) {
+        if (typeof avatar !== 'string' || FORBIDDEN_FILE_NAME.test(avatar) || path.extname(avatar).toLowerCase() !== '.png') return c.json({ message: `Invalid avatar filename: ${avatar}` }, 400);
+      }
+      const targets: string[] = avatars.length ? avatars : await library.cardFileNames();
+      const skip = filter && typeof filter.path === 'string' ? (card: any) => lodashGet(card, filter.path) === undefined : undefined;
+      const updated: string[] = [], skipped: string[] = [], failed: string[] = [];
+      const processOne = async (avatar: string) => {
+        try {
+          if (!fs.existsSync(library.avatarPath(avatar))) throw new Error(`no character file ${avatar}`);
+          const result = await mergeIntoCard(avatar, data, skip);
+          if (result.ok) updated.push(avatar);
+          else if (result.skipped) skipped.push(avatar);
+          else { console.warn(`Bulk merge failed for ${avatar}:`, result.error); failed.push(avatar); }
+        } catch (error) {
+          console.error(`Bulk merge failed for ${avatar}:`, error);
+          failed.push(avatar);
+        }
+      };
+      // ST's BULK_MERGE_CONCURRENCY
+      for (let i = 0; i < targets.length; i += 10) await Promise.allSettled(targets.slice(i, i + 10).map(processOne));
+      return c.json({ updated, skipped, failed });
+    }
+    if (typeof body.avatar !== 'string') throw new TypeError(`The "avatar" argument must be of type string. Received ${body.avatar === undefined ? 'undefined' : typeof body.avatar}`);
+    const result = await mergeIntoCard(body.avatar, body);
+    if (result.ok) return c.text('OK');
+    console.warn(result.error);
+    return c.json({ message: `Validation failed for ${body.avatar}`, error: result.error }, 400);
+  } catch (exception) {
+    return c.json({ message: 'Unexpected error while saving character.', error: String(exception) }, 500);
+  }
+});
+// ST's rename ({ avatar_url, new_name }): as the page's rename does it (the chats, groups and settings that name
+// the card follow), answered { avatar } as in ST
+app.post('/api/characters/rename', async c => {
+  const body = await c.req.json<{ avatar_url?: unknown; new_name?: unknown }>().catch(() => null);
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  if (!body?.avatar_url || !body.new_name) return c.body(null, 400);
+  try {
+    const avatar = String(body.avatar_url);
+    const next = await renameCharacterEverywhere(avatar, sanitizeFilenamePackage(String(body.new_name)), false);
+    // the open pages take in the settings that named the card (the page's own rename gets them in its answer)
+    if (next !== avatar) live.publish('settings', { keys: ['characterVars', 'extensionSettings', 'tagMap', 'trustedScripts', 'allowedRegex', 'personas', 'charLore'] }, c.req.header(PAGE_HEADER));
+    return c.json({ avatar: next });
+  } catch (err) {
+    console.error(err);
+    return c.text('Internal Server Error', 500);
+  }
+});
+app.post('/api/characters/delete', async c => {
+  const body = await c.req.json<{ avatar_url?: unknown; delete_chats?: unknown }>().catch(() => null);
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  if (!body?.avatar_url) return c.body(null, 400);
+  const avatar = String(body.avatar_url);
+  if (avatar !== sanitizeFilenamePackage(avatar)) {
+    console.error('Malicious filename prevented');
+    return c.body(null, 403);
+  }
+  if (!fs.existsSync(library.avatarPath(avatar))) return c.body(null, 400);
+  // ST's `delete_chats == true`: true, 1 and '1'
+  await library.deleteCharacter(avatar, body.delete_chats === true || body.delete_chats === 1 || body.delete_chats === '1');
+  return c.text('OK');
+});
+// ST's copy of a card: the file copied as it is, named `<name>_<n>.png`; answered { path }
+app.post('/api/characters/duplicate', async c => {
+  const body = await c.req.json<{ avatar_url?: unknown }>().catch(() => null);
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  try {
+    if (!body?.avatar_url) {
+      console.warn('avatar URL not found in request body');
+      return c.body(null, 400);
+    }
+    const avatar = sanitizeFilenamePackage(String(body.avatar_url));
+    const source = library.avatarPath(avatar);
+    if (!fs.existsSync(source)) {
+      console.error('file for dupe not found', avatar);
+      return c.body(null, 404);
+    }
+    const name = duplicateCardName(avatar, file => fs.existsSync(library.avatarPath(file)));
+    await fsp.mkdir(library.dir('characters'), { recursive: true });
+    await fsp.copyFile(source, safeJoin(library.dir('characters'), name));
+    return c.json({ path: name });
+  } catch (error) {
+    console.error(error);
+    return c.json({ error: true });
+  }
+});
+// ST's export ({ avatar_url, format: 'png' | 'json' }): the card without its private fields (favorite, chat)
+app.post('/api/characters/export', async c => {
+  const body = await c.req.json<{ avatar_url?: unknown; format?: unknown }>().catch(() => null);
+  if (forbiddenFileName(body, 'avatar_url')) return c.body(null, 400);
+  try {
+    if (!body?.format || !body.avatar_url) return c.body(null, 400);
+    const avatar = sanitizeFilenamePackage(String(body.avatar_url));
+    const file = library.avatarPath(avatar);
+    if (!fs.existsSync(file)) return c.body(null, 404);
+    if (body.format === 'png') {
+      const buf = await fsp.readFile(file);
+      const card = readCardFromPng(buf);
+      unsetPrivateFields(card);
+      return c.body(new Uint8Array(writeCardToPng(buf, card)), 200, { 'Content-Type': mime.lookup(file) || 'image/png', 'Content-Disposition': `attachment; filename="${encodeURI(path.basename(file))}"` });
+    }
+    if (body.format === 'json') {
+      try {
+        const card = await getCharaCardV2(readCardFromPng(await fsp.readFile(file)), name => library.getWorld(name));
+        unsetPrivateFields(card);
+        return c.body(JSON.stringify(card, null, 4), 200, { 'Content-Type': 'application/json; charset=utf-8' });
+      } catch {
+        return c.body(null, 400);
+      }
+    }
+    return c.body(null, 400);
+  } catch (err) {
+    console.error('Character export failed', err);
+    return c.text('Internal Server Error', 500);
+  }
 });
 
 /**
@@ -1281,6 +1884,12 @@ app.delete('/api/user-avatars/:file', async c => {
 
 /** Installed extensions with their manifests (the user's, then the global ones), and installing / updating / deleting them from Git. */
 app.get('/api/extensions', async c => c.json(await discoverExtensions(currentUser().extensionsDir, globalExtensionsDir)));
+// ST's list (src/endpoints/extensions.js /discover): the built-in ones as system, the user's own as local, those
+// every user has as global; extensions look themselves up in it to learn which kind they are
+app.get('/api/extensions/discover', async c => c.json([
+  ...BUILTIN_EXTENSION_NAMES.map(name => ({ type: 'system', name })),
+  ...(await discoverExtensions(currentUser().extensionsDir, globalExtensionsDir)).map(e => ({ type: e.global ? 'global' : 'local', name: e.name })),
+]));
 /**
  * The folder that holds the extension `folder`: the user's, else the global one when only that has it, as ST
  * serves them. ST's `global` names the global one.
@@ -1301,6 +1910,8 @@ app.get('/api/server-plugins', c => {
 });
 // ---- ST's secrets and image generation (/api/secrets/…, /api/sd/…, …-generate-image) ------------------
 mountSTSecrets(app, () => currentUser().stSecrets, config);
+// ST's other endpoints that extensions call (st-routes.ts): prompt processing, token counts, assets, stats, …
+registerSTRoutes(app, { config, tokenizers: tokenizerService });
 app.on(['GET', 'POST'], ['/api/sd/*', '/api/openai/generate-image', '/api/openai/generate-video', '/api/google/generate-image', '/api/google/generate-video', '/api/openrouter/models/image', '/api/openrouter/image/generate'], c => {
   const { incoming, outgoing } = c.env as { incoming: import('node:http').IncomingMessage; outgoing: import('node:http').ServerResponse };
   imageGeneration(incoming as any, outgoing as any);
@@ -1318,7 +1929,21 @@ app.post('/api/extensions/install', async c => {
     console.error(`User ${currentUser().handle} does not have permission to install global extensions.`);
     return c.text('Forbidden: No permission to install global extensions.', 403);
   }
-  return c.json(await installExtension(global ? globalExtensionsDir : currentUser().extensionsDir, String(url ?? ''), String(branch ?? '').trim()));
+  // a user's own extension counts toward its quota: refused at the quota, and removed again when its checkout goes over
+  const handle = currentUser().handle;
+  const refused = global ? null : await quotaRefusal(quotaDeps, handle, 0);
+  if (refused) return c.json({ error: refused }, 413);
+  const installed = await installExtension(global ? globalExtensionsDir : currentUser().extensionsDir, String(url ?? ''), String(branch ?? '').trim());
+  if (!global && accounts) {
+    await meter.measure(handle);
+    const over = await quotaRefusal(quotaDeps, handle, 0);
+    if (over) {
+      await deleteExtension(currentUser().extensionsDir, installed.folder);
+      void meter.measure(handle);
+      return c.json({ error: over }, 413);
+    }
+  }
+  return c.json(installed);
 });
 app.get('/api/extensions/:folder/version', async c => c.json(await extensionVersion(extensionsRoot(c.req.param('folder')), c.req.param('folder'), c.req.query('fetch') === '1')));
 // ST's update check, which extensions themselves call (xiaobaix does on load): body
@@ -1374,6 +1999,78 @@ app.post('/api/extensions/delete', async c => {
   await deleteExtension(named.root, named.folder);
   return c.text(`Extension has been deleted at ${shownPath(extensionPath)}`);
 });
+const ST_EXTENSION_FAILED = 'Internal Server Error. Check the server logs for more details.';
+/** A user's own extension's Git history counts toward its quota: refused at the quota before a fetch adds to it. */
+const extensionQuotaRefusal = async (c: Context, root: string): Promise<Response | null> => {
+  if (root === globalExtensionsDir) return null;
+  const refused = await quotaRefusal(quotaDeps, currentUser().handle, 0);
+  return refused ? c.json({ error: refused }, 413) : null;
+};
+// ST's branch list and switch (the extension manager's branch picker, which extensions may call as well)
+app.post('/api/extensions/branches', async c => {
+  const named = await stExtensionFolder(c);
+  if (!named) return c.text(BAD_EXTENSION_NAME, 400);
+  const refused = globalRefusal(c, named.root, 'list branches of') ?? await extensionQuotaRefusal(c, named.root);
+  if (refused) return refused;
+  const extensionPath = path.join(named.root, named.folder);
+  if (!fs.existsSync(extensionPath)) return c.text(`Directory does not exist at ${shownPath(extensionPath)}`, 404);
+  try {
+    return c.json(await extensionBranches(named.root, named.folder));
+  } catch (error) {
+    console.error('Getting branches failed', error);
+    return c.text(ST_EXTENSION_FAILED, 500);
+  }
+});
+app.post('/api/extensions/switch', async c => {
+  const named = await stExtensionFolder(c);
+  if (!named) return c.text(BAD_EXTENSION_NAME, 400);
+  const { branch } = await c.req.json<{ branch?: unknown }>();
+  if (!branch) return c.text('Bad Request: A valid extensionName and branch are required in the request body.', 400);
+  const refused = globalRefusal(c, named.root, 'switch branches of') ?? await extensionQuotaRefusal(c, named.root);
+  if (refused) return refused;
+  const extensionPath = path.join(named.root, named.folder);
+  if (!fs.existsSync(extensionPath)) return c.text(`Directory does not exist at ${shownPath(extensionPath)}`, 404);
+  try {
+    if ((await switchExtensionBranch(named.root, named.folder, String(branch))) === 'missing') {
+      console.error(`Branch ${branch} does not exist locally`);
+      return c.text(`Branch ${branch} does not exist locally`, 404);
+    }
+    return c.body(null, 204);
+  } catch (error) {
+    if (error instanceof ExtensionError && error.status === 400) return c.text(error.message, 400);
+    console.error('Switching branches failed', error);
+    return c.text(ST_EXTENSION_FAILED, 500);
+  }
+});
+// ST's move between the user's extensions and the global ones (`source`, `destination`: 'global' or 'local'),
+// which only an admin may do
+app.post('/api/extensions/move', async c => {
+  const body = await c.req.json<{ extensionName?: unknown; source?: unknown; destination?: unknown }>().catch(() => null);
+  if (typeof body?.extensionName !== 'string') return c.text(BAD_EXTENSION_NAME, 400);
+  const folder = sanitizeFileName(body.extensionName.replace(/^\/+/, '').trim());
+  if (!folder || !body.source || !body.destination) return c.text('Bad Request: A valid extensionName, source, and destination are required in the request body.', 400);
+  if (!isAdmin()) {
+    console.error(`User ${currentUser().handle} does not have permission to move extensions.`);
+    return c.text('Forbidden: No permission to move extensions.', 403);
+  }
+  const rootOf = (where: unknown) => (where === 'global' ? globalExtensionsDir : currentUser().extensionsDir);
+  const from = path.join(rootOf(body.source), folder), to = path.join(rootOf(body.destination), folder);
+  if (!fs.existsSync(from) || !fs.statSync(from).isDirectory()) {
+    console.error(`Source directory does not exist at ${from}`);
+    return c.text('Source directory does not exist.', 404);
+  }
+  if (fs.existsSync(to)) return c.text('Destination directory already exists.', 409);
+  if (body.source === body.destination) return c.text('Source and destination directories are the same.', 409);
+  const refused = await extensionQuotaRefusal(c, rootOf(body.destination));
+  if (refused) return refused;
+  try {
+    await moveExtension(rootOf(body.source), rootOf(body.destination), folder);
+    return c.body(null, 204);
+  } catch (error) {
+    console.error('Moving extension failed', error);
+    return c.text(ST_EXTENSION_FAILED, 500);
+  }
+});
 app.post('/api/extensions/:folder/update', async c => {
   const root = extensionsRoot(c.req.param('folder'));
   return globalRefusal(c, root, 'update') ?? c.json(await updateExtension(root, c.req.param('folder')));
@@ -1402,13 +2099,19 @@ app.post('/api/backgrounds/delete', async c => {
   const { bg } = await c.req.json<{ bg?: unknown }>().catch(() => ({ bg: undefined }));
   if (typeof bg !== 'string' || !bg) return c.body(null, 400);
   if (bg !== sanitizeFilenamePackage(bg)) return c.body(null, 403);
-  return (await library.deleteBackground(bg)) ? c.text('ok') : c.body(null, 400);
+  if (!(await library.deleteBackground(bg))) return c.body(null, 400);
+  // ST: the image metadata index (image-metadata.ts) forgets it
+  await removeMetadata(library.root, path.join('backgrounds', bg)).catch(err => console.warn('[Backgrounds] Failed to remove metadata:', err));
+  return c.text('ok');
 });
 app.post('/api/backgrounds/rename', async c => {
   const body = await c.req.json<{ old_bg?: unknown; new_bg?: unknown }>().catch(() => ({ old_bg: undefined, new_bg: undefined }));
   const from = sanitizeFilenamePackage(String(body.old_bg ?? '')), to = sanitizeFilenamePackage(String(body.new_bg ?? ''));
   if (!from || !to) return c.body(null, 400);
-  return (await library.renameBackground(from, to)) ? c.text('ok') : c.body(null, 400);
+  if (!(await library.renameBackground(from, to))) return c.body(null, 400);
+  // ST: its metadata and folders follow it (image-metadata.ts)
+  await renameMetadata(library.root, path.join('backgrounds', from), path.join('backgrounds', to)).catch(err => console.warn('[Backgrounds] Failed to rename metadata:', (err as Error).message));
+  return c.text('ok');
 });
 app.get('/api/themes', async c => c.json(await library.listJsonDir('themes')));
 app.put('/api/themes/:name', async c => {
@@ -1599,6 +2302,44 @@ app.post('/api/presets/:name/rename', async c => {
 app.delete('/api/presets/:name', async c => {
   await library.deletePreset(c.req.param('name'));
   return c.json({ ok: true });
+});
+// ST's preset endpoints (src/endpoints/presets.js): chat completion presets (`apiId: 'openai'`) in the same files
+// as the routes above; instruct, context, system prompt and reasoning templates in the folders /api/templates/:kind
+// reads; any other kind (the Text Completion backends') is one myTavern keeps no folder for (ST's unknown folder, 400)
+const stPresetName = (name: unknown) => sanitizeFilenamePackage(String(name ?? ''));
+const ST_TEMPLATE_FOLDERS = ['instruct', 'context', 'sysprompt', 'reasoning'];
+app.post('/api/presets/save', async c => {
+  const body = await c.req.json<{ name?: unknown; preset?: unknown; apiId?: unknown }>().catch(() => ({} as { name?: unknown; preset?: unknown; apiId?: unknown }));
+  const name = stPresetName(body.name);
+  if (!body.preset || !name) return c.body(null, 400);
+  if (body.apiId === 'openai') return c.json({ name: await library.savePreset(name, body.preset as any) });
+  if (!ST_TEMPLATE_FOLDERS.includes(String(body.apiId))) return c.body(null, 400);
+  const dir = library.dir(String(body.apiId));
+  await fsp.mkdir(dir, { recursive: true });
+  await writeFileAtomic(path.join(dir, `${name}.json`), JSON.stringify(body.preset, null, 4), 'utf-8');
+  return c.json({ name });
+});
+app.post('/api/presets/delete', async c => {
+  const body = await c.req.json<{ name?: unknown; apiId?: unknown }>().catch(() => ({} as { name?: unknown; apiId?: unknown }));
+  const name = stPresetName(body.name);
+  if (!name) return c.body(null, 400);
+  if (body.apiId === 'openai') {
+    if (!library.presetFile(name)) return c.body(null, 404);
+    await library.deletePreset(name);
+    return c.text('OK');
+  }
+  if (!ST_TEMPLATE_FOLDERS.includes(String(body.apiId))) return c.body(null, 400);
+  // the user's own template; SillyTavern's that show through are read-only
+  const file = path.join(library.dir(String(body.apiId)), `${name}.json`);
+  if (!fs.existsSync(file)) return c.body(null, 404);
+  await fsp.unlink(file);
+  return c.text('OK');
+});
+// ST's restore: the preset of that name SillyTavern ships; myTavern ships ST's Default chat completion preset only
+app.post('/api/presets/restore', async c => {
+  const body = await c.req.json<{ name?: unknown; apiId?: unknown }>().catch(() => ({} as { name?: unknown; apiId?: unknown }));
+  const isDefault = body.apiId === 'openai' && stPresetName(body.name) === 'Default';
+  return c.json({ isDefault, preset: isDefault ? stDefaultPreset() : {} });
 });
 
 // ---- settings ---------------------------------------------------------------------------
@@ -2000,6 +2741,8 @@ async function stApiGenerate(c: Context, body: any): Promise<Response> {
     source,
     baseUrl: endpoint.url,
     model: String(body.model ?? (same ? active!.model : '')),
+    // ST chat-completions.js: the Custom source's additional headers and body parameters are the request's
+    ...(source === 'custom' ? customSourceParameters(body) : {}),
     // ST chat-completions.js: OpenRouter's routing comes in the body
     ...(source === 'openrouter' ? {
       openrouterUseFallback: !!body.use_fallback, openrouterAllowFallbacks: body.allow_fallbacks ?? true,
@@ -2333,6 +3076,40 @@ app.get('/api/llm/openrouter/credits', async c => {
     return c.json({ remaining: total - usage, total_credits: total, total_usage: usage });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 502);
+  }
+});
+
+// ---- ST's CORS proxy (src/middleware/corsProxy.js): /proxy/<address>, with enableCorsProxy ---------------
+
+const PROXY_DROPPED_HEADERS = ['x-csrf-token', 'host', 'referer', 'origin', 'cookie', 'x-forwarded-for', 'x-forwarded-protocol', 'x-forwarded-proto',
+  'x-forwarded-host', 'x-real-ip', 'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-dest', 'x-mytavern-token', 'content-length', 'connection'];
+app.all('/proxy/*', async c => {
+  // answered here also when it is off: a page that asks must not get the app page as the site's content
+  if (!config.enableCorsProxy) return c.text('CORS proxy is disabled. Enable it with enableCorsProxy in config.json.', 404);
+  // for this server's own pages only: another site must not make a visitor's browser send requests through it
+  const from = c.req.header('origin');
+  if (c.req.header('sec-fetch-site') === 'cross-site' || (from && from !== 'null' && !LOCAL_ORIGIN.test(from) && !sameOrigin(from, c))) return c.json({ error: 'forbidden origin' }, 403);
+  const own = new URL(c.req.url);
+  let target: string;
+  try { target = decodeURIComponent(own.pathname.slice('/proxy/'.length)); } catch { return c.text('Invalid address', 400); }
+  if (!/^https?:\/\//i.test(target)) return c.text('Invalid address', 400);
+  const origins = [own.origin, `${own.protocol}//${c.req.header('host') ?? own.host}`, ...(c.req.header('origin') ? [c.req.header('origin')!] : [])];
+  if (origins.some(origin => target.startsWith(origin))) return c.text('Circular requests are not allowed', 400);
+  try {
+    const headers = new Headers(c.req.raw.headers);
+    for (const name of PROXY_DROPPED_HEADERS) headers.delete(name);
+    // the login of this server (HTTP basic auth) is not the other site's
+    if (config.auth) headers.delete('authorization');
+    // what the server's fetch decodes by itself (ST: an origin answering zstd to a browser's list would pass through as garbage)
+    headers.set('accept-encoding', 'gzip, deflate, br');
+    const body = ['POST', 'PUT', 'PATCH'].includes(c.req.method) ? await c.req.arrayBuffer() : undefined;
+    const res = await fetch(target, { method: c.req.method, headers, body });
+    // ST forwardFetchResponse: a 401 would make the browser ask for this server's login again
+    const type = res.headers.get('content-type');
+    return new Response(res.body, { status: res.status === 401 ? 400 : res.status, headers: type ? { 'Content-Type': type } : {} });
+  } catch (err) {
+    console.error('Error in CORS proxy:', err);
+    return c.body(null, 500);
   }
 });
 

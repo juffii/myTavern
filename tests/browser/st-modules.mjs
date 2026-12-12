@@ -89,7 +89,23 @@ try {
     const probe = document.createElement('div');
     document.body.append(probe);
     utils.setDatasetProperty(probe, 'chid', 3);
+    // what LittleWhiteBox reads: the prompts of a position joined as ST joins them, the deepest injection depth,
+    // the reload mutex and the regex engine's substitution modes
+    ctx.setExtensionPrompt('probe_b', 'second {{user}}', 1, 2, false, 0);
+    ctx.setExtensionPrompt('probe_a', ' first ', 1, 2, false, 0);
+    ctx.setExtensionPrompt('probe_c', 'other depth', 1, 3, false, 0);
+    const mutex = await import('/scripts/util/SimpleMutex.js');
+    const held = new mutex.SimpleMutex(() => new Promise(resolve => setTimeout(resolve, 50)));
+    const first = held.update(), busy = held.isBusy;
+    await held.update(); const stillBusy = held.isBusy; await first;
+    const littleWhiteBox = {
+      joined: await script.getExtensionPrompt(1, 2), plain: await script.getExtensionPrompt(1, 2, ' | ', undefined, false), none: await script.getExtensionPrompt(2),
+      maxDepth: script.getExtensionPromptMaxDepth(), reload: [typeof script.reloadChatMutex.update, script.reloadChatMutex.isBusy],
+      mutex: [busy, stillBusy, held.isBusy], substitute: regexEngine.substitute_find_regex,
+    };
+    for (const name of ['probe_a', 'probe_b', 'probe_c']) ctx.setExtensionPrompt(name, '', 1, 2);
     return {
+      littleWhiteBox,
       missing: globalThis.__myTavernMissingExports ?? {},
       utils: {
         incrementString: utils.incrementString('file9'),
@@ -398,6 +414,12 @@ try {
   assert.equal(result.secrets.deleted, undefined);
   assert.deepEqual(result.secrets.events, ['SECRET_WRITTEN:api_key_test', 'SECRET_DELETED:api_key_test'], 'secret changes announce themselves as in ST');
   assert.equal(result.secrets.label, '');
+  const persona = await page.evaluate(() => window.SillyTavern.getContext().name1);
+  assert.deepEqual([result.littleWhiteBox.joined, result.littleWhiteBox.plain, result.littleWhiteBox.none], [`\nfirst\nsecond ${persona}\n`, `first | second ${persona}`, ''], 'getExtensionPrompt joins by name, wraps and substitutes');
+  assert.equal(result.littleWhiteBox.maxDepth, 10000);
+  assert.deepEqual(result.littleWhiteBox.reload, ['function', false]);
+  assert.deepEqual(result.littleWhiteBox.mutex, [true, true, false], 'SimpleMutex drops an update asked for during another');
+  assert.deepEqual(result.littleWhiteBox.substitute, { NONE: 0, RAW: 1, ESCAPED: 2 });
   assert.deepEqual(errors, []);
   console.log('ST module shims: added utils/script/vars/group exports behave like ST.');
 } finally {

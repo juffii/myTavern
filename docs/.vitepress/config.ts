@@ -81,6 +81,7 @@ const SECTIONS: Section[] = [
       ['data-and-backups', '数据与备份', 'Data and backups'],
       ['remote-access', '远程访问', 'Remote access'],
       ['accounts', '用户账户', 'User accounts'],
+      ['sync', '备份与同步', 'Backup and sync'],
     ],
   },
   {

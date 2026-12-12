@@ -161,6 +161,13 @@ export function chatCompletionSettings(): Record<string, any> {
     custom_model: p?.model ?? '',
     openai_model: p?.model ?? '',
     claude_model: p?.model ?? '',
+    // ST keeps each source's model under a name of its own, which extensions read by the source in use
+    google_model: p?.model ?? '',
+    deepseek_model: p?.model ?? '',
+    moonshot_model: p?.model ?? '',
+    siliconflow_model: p?.model ?? '',
+    xai_model: p?.model ?? '',
+    zai_model: p?.model ?? '',
     reverse_proxy: p && sourceOf(p).proxy && usesProxy(p) ? p.baseUrl : '',
     ...(p && sourceOf(p).id === 'siliconflow' ? { siliconflow_endpoint: sourceEndpoint(p)?.id === 'global' ? 'global' : 'cn' } : {}),
     ...(p && sourceOf(p).id === 'zai' ? { zai_endpoint: sourceEndpoint(p)?.id.startsWith('coding') ? 'coding' : 'common' } : {}),
@@ -190,6 +197,37 @@ export function chatCompletionSettings(): Record<string, any> {
 }
 
 // ---- misc helpers ---------------------------------------------------------------------------------
+
+/** ST's SimpleMutex (scripts/util/SimpleMutex.js): `update()` runs the callback unless a previous run is still going. */
+export class SimpleMutex {
+  isBusy = false;
+  constructor(public callback: (...args: any[]) => unknown = () => {}) {}
+  async update(...args: any[]): Promise<void> {
+    if (this.isBusy) return;
+    try {
+      this.isBusy = true;
+      await this.callback(...args);
+    } finally {
+      this.isBusy = false;
+    }
+  }
+}
+
+/**
+ * ST's reloadChatMutex: extensions read `isBusy` to tell a chat being reloaded from one being changed. It is
+ * busy during every reload the context starts, each of which runs (ST drops one asked for during another).
+ */
+export const reloadChatMutex = new SimpleMutex(() => st.reloadChat());
+let reloads = 0;
+async function reloadCurrentChat(): Promise<void> {
+  reloads++;
+  reloadChatMutex.isBusy = true;
+  try {
+    await st.reloadChat();
+  } finally {
+    if (!--reloads) reloadChatMutex.isBusy = false;
+  }
+}
 
 /** ST's ModuleWorkerWrapper (SimpleMutex): `update()` runs the callback unless a previous run is still going. */
 export class ModuleWorkerWrapper {
@@ -344,7 +382,7 @@ export function buildContext(): Record<string, any> {
     // omitContentType: for FormData bodies, whose multipart boundary the browser writes itself
     getRequestHeaders: ({ omitContentType = false }: { omitContentType?: boolean } = {}): Record<string, string> =>
       omitContentType ? { 'X-CSRF-Token': 'disabled' } : { 'Content-Type': 'application/json', 'X-CSRF-Token': 'disabled' },
-    reloadCurrentChat: () => st.reloadChat(),
+    reloadCurrentChat,
     renameChat: async (oldName: string, newName: string) => { const { renameChat } = await import('../store'); await renameChat(oldName, newName); },
     saveSettingsDebounced: () => saveSTSettingsDebounced(),
     saveSettings: () => saveSTSettings(),

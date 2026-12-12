@@ -297,9 +297,17 @@ export function buildOpenAIHeaders(profile: ConnectionProfile, key: string | nul
     headers['HTTP-Referer'] = 'https://github.com/mytavern';
     headers['X-Title'] = 'myTavern';
   }
-  Object.assign(headers, profile.extraHeaders ?? {});
   if (key) headers.Authorization = `Bearer ${key}`;
-  return headers;
+  return withExtraHeaders(headers, profile.extraHeaders);
+}
+
+/**
+ * `headers` with the connection's additional ones over them, whatever the case of their names: as ST sends
+ * them after its own, an additional Authorization header replaces the key's.
+ */
+export function withExtraHeaders(headers: Record<string, string>, extra: Record<string, string> = {}): Record<string, string> {
+  const names = new Set(Object.keys(extra).map(name => name.toLowerCase()));
+  return { ...Object.fromEntries(Object.entries(headers).filter(([name]) => !names.has(name.toLowerCase()))), ...extra };
 }
 
 export async function* streamOpenAI(profile: ConnectionProfile, key: string | null, req: LLMRequest, signal: AbortSignal): AsyncGenerator<LLMStreamEvent> {
@@ -403,7 +411,7 @@ export async function listOpenAIModels(profile: ConnectionProfile, key: string |
   const url = profile.baseUrl.replace(/\/+$/, '') + '/models';
   const timeout = AbortSignal.timeout(30000);
   const own = identifyConnection(profile).service === 'opencode-go' ? opencodeHeaders() : {};
-  const res = await fetch(url, { headers: { ...own, ...(profile.extraHeaders ?? {}), ...(key ? { Authorization: `Bearer ${key}` } : {}) }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  const res = await fetch(url, { headers: withExtraHeaders({ ...own, ...(key ? { Authorization: `Bearer ${key}` } : {}) }, profile.extraHeaders), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!res.ok) throw new Error(`${res.status} ${await errorText(res)}`);
   const j: any = await res.json();
   const models = j.data ?? j.models;

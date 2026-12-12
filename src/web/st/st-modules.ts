@@ -25,7 +25,7 @@ import { versionAtLeast } from '@core/st/extensions';
 import { addLocaleData, applyLocale, currentLanguage, translate, translateTemplate } from '../i18n';
 import { promptState as st, chat, chatMetadata, extensionSettings, powerUser, name1, name2, userAvatar, charaFileName, setOpenCharacter } from './state';
 import { eventSource, event_types, onBeforeEmit } from './bus';
-import { getContext, chatCompletionSettings, ToolManager, ModuleWorkerWrapper } from './context';
+import { getContext, chatCompletionSettings, ToolManager, ModuleWorkerWrapper, SimpleMutex, reloadChatMutex } from './context';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from './popup';
 import { Closure, Scope, SlashCommandAbortController, SlashCommandClosureResult, SlashCommandParser, executeGuardedSlashCommands, registerSlashCommand } from './slash';
 import { worldNames, presetNames, openaiSettings, openaiSettingNames, loadWorldInfo, saveWorldInfo, saveWorldInfoKeepingSettings, createNewWorldInfo, deleteWorldInfo, freeUid, writeExtensionField } from './data';
@@ -43,6 +43,7 @@ import { MessageFormatter, formatting_stage, hook_order } from './message-format
 import { loader, ActionLoaderHandle, ActionLoaderToastMode, showActionLoader, hideActionLoader, getLoaderHandleById } from './action-loader';
 import * as compat from './st-compat';
 import { streamingProcessor } from './streaming-processor';
+import { compressRequest, setRequestCompressionConfig } from './request-compression';
 import { installParityExports } from './st-parity';
 import * as openaiPrompt from './openai-prompt';
 import * as chatCompletion from './chat-completion';
@@ -692,6 +693,7 @@ export function installSTModules(): void {
     saveSettingsDebounced: ctx.saveSettingsDebounced,
     saveSettings: ctx.saveSettings,
     reloadCurrentChat: ctx.reloadCurrentChat,
+    reloadChatMutex,
     renameChat: ctx.renameChat,
     getCurrentChatId: ctx.getCurrentChatId,
     substituteParams: ctx.substituteParams,
@@ -739,6 +741,25 @@ export function installSTModules(): void {
       if (typeof prompt.filter === 'function' && !(await prompt.filter())) return '';
       return ctx.substituteParams(String(prompt.value ?? ''));
     },
+    // ST getExtensionPrompt: the extension prompts of a position (and depth and role, when given) joined in the
+    // order of their names, those a filter turns off left out
+    getExtensionPrompt: async (position = 0, depth?: number, separator = '\n', role?: number, wrap = true) => {
+      const prompts: any[] = [];
+      for (const name of Object.keys(ctx.extensionPrompts).sort()) {
+        const prompt: any = ctx.extensionPrompts[name];
+        if (!(prompt.position == position && prompt.value)) continue;
+        if (!(depth === undefined || prompt.depth === undefined || prompt.depth === depth)) continue;
+        if (!(role === undefined || prompt.role === undefined || prompt.role === role)) continue;
+        if (typeof prompt.filter === 'function' && !(await prompt.filter())) continue;
+        prompts.push(prompt);
+      }
+      let values = prompts.map(prompt => String(prompt.value).trim()).join(separator);
+      if (wrap && values.length && !values.startsWith(separator)) values = separator + values;
+      if (wrap && values.length && !values.endsWith(separator)) values = values + separator;
+      return values.length ? ctx.substituteParams(values) : values;
+    },
+    // ST: the deepest in-chat injection there can be (MAX_INJECTION_DEPTH)
+    getExtensionPromptMaxDepth: () => 10000,
     getExtensionPromptRoleByName: (role: unknown) => (typeof role === 'number' && [0, 1, 2].includes(role) ? role : role === 'user' ? 1 : role === 'assistant' ? 2 : 0),
     isStreamingEnabled: () => !!chatCompletionSettings().stream_openai,
     saveReply: ctx.saveReply,
@@ -1683,11 +1704,14 @@ export function installSTModules(): void {
   define('scripts/slash-commands/SlashCommandScope.js', { SlashCommandScope: Scope });
   define('scripts/slash-commands/SlashCommandAbortController.js', { SlashCommandAbortController });
   define('scripts/slash-commands/SlashCommandClosureResult.js', { SlashCommandClosureResult });
+  define('scripts/util/SimpleMutex.js', { SimpleMutex });
+  define('scripts/request-compression.js', { compressRequest, setRequestCompressionConfig });
   define('scripts/extensions/regex/engine.js', {
     regex_placement: RegexPlacement,
     getRegexedString: ctx.getRegexedString,
     runRegexScript: (script: any, text: string) => runRegexScript(script, text),
     SCRIPT_TYPES: { GLOBAL: 0, SCOPED: 1, PRESET: 2 },
+    substitute_find_regex: { NONE: 0, RAW: 1, ESCAPED: 2 },
     SCRIPT_TYPE_UNKNOWN: -1,
     RegexProvider: class RegexProvider {},
     getRegexScripts: () => st.settings?.regex ?? [],

@@ -43,22 +43,29 @@ myTavern 的用户文件夹 `data/default-user` 按 SillyTavern 用户目录的�
 
 | 类别 | 接口 |
 |---|---|
-| 角色卡 | `/api/characters/all`、`/get`、`/create`、`/edit`、`/import`、`/chats` |
-| 聊天 | `/api/chats/get`、`/save`、`/group/get`、`/import`、`/group/import`、`/export` |
-| 世界书 | `/api/worldinfo/get`、`/edit`、`/list` |
-| 设置 | `/api/settings/get` |
-| 生成与分词 | `/api/backends/chat-completions/generate`、`/status`；`/api/tokenizers/<分词器>/encode`、`/decode` |
-| 文件与图片 | `/api/files/upload`、`/verify`、`/delete`、`/sanitize-filename`；`/api/images/upload`、`/delete` |
-| 头像与背景 | `/api/avatars/get`、`/upload`、`/delete`；`/api/backgrounds/all`、`/upload`、`/rename`、`/delete` |
-| 扩展 | `/api/extensions/install`、`/update`、`/delete`、`/version` |
+| 角色卡 | `/api/characters/all`、`/get`、`/create`、`/edit`、`/edit-avatar`、`/edit-attribute`、`/merge-attributes`、`/rename`、`/duplicate`、`/export`、`/delete`、`/import`、`/chats` |
+| 聊天 | `/api/chats/get`、`/save`、`/rename`、`/delete`、`/search`、`/group/get`、`/group/save`、`/group/info`、`/group/delete`、`/import`、`/group/import`、`/export`、`/recent` |
+| 群组 | `/api/groups/all`、`/create`、`/edit`、`/delete` |
+| 世界书 | `/api/worldinfo/get`、`/edit`、`/list`、`/import`、`/delete` |
+| 预设 | `/api/presets/save`、`/delete`、`/restore`（`apiId` 为 `openai`、`instruct`、`context`、`sysprompt`、`reasoning`） |
+| 主题、快速回复与界面布局 | `/api/themes/save`、`/delete`；`/api/quick-replies/save`、`/delete`；`/api/moving-ui/save` |
+| 设置 | `/api/settings/get`、`/save`、`/make-snapshot`、`/get-snapshots`、`/load-snapshot`、`/restore-snapshot` |
+| 生成与分词 | `/api/backends/chat-completions/generate`、`/status`、`/process`、`/bias`；`/api/tokenizers/<分词器>/encode`、`/decode`、`/api/tokenizers/openai/count` |
+| 文件与图片 | `/api/files/upload`、`/verify`、`/delete`、`/sanitize-filename`；`/api/images/upload`、`/list`、`/folders`、`/delete` |
+| 头像与背景 | `/api/avatars/get`、`/upload`、`/delete`；`/api/backgrounds/all`、`/folders`、`/upload`、`/rename`、`/delete` |
+| 图片元数据 | `/api/image-metadata`、`/all`、`/cleanup`、`/folders/get`、`/folders/create`、`/folders/update`、`/folders/set-thumbnails`、`/folders/assign`、`/folders/unassign`、`/folders/delete` |
+| 资源 | `/api/assets/get`、`/download`（只从[配置](/admin/configuration)的 `whitelistImportDomains` 列出的网站下载）、`/delete`、`/character` |
+| 统计与聊天备份 | `/api/stats/get`、`/recreate`、`/update`；`/api/backups/chat/get`、`/download`、`/delete` |
+| 模型与额度列表 | `/api/openrouter/models/providers`、`/models/multimodal`、`/models/embedding`、`/credits`；`/api/nanogpt/credits`、`/models/providers`；`/api/openai/electronhub/models`、`/chutes/models/embedding`、`/nanogpt/models/embedding`、`/siliconflow/models/embedding`、`/workers-ai/models/embedding` |
+| 扩展 | `/api/extensions/discover`、`/install`、`/update`、`/delete`、`/version`、`/branches`、`/switch`、`/move` |
 | 密钥 | `/api/secrets/read`、`/write`、`/view`、`/find`、`/rotate`、`/rename`、`/delete`、`/settings` |
 | 图像生成 | `/api/sd/…`、`/api/openai/generate-image`、`/generate-video`、`/api/google/generate-image`、`/generate-video`、`/api/openrouter/models/image`、`/image/generate` |
 | 向量 | `/api/vector/insert`、`/query`、`/query-multi`、`/list`、`/delete`、`/purge`、`/purge-all` |
 | 搜索 | `/api/search/visit`、`/transcript`、`/searxng` |
 | 服务器插件 | `/api/plugins/<id>/…` |
-| 其他 | `/api/content/importURL`、`/importUUID`、`/api/ping`、`/csrf-token`、`/version`、`/thumbnail` |
+| 其他 | `/api/content/importURL`、`/importUUID`、`/api/ping`、`/csrf-token`、`/version`、`/thumbnail`、`/proxy/<地址>`（需要在[配置](/admin/configuration)里开启 `enableCorsProxy`） |
 
-静态资源也在 SillyTavern 的地址上：`/characters/`、`/backgrounds/`、`/User Avatars/`、`/user/images/`、`/user/files/`、`/script.js`、`/lib.js`、`/scripts/…`，第三方扩展在 `/scripts/extensions/third-party/<文件夹>/`。
+静态资源也在 SillyTavern 的地址上：`/characters/`、`/backgrounds/`、`/User Avatars/`、`/user/images/`、`/user/files/`、`/assets/`、`/script.js`、`/lib.js`、`/scripts/…`，第三方扩展在 `/scripts/extensions/third-party/<文件夹>/`。
 
 `/lib.js` 导出的名称与 SillyTavern 的相同。其中页面自己也在用的库（lodash、DOMPurify、highlight.js、Handlebars、showdown、moment、Fuse、localforage、Popper、yaml 等）就是页面的那一份实例，与 `window._`、`window.DOMPurify` 等全局变量是同一个对象；其余的库（chevrotain、morphdom、seedrandom 等）由 `/lib.js` 自带。扩展第一次导入 `/lib.js` 时，highlight.js 会补齐完整的语言列表。
 
@@ -96,5 +103,5 @@ SillyTavern 的扩展中，myTavern 内置了角色表情、图像生成、Data 
 - 图像生成的 NovelAI Diffusion 和 Stable Horde 来源。
 - 角色表情的本地分类器；表情只能手动设置或由当前连接的 API 识别。
 - 向量存储摘要的 Extras 与 WebLLM 来源；摘要只能使用当前连接或自定义连接。
-- 多用户账户。myTavern 只有一个用户（SillyTavern 的 `default-user`），`enable_accounts` 为 `false`。
+- SillyTavern 的数据清理工具（`/api/data-maid/…`）和 OpenRouter 的授权登录回调（`/callback/openrouter`）；OpenRouter 的密钥在连接里直接填写。
 - 通过 SSH 地址安装扩展；只支持 HTTP 和 HTTPS 的 Git 地址。

@@ -17,13 +17,13 @@ import { st, extensionSettings } from './state';
 import { eventSource, event_types } from './bus';
 import { api } from '../api';
 import { addLocaleData, currentLanguage } from '../i18n';
-import { extensionsToAutoUpdate, planExtensions, sameExtension, type ExtensionEntry, type ExtensionVersion, type PlanState } from '@core/st/extensions';
+import { extensionsToAutoUpdate, planExtensions, sameExtension, type BUILTIN_EXTENSION_NAMES, type ExtensionEntry, type ExtensionVersion, type PlanState } from '@core/st/extensions';
 import { t } from '../i18n';
 import { isAdminUser } from '../account';
 
 export interface BuiltinExtension {
-  /** SillyTavern's internal name of the extension this ports (`third-party/<folder>` or `<folder>`) */
-  name: string;
+  /** SillyTavern's internal name of the extension this ports (`third-party/<folder>` or `<folder>`); the server lists the same names */
+  name: typeof BUILTIN_EXTENSION_NAMES[number];
   displayName: string;
   description: string;
   /** folder or repository names of the installed extensions this port stands in for */

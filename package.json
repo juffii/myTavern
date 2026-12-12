@@ -31,6 +31,8 @@
     "test:browser:stwire": "node --import tsx tests/browser/st-transport.mjs",
     "test:browser:appfetch": "node --import tsx tests/browser/app-fetch.mjs",
     "test:browser:stapi": "node --import tsx tests/browser/st-api.mjs",
+    "test:browser:stroutes": "node --import tsx tests/browser/st-routes.mjs",
+    "test:browser:stroutesextra": "node --import tsx tests/browser/st-routes-extra.mjs",
     "test:browser:streaming": "node --import tsx tests/browser/streaming-processor.mjs",
     "test:browser:vectors": "node --import tsx tests/browser/vectors.mjs",
     "test:browser:traffic": "node --import tsx tests/browser/traffic.mjs",
@@ -58,7 +60,8 @@
     "test:browser:imagegen": "node --import tsx tests/browser/image-generation.mjs",
     "test:browser:upstream": "node --import tsx tests/browser/upstream-extensions.mjs",
     "test:browser:background": "node --import tsx tests/browser/background-generation.mjs",
-    "test:browser:accounts": "node --import tsx tests/browser/accounts.mjs"
+    "test:browser:accounts": "node --import tsx tests/browser/accounts.mjs",
+    "test:browser:sync": "node --import tsx tests/browser/sync.mjs"
   },
   "dependencies": {
     "@adobe/css-tools": "^4.5.0",
@@ -123,6 +126,7 @@
     "showdown": "^2.1.0",
     "slidetoggle": "^4.0.0",
     "swiped-events": "^1.2.0",
+    "undici": "~7.16.0",
     "url-join": "^5.2.0",
     "write-file-atomic": "^5.0.1",
     "yaml": "^2.7.0"

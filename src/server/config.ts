@@ -41,18 +41,38 @@ export interface ServerConfig {
    * ST's config.yaml `performance` keys. lazyLoadCharacters: the character list holds each card's list fields
    * only (ST's shallow characters) and the page reads a card in full when it opens it; off by default as in ST
    */
-  performance: { lazyLoadCharacters: boolean };
+  performance: {
+    lazyLoadCharacters: boolean;
+    /**
+     * ST's requestCompression: the page gzips the large bodies it saves (its settings) when they are between the
+     * two sizes, written as in ST (`256kb`, `8mb`; 0 for no upper limit), and sends them as they are when the
+     * compression takes longer than `timeout` milliseconds; off by default as in ST
+     */
+    requestCompression: { enabled: boolean; minPayloadSize: string | number; maxPayloadSize: string | number; timeout: number };
+  };
   /**
    * ST's config.yaml `extensions` keys. autoUpdate: when the SillyTavern version myTavern follows changes (as an
    * ST update changes ST's), the page updates the enabled third-party extensions whose manifest has `auto_update`
    * from Git before loading them; on by default as in ST
    */
-  extensions: { autoUpdate: boolean };
+  extensions: {
+    autoUpdate: boolean;
+    /**
+     * seconds a browser keeps the files of third-party extensions without asking the server again (after that it
+     * still shows what it kept for a day while it asks in the background); 0: it asks at every load, as ST's does
+     */
+    cacheSeconds: number;
+  };
   /**
    * ST's user accounts (config.yaml enableUserAccounts, off by default as there): each user signs in and has a
    * folder of its own, data/<handle>; off, every request is the default user's, as before accounts
    */
   enableUserAccounts: boolean;
+  /**
+   * ST's enableCorsProxy: `/proxy/<address>` hands a page's request to another site on to it, for extensions that
+   * read sites which do not allow requests from other pages; off by default
+   */
+  enableCorsProxy: boolean;
   /** ST's enableDiscreetLogin: the login page does not list the users */
   enableDiscreetLogin: boolean;
   /**
@@ -77,6 +97,30 @@ export interface ServerConfig {
   };
   /** ST's backups keys. allowFullDataBackup: a user may download a zip of its whole folder */
   backups: { allowFullDataBackup: boolean };
+  /**
+   * ST's privateAddressWhitelist keys (private-address.ts): with `enabled`, the server's own requests to a private
+   * address (loopback, private networks, link-local) are refused unless it is in `allowedRanges` (IPs, CIDR or
+   * wildcards; ST's default allows loopback); `allowUnresolvedHosts` lets a name that cannot be looked up through.
+   * With accounts on, a user who is not an admin goes through the filter even when it is off.
+   */
+  privateAddressWhitelist: PrivateAddressWhitelist;
+  /**
+   * backup sync (src/server/sync). allowPrivateAddressesForUsers: with accounts on, users who are not admins may
+   * sync with private and loopback addresses too (off: only admins may)
+   */
+  sync: { allowPrivateAddressesForUsers: boolean };
+  /**
+   * ST's whitelistImportDomains: the hosts ST's asset downloads (/api/assets/download) may fetch from; ST's
+   * default list
+   */
+  whitelistImportDomains: string[];
+}
+
+export interface PrivateAddressWhitelist {
+  enabled: boolean;
+  allowUnresolvedHosts: boolean;
+  log: { blockedRequests: boolean; allowedRequests: boolean };
+  allowedRanges: string[];
 }
 
 /** A number from config.json, or the default when it is missing or not a number. */
@@ -137,12 +181,22 @@ export function loadConfig(configPath = CONFIG_PATH): ServerConfig {
     // MYTAVERN_LAZY_CHARACTERS=1 / 0: a browser test picks the mode of its own server whatever config.json says
     performance: {
       lazyLoadCharacters: process.env.MYTAVERN_LAZY_CHARACTERS ? process.env.MYTAVERN_LAZY_CHARACTERS === '1' : file.performance?.lazyLoadCharacters === true,
+      requestCompression: {
+        enabled: flag(process.env.MYTAVERN_REQUEST_COMPRESSION, file.performance?.requestCompression?.enabled, false),
+        minPayloadSize: file.performance?.requestCompression?.minPayloadSize ?? '256kb',
+        maxPayloadSize: file.performance?.requestCompression?.maxPayloadSize ?? '8mb',
+        timeout: num(file.performance?.requestCompression?.timeout, 4000),
+      },
     },
-    extensions: { autoUpdate: file.extensions?.autoUpdate !== false },
+    extensions: {
+      autoUpdate: file.extensions?.autoUpdate !== false,
+      cacheSeconds: Math.max(0, Math.floor(num(process.env.MYTAVERN_EXTENSION_CACHE ? Number(process.env.MYTAVERN_EXTENSION_CACHE) : file.extensions?.cacheSeconds, 600))),
+    },
     // MYTAVERN_ACCOUNTS=1 / 0, MYTAVERN_DISCREET_LOGIN, MYTAVERN_PER_USER_BASIC_AUTH, MYTAVERN_SESSION_TIMEOUT: a test
     // server picks its own whatever config.json says
     enableUserAccounts: flag(process.env.MYTAVERN_ACCOUNTS, file.enableUserAccounts, false),
     enableDiscreetLogin: flag(process.env.MYTAVERN_DISCREET_LOGIN, file.enableDiscreetLogin, false),
+    enableCorsProxy: flag(process.env.MYTAVERN_CORS_PROXY, file.enableCorsProxy, false),
     sessionTimeout: num(process.env.MYTAVERN_SESSION_TIMEOUT ? Number(process.env.MYTAVERN_SESSION_TIMEOUT) : file.sessionTimeout, -1),
     perUserBasicAuth: flag(process.env.MYTAVERN_PER_USER_BASIC_AUTH, file.perUserBasicAuth, false),
     sso: {
@@ -158,6 +212,18 @@ export function loadConfig(configPath = CONFIG_PATH): ServerConfig {
       accountsResetMaxAttempts: num(file.rateLimiting?.accountsResetMaxAttempts, 5),
     },
     backups: { allowFullDataBackup: file.backups?.allowFullDataBackup !== false },
+    // ST's defaults: off, unresolved names refused, blocked requests logged, loopback allowed
+    privateAddressWhitelist: {
+      enabled: file.privateAddressWhitelist?.enabled === true,
+      allowUnresolvedHosts: file.privateAddressWhitelist?.allowUnresolvedHosts === true,
+      log: {
+        blockedRequests: file.privateAddressWhitelist?.log?.blockedRequests !== false,
+        allowedRequests: file.privateAddressWhitelist?.log?.allowedRequests === true,
+      },
+      allowedRanges: Array.isArray(file.privateAddressWhitelist?.allowedRanges) ? file.privateAddressWhitelist.allowedRanges.map(String) : ['127.0.0.0/8', '::1/128'],
+    },
+    sync: { allowPrivateAddressesForUsers: file.sync?.allowPrivateAddressesForUsers === true },
+    whitelistImportDomains: Array.isArray(file.whitelistImportDomains) ? file.whitelistImportDomains.map(String) : ['localhost', 'cdn.discordapp.com', 'files.catbox.moe', 'raw.githubusercontent.com'],
   };
   if (!fs.existsSync(configPath) && !process.env.ST_DATA_DIR) {
     // what the environment set for this run (the host, the password, the data folder) stays out of the file

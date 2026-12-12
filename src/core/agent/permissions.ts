@@ -74,6 +74,8 @@ export function describeAccess(target: PermissionTarget, access: PermissionAcces
   if (target.kind === 'web') return target.name ? `read pages from ${target.name}` : 'search the web';
   if (target.kind === 'files') return `${access === 'read' ? 'read' : 'change'} files in ${target.name}`;
   if (target.kind === 'character' && !target.name) return 'create a character card';
+  if (target.kind === 'character' && target.name === '*') return 'change every character card';
+  if (target.kind === 'world' && !target.name) return 'create a lorebook';
   if (target.kind === 'character' && access === 'run') return `play-test the character card "${target.name}" (run its scripts and send its prompts to the AI)`;
   return `${access === 'read' ? 'read' : 'change'} the ${KIND_NAMES[target.kind]} "${target.name}"`;
 }
@@ -96,6 +98,10 @@ export function partialMessage(target: PermissionTarget, left: string, reason?: 
 }
 
 const API_KINDS: Record<string, PermissionKind> = { worlds: 'world', presets: 'preset', characters: 'character' };
+/** SillyTavern's card endpoints that name the card in the body (`avatar_url`), and what they do to it */
+const ST_CARD_ROUTES: Record<string, PermissionAccess> = { get: 'read', export: 'read', edit: 'write', 'edit-avatar': 'write', 'edit-attribute': 'write', rename: 'write', delete: 'write' };
+/** SillyTavern's preset endpoints that name the preset in the body (`name`) and change it */
+const ST_PRESET_WRITES = ['save', 'delete'];
 
 /**
  * The world book, preset or card a request to the app's server reads or writes (`path` without the
@@ -132,19 +138,38 @@ export function accessOfRequest(method: string, path: string, body?: string): { 
     try { host = new URL(String(JSON.parse(body ?? '{}').url ?? '')).hostname; } catch { /* not a URL: the server refuses it */ }
     return { target: { kind: 'web', name: host }, access: 'read' };
   }
+  // ST's asset download: a file from a site, into the user's assets
+  if (seg[1] === 'assets' && seg[2] === 'download' && m === 'POST') {
+    let host = '';
+    try { host = new URL(String(JSON.parse(body ?? '{}').url ?? '')).hostname; } catch { /* not a URL: the server refuses it */ }
+    return { target: { kind: 'web', name: host }, access: 'read' };
+  }
   const kind = API_KINDS[seg[1]];
-  if (seg[1] === 'worldinfo' || (kind === 'character' && (seg[2] === 'get' || seg[2] === 'edit') && seg.length === 3)) {
+  const stRoute = m === 'POST' && seg.length === 3;
+  const stCard = kind === 'character' && stRoute && (seg[2] in ST_CARD_ROUTES || seg[2] === 'merge-attributes');
+  if (seg[1] === 'worldinfo' || stCard || (kind === 'preset' && stRoute && ST_PRESET_WRITES.includes(seg[2]))) {
     let json: Record<string, unknown> | undefined;
     try { json = body ? JSON.parse(body) : undefined; } catch { /* not JSON */ }
-    if (kind === 'character') return { target: { kind, name: String(json?.avatar_url ?? '') }, access: seg[2] === 'get' ? 'read' : 'write' };
-    if (seg[2] === 'get' || seg[2] === 'edit') return { target: { kind: 'world', name: String(json?.name ?? '') }, access: seg[2] === 'get' ? 'read' : 'write' };
+    // ST's merge: one card (`avatar`), or with `avatars` the ones listed, every card when the list is empty
+    if (kind === 'character' && seg[2] === 'merge-attributes') {
+      const avatars = Array.isArray(json?.avatars) ? json?.avatars as unknown[] : null;
+      return { target: { kind, name: avatars ? (avatars.length === 1 ? String(avatars[0]) : '*') : String(json?.avatar ?? '') }, access: 'write' };
+    }
+    if (kind === 'character') return { target: { kind, name: String(json?.avatar_url ?? '') }, access: ST_CARD_ROUTES[seg[2]] };
+    // ST's instruct, context, system prompt and reasoning templates (other `apiId`s) are not presets of the app
+    if (kind === 'preset') return json?.apiId === 'openai' ? { target: { kind, name: String(json?.name ?? '') }, access: 'write' } : undefined;
+    if (seg[2] === 'get' || seg[2] === 'edit' || seg[2] === 'delete') return { target: { kind: 'world', name: String(json?.name ?? '') }, access: seg[2] === 'get' ? 'read' : 'write' };
+    // a book imported from a file is named after the file, which the form's text does not carry
+    if (seg[2] === 'import') return { target: { kind: 'world', name: '' }, access: 'write' };
     return undefined;
   }
   if (!kind) return undefined;
   // a new card (created, imported, or a copy of one)
-  if (kind === 'character' && m === 'POST' && (seg.length === 2 || (seg.length === 3 && (seg[2] === 'import' || seg[2] === 'create')) || seg[3] === 'duplicate')) return { target: { kind, name: '' }, access: 'write' };
-  // the lists of names, and many cards at once: ST's /all, the page's batch (server/card-batch.ts)
-  if (seg.length < 3 || (kind === 'character' && (seg[2] === 'all' || (seg[2] === 'batch' && seg.length === 3)))) return undefined;
+  if (kind === 'character' && m === 'POST' && (seg.length === 2 || (seg.length === 3 && (seg[2] === 'import' || seg[2] === 'create' || seg[2] === 'duplicate')) || seg[3] === 'duplicate')) return { target: { kind, name: '' }, access: 'write' };
+  // the lists of names, and many cards at once: ST's /all and /chats, the page's batch (server/card-batch.ts);
+  // ST's preset restore only reads the preset SillyTavern ships
+  if (seg.length < 3 || (kind === 'character' && (seg[2] === 'all' || ((seg[2] === 'batch' || seg[2] === 'chats') && seg.length === 3)))) return undefined;
+  if (kind === 'preset' && stRoute && seg[2] === 'restore') return undefined;
   const target = { kind, name: seg[2] };
   const sub = seg[3];
   if (m === 'GET') return sub === undefined || sub === 'raw' || sub === 'export' ? { target, access: 'read' } : undefined;

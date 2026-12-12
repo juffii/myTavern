@@ -470,6 +470,10 @@ export function UserSettingsPanel() {
               <div className="menu_button whitespacenowrap" title={t('Reload and redraw the currently open chat.')} onClick={() => void reloadChat()}>
                 <small>{t('Reload Chat')}</small>
               </div>
+              {/* the panel's code loads when it is opened (backup-sync.tsx) */}
+              <div id="mt_backup_sync_button" className="menu_button whitespacenowrap" data-mt-search title={t('Download or import a backup of this account, and sync it with other devices')} onClick={() => void import('./backup-sync').then(m => m.openBackupSync())}>
+                <small>{t('Backup & sync')}</small>
+              </div>
               {/* the SillyTavern folder is the machine owner's: the server names it to admins only */}
               {st.boot?.st.available && isAdminUser() ? (
                 <div id="mt_st_reimport" className="menu_button whitespacenowrap" data-mt-search title={t("Import connection profiles with their API keys, personas, World Info settings and the selected preset from SillyTavern's settings.json and secrets.json")} onClick={() => void reimportFromST()}>

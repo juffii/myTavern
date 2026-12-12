@@ -11,3 +11,10 @@ docs/.vitepress/cache/
 # Docker: the compose file's volumes and password
 docker/
 .env
+
+# this computer only: tunnel launcher, downloaded tools, scratch files, Claude Code settings
+Start-Tunnel.bat
+scripts/start-tunnel.ps1
+.bin/
+scratch/
+.claude/

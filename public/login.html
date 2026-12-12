@@ -38,6 +38,9 @@
                         <h3 id="discreetLoginPrompt" data-i18n="Enter Login Details">
                             Enter Login Details
                         </h3>
+                        <h3 id="registerPrompt" style="display:none;" data-i18n="Create an Account">
+                            Create an Account
+                        </h3>
                         <div id="userListBlock" class="wide100p">
                             <div id="userList" class="flex-container justifySpaceEvenly"></div>
                             <div id="handleEntryBlock" style="display:none;" class="flex-container flexFlowColumn alignItemsCenter">
@@ -62,6 +65,22 @@
                                     <div id="cancelRecovery" class="menu_button" data-i18n="Cancel">Cancel</div>
                                 </div>
                             </div>
+                        </div>
+                        <!-- myTavern's: open registration and the sign-in providers (the admin panel's "Sign-in & limits") -->
+                        <form id="registerBlock" style="display:none;" class="flex-container flexFlowColumn alignItemsCenter wide100p" action="javascript:void(0);">
+                            <input id="registerName" class="text_pole" type="text" placeholder="Display name" data-i18n="[placeholder]Display name" autocomplete="nickname">
+                            <input id="registerHandle" class="text_pole" type="text" placeholder="User handle" data-i18n="[placeholder]User handle" autocomplete="username" autocapitalize="off" spellcheck="false">
+                            <small class="registerHint" data-i18n="Lowercase letters, numbers and dashes. It names your account and can't be changed later.">Lowercase letters, numbers and dashes. It names your account and can't be changed later.</small>
+                            <input id="registerPassword" class="text_pole" type="password" placeholder="Password" data-i18n="[placeholder]Password" autocomplete="new-password">
+                            <input id="registerConfirm" class="text_pole" type="password" placeholder="Confirm password" data-i18n="[placeholder]Confirm password" autocomplete="new-password">
+                            <div class="flex-container flexGap10">
+                                <div id="registerButton" class="menu_button" data-i18n="Create account">Create account</div>
+                                <div id="cancelRegister" class="menu_button" data-i18n="Cancel">Cancel</div>
+                            </div>
+                        </form>
+                        <div id="otherLoginBlock" style="display:none;" class="flex-container flexFlowColumn alignItemsCenter wide100p">
+                            <div id="oauthButtons" class="flex-container justifyCenter flexGap10"></div>
+                            <a id="showRegister" href="#" onclick="return false;" style="display:none;" data-i18n="No account yet? Create one">No account yet? Create one</a>
                         </div>
                         <div class="neutral_warning" id="errorMessage">
                         </div>

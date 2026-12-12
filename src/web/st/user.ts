@@ -12,6 +12,10 @@
  * - myTavern keeps no settings snapshots, so the Account popup leaves that button out;
  * - the toasts' texts go through the locale (ST shows them in English);
  * - logging out first saves what the page has not saved yet, and tells the other tabs and the service worker.
+ *
+ * myTavern's additions: the storage a user uses and its quota (the Account popup, each row of the Admin Panel, where
+ * an admin changes a user's quota), linking and unlinking GitHub and Discord in the Account popup, and the Admin
+ * Panel's "Sign-in & limits" tab (registration, the default quota, the providers: server/users.ts SignInSettings).
  */
 import { POPUP_RESULT, POPUP_TYPE, callGenericPopup } from './popup';
 import { canViewSecrets } from './secrets';
@@ -61,6 +65,8 @@ export function initUserControls(account) {
     });
     // the rest of the record (avatar, password, created), once the app's own startup requests are done
     eventSource.once(event_types.APP_READY, () => void getCurrentUser());
+    // back from linking a provider (server/oauth.ts): the outcome, once
+    eventSource.once(event_types.APP_READY, showOAuthOutcome);
     setInterval(async () => {
         if (currentUser) {
             await extendUserSession();
@@ -112,11 +118,12 @@ export function getCurrentUserHandle() {
 
 /**
  * Get the current user.
+ * @param {boolean} [withUsage] also measure the storage it uses (the Account popup; the startup read does not walk its folder)
  * @returns {Promise<void>}
  */
-async function getCurrentUser() {
+async function getCurrentUser(withUsage = false) {
     try {
-        const response = await fetch('/api/users/me', {
+        const response = await fetch(withUsage ? '/api/users/me?usage=1' : '/api/users/me', {
             headers: getRequestHeaders(),
         });
 
@@ -582,8 +589,90 @@ async function resetEverything(callback) {
     }
 }
 
+const MB = 1024 * 1024;
+/** Megabytes as the quota text shows them: one decimal. */
+const megabytes = bytes => Number((Number(bytes || 0) / MB).toFixed(1));
+
+/**
+ * A user's storage line: "12.3 MB of 100 MB" with a quota, "12.3 MB (no limit)" without, "–" when it was not
+ * measured yet.
+ * @param {number | null | undefined} usage bytes
+ * @param {number | undefined} quota bytes, 0 for none
+ */
+function formatStorage(usage, quota) {
+    if (usage === null || usage === undefined) return '–';
+    return quota ? t`${megabytes(usage)} MB of ${megabytes(quota)} MB` : t`${megabytes(usage)} MB (no limit)`;
+}
+
+/**
+ * The Account popup's providers: each one the admin turned on, or the user linked, with Link or Unlink. Linking is
+ * the provider's sign-in, which comes back to the app (showOAuthOutcome).
+ */
+function renderProviderLinks(template) {
+    const list = template.find('.userProviderList').empty();
+    const providers = (currentUser.oauth ?? []).filter(p => p.enabled || p.linked);
+    template.find('.userSignInBlock').toggle(accountsEnabled && providers.length > 0);
+    for (const provider of providers) {
+        const row = $('<div class="flex-container alignItemsCenter flexGap10"></div>').attr('data-provider', provider.id);
+        row.append($('<span></span>').text(provider.linked ? t`${provider.name}: linked as ${provider.linked}` : t`${provider.name}: not linked`));
+        if (provider.linked) {
+            row.append($('<div class="userUnlinkButton menu_button menu_button_icon"><i class="fa-fw fa-solid fa-link-slash"></i><span></span></div>')
+                .find('span').text(t('Unlink')).end()
+                .on('click', () => unlinkProvider(provider, template)));
+        } else if (provider.enabled) {
+            row.append($('<div class="userLinkButton menu_button menu_button_icon"><i class="fa-fw fa-solid fa-link"></i><span></span></div>')
+                .find('span').text(t`Link ${provider.name}`).end()
+                .on('click', async () => {
+                    // the page is left for the provider's: what it has not saved goes first
+                    await savePending();
+                    location.href = `/api/users/oauth/${encodeURIComponent(provider.id)}?intent=link`;
+                }));
+        }
+        list.append(row);
+    }
+}
+
+async function unlinkProvider(provider, template) {
+    try {
+        const response = await fetch('/api/users/oauth/unlink', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ provider: provider.id }),
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            toastr.error(t(data.error || 'Unknown error'), t`Could not unlink ${provider.name}`);
+            return;
+        }
+        await getCurrentUser();
+        renderProviderLinks(template);
+    } catch (error) {
+        console.error('Error unlinking:', error);
+    }
+}
+
+/** What the return from linking a provider (?oauth=<code>, server/oauth.ts) says; the address loses the code. */
+const OAUTH_OUTCOMES = {
+    linked: 'The account is linked. You can sign in with it from now on.',
+    taken: 'That account is already linked to another user here.',
+    guild: 'Your Discord account is not in a server, or does not have a role, that this site admits.',
+    denied: 'The sign-in was cancelled.',
+    state: 'The sign-in took too long or was started in another browser. Try again.',
+    'provider-off': 'This way of signing in is not available.',
+    failed: 'Signing in with the provider failed. Try again later, or ask your admin.',
+};
+function showOAuthOutcome() {
+    const url = new URL(location.href);
+    const code = url.searchParams.get('oauth');
+    if (!code) return;
+    url.searchParams.delete('oauth');
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    if (code === 'linked') toastr.success(t(OAUTH_OUTCOMES.linked));
+    else toastr.error(t(OAUTH_OUTCOMES[code] ?? OAUTH_OUTCOMES.failed));
+}
+
 async function openUserProfile() {
-    await getCurrentUser();
+    await getCurrentUser(true);
     const template = $(await renderTemplateAsync('userProfile'));
     template.find('.userName').text(currentUser.name);
     template.find('.userHandle').text(currentUser.handle);
@@ -592,6 +681,8 @@ async function openUserProfile() {
     template.find('.userCreated').text(new Date(currentUser.created).toLocaleString());
     template.find('.hasPassword').toggle(currentUser.password);
     template.find('.noPassword').toggle(!currentUser.password);
+    template.find('.userStorage').text(formatStorage(currentUser.usage, currentUser.quota));
+    renderProviderLinks(template);
     // myTavern keeps no settings snapshots
     template.find('.userSettingsSnapshotsButton').remove();
     template.find('.userChangeNameButton').on('click', async () => changeName(currentUser.handle, currentUser.name, async () => {
@@ -602,6 +693,8 @@ async function openUserProfile() {
         await getCurrentUser();
         template.find('.hasPassword').toggle(currentUser.password);
         template.find('.noPassword').toggle(!currentUser.password);
+        // a password makes an account a provider made an ordinary one: its last link may go now
+        renderProviderLinks(template);
     }));
     template.find('.userBackupButton').on('click', function () {
         $(this).addClass('disabled');
@@ -691,6 +784,104 @@ async function changeAvatar(handle, avatar) {
     }
 }
 
+const PROVIDER_NAMES = { github: 'GitHub', discord: 'Discord' };
+
+/**
+ * An admin sets a user's own quota in MB: empty is the default again (users who are not admins have it, admins
+ * none), 0 no limit.
+ */
+async function changeQuota(user, callback) {
+    const result = await callGenericPopup(
+        t`Storage quota of ${user.handle} in MB. Empty: the default for users who are not admins (admins have none); 0: no limit.`,
+        POPUP_TYPE.INPUT,
+        user.quotaMb === null || user.quotaMb === undefined ? '' : String(user.quotaMb),
+        { okButton: t('Save'), cancelButton: t('Cancel'), wide: false, large: false },
+    );
+    if (typeof result !== 'string') return;
+    const text = result.trim();
+    if (text && !(Number(text) >= 0)) {
+        toastr.error(t('Enter a number of megabytes, 0 or more.'), t('Failed to change the quota'));
+        return;
+    }
+    try {
+        const response = await fetch('/api/users/admin/set-quota', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ handle: user.handle, quotaMb: text === '' ? null : Number(text) }),
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            toastr.error(t(data.error || 'Unknown error'), t('Failed to change the quota'));
+            return;
+        }
+        callback();
+    } catch (error) {
+        console.error('Error changing the quota:', error);
+    }
+}
+
+/** The "Sign-in & limits" form's fields by name ("github.clientId" is settings.github.clientId). */
+function settingsFields(template) {
+    return template.find('.signInSettingsForm [name]').toArray();
+}
+
+/** The sign-in settings into the form; a saved client secret shows as set, never as its text. */
+function fillSignInSettings(template, settings) {
+    for (const field of settingsFields(template)) {
+        const [group, key] = field.name.includes('.') ? field.name.split('.') : [null, field.name];
+        const value = group ? settings[group]?.[key] : settings[key];
+        if (field.type === 'checkbox') field.checked = !!value;
+        else if (key === 'clientSecret') {
+            field.value = '';
+            field.placeholder = settings[group]?.hasClientSecret ? t('Saved. Type a new one to replace it.') : t('Not set');
+        } else field.value = Array.isArray(value) ? value.join(', ') : String(value ?? '');
+    }
+    // the address the provider sends users back to, as this admin reaches the server
+    template.find('.signInProvider').each(function () {
+        $(this).find('.oauthCallbackUrl').val(`${location.origin}/api/users/oauth/callback/${$(this).data('provider')}`);
+    });
+}
+
+async function loadSignInSettings(template) {
+    try {
+        const response = await fetch('/api/users/admin/get-settings', { method: 'POST', headers: getRequestHeaders() });
+        if (!response.ok) throw new Error(`${response.status}`);
+        fillSignInSettings(template, await response.json());
+    } catch (error) {
+        console.error('Error loading the sign-in settings:', error);
+        toastr.error(t('Could not load the sign-in settings.'));
+    }
+}
+
+async function saveSignInSettings(template) {
+    const settings = { github: {}, discord: {} };
+    for (const field of settingsFields(template)) {
+        const [group, key] = field.name.includes('.') ? field.name.split('.') : [null, field.name];
+        let value = field.type === 'checkbox' ? field.checked : field.type === 'number' ? Number(field.value) : field.value;
+        // an empty secret field keeps the saved secret
+        if (key === 'clientSecret' && !value) continue;
+        if (key === 'allowedGuildIds' || key === 'requiredRoleIds') value = String(value).split(/[\s,]+/).filter(Boolean);
+        if (group) settings[group][key] = value;
+        else settings[key] = value;
+    }
+    try {
+        const response = await fetch('/api/users/admin/save-settings', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify(settings),
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            toastr.error(t(data.error || 'Unknown error'), t('Could not save the sign-in settings.'));
+            return;
+        }
+        fillSignInSettings(template, await response.json());
+        toastr.success(t('Sign-in settings saved.'));
+    } catch (error) {
+        console.error('Error saving the sign-in settings:', error);
+    }
+}
+
 async function openAdminPanel() {
     async function renderUsers() {
         const users = await getUsers();
@@ -702,9 +893,15 @@ async function openAdminPanel() {
             userBlock.find('.userStatus').text(user.enabled ? t('Enabled') : t('Disabled'));
             userBlock.find('.userRole').text(user.admin ? t('Admin') : t('User'));
             userBlock.find('.avatar img').attr('src', user.avatar);
+            // an account a provider made has no password, and is entered through the provider only
             userBlock.find('.hasPassword').toggle(user.password);
-            userBlock.find('.noPassword').toggle(!user.password);
+            userBlock.find('.noPassword').toggle(!user.password && !user.providerOnly);
+            userBlock.find('.providerOnly').toggle(!user.password && !!user.providerOnly);
             userBlock.find('.userCreated').text(new Date(user.created).toLocaleString());
+            userBlock.find('.userStorage').text(formatStorage(user.usage, user.quota));
+            userBlock.find('.userProvidersLine').toggle(!!user.providers?.length);
+            userBlock.find('.userProviders').text((user.providers ?? []).map(p => PROVIDER_NAMES[p] ?? p).join(', '));
+            userBlock.find('.userQuotaButton').on('click', () => changeQuota(user, renderUsers));
             userBlock.find('.userEnableButton').toggle(!user.enabled).on('click', () => enableUser(user.handle, renderUsers));
             userBlock.find('.userDisableButton').toggle(user.enabled).on('click', () => disableUser(user.handle, renderUsers));
             userBlock.find('.userPromoteButton').toggle(!user.admin).on('click', () => promoteUser(user.handle, renderUsers));
@@ -745,6 +942,12 @@ async function openAdminPanel() {
         template.find('.navTab').each(function () {
             $(this).toggle(this.classList.contains(target));
         });
+    });
+    // the sign-in settings are read when their tab is first opened: most visits to the panel never need them
+    template.find('.signInSettingsButton').one('click', () => void loadSignInSettings(template));
+    template.find('.signInSettingsForm').on('submit', function (event) {
+        event.preventDefault();
+        void saveSignInSettings(template);
     });
 
     template.find('.createUserDisplayName').on('input', async function () {

@@ -46,7 +46,7 @@ With user accounts on (`"enableUserAccounts": true` in `config.json`), whoever o
 
 With accounts on and no `auth`, when `host` is not an address of this computer, every enabled admin must have a password, or the server refuses to start; users without a password who are not admins only get a warning. The existing data belongs to the default user, `default-user`, which is an admin and starts without a password; set one in the account panel, or stop myTavern and run `npm run recover -- default-user <new password>`.
 
-Accounts are described in full, with the login page, the admin panel, forgotten passwords and the limits on sign-in attempts, in [User accounts](/en/admin/accounts).
+Accounts are described in full, with the login page, the admin panel, forgotten passwords and the limits on sign-in attempts, in [User accounts](/en/admin/accounts). The same page covers what an instance open to people you do not know needs: open registration, signing in with GitHub or Discord, storage quotas, and the limit on private addresses.
 
 ## Access through a tunnel or a reverse proxy
 
@@ -100,4 +100,6 @@ Anyone who gets past the password can do everything you can do in the interface:
 - `allowShell` stays off unless you really need it. While it is on, requests that pass the password check can run commands on this computer, so a leaked password means someone controls the computer. What it does is described in [Files and commands](/en/agent/files-and-commands).
 - `allowKeysExposure` stays off, so that even someone who gets into the interface cannot see your API keys in full.
 - `enableServerPlugins` is on only when needed, and you install only plugins and extensions from sources you trust.
+- When people you do not know can sign in (open registration, or GitHub or Discord sign-in that creates accounts), a default storage quota is set in **Sign-in & limits**, and other users are not admins. See [User accounts](/en/admin/accounts#before-opening-access).
+- With accounts on, users who are not admins cannot make the server reach private addresses on this computer or the local network. Turn on `privateAddressWhitelist` and list services there in `allowedRanges` only when other users should use them; see [Private addresses](/en/admin/configuration#private-addresses).
 - When remote access is no longer needed, set `host` back to `"127.0.0.1"` and shut the tunnel down.

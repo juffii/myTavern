@@ -7,6 +7,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
@@ -27,7 +28,7 @@ const fake = http.createServer((req, res) => {
   req.on('data', d => (body += d));
   req.on('end', () => {
     const json = JSON.parse(body || '{}');
-    seen.push({ ...json, _auth: req.headers.authorization });
+    seen.push({ ...json, _auth: req.headers.authorization, _probe: req.headers['x-probe'], _url: req.url, _method: req.method, _cookie: req.headers.cookie });
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'CUSTOM_REPLY' }, finish_reason: 'stop' }], usage: { prompt_tokens: 11, completion_tokens: 3 } }));
   });
@@ -47,7 +48,7 @@ fs.writeFileSync(path.join(appDir, 'settings.json'), JSON.stringify({
 
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: appDir, MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' },
+  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: appDir, MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off', MYTAVERN_CORS_PROXY: '1', MYTAVERN_REQUEST_COMPRESSION: '1' },
 });
 child.stderr.on('data', d => process.stderr.write('[server] ' + d));
 let browser;
@@ -125,6 +126,109 @@ try {
   assert.match(merged.messages[0].content, /first part[\s\S]*second part/);
   assert.equal(merged._auth, 'Bearer sk-named', 'the key named by secret_id is used');
   assert.equal(first.messages.length, 2, 'without custom_prompt_post_processing nothing is merged');
+  // ST's Custom source: the request's additional headers and body parameters (YAML or JSON text) reach the endpoint,
+  // an additional Authorization header as its key, and the parameters to leave out do not; the headers go to
+  // the model list too
+  await page.evaluate(async fakeUrl => {
+    const ctx = window.SillyTavern.getContext();
+    const post = (path, body) => fetch(path, { method: 'POST', headers: ctx.getRequestHeaders(), body: JSON.stringify(body) }).then(r => r.text());
+    await post('/api/backends/chat-completions/generate', {
+      chat_completion_source: 'custom', custom_url: fakeUrl, model: 'fake-model', stream: false, temperature: 0.5, top_p: 0.9, messages: [{ role: 'user', content: 'with extras' }],
+      custom_include_headers: JSON.stringify({ Authorization: 'Bearer from-header', 'X-Probe': 'yes' }), custom_include_body: 'enable_thinking: false\ntop_k: 5', custom_exclude_body: '- top_p',
+    });
+    await post('/api/backends/chat-completions/status', { chat_completion_source: 'custom', custom_url: fakeUrl, custom_include_headers: 'Authorization: Bearer from-header' });
+  }, `http://127.0.0.1:${fake.address().port}/v1`);
+  const [extras, modelList] = seen.slice(-2);
+  assert.deepEqual([extras._auth, extras._probe, extras.enable_thinking, extras.top_k, extras.temperature, 'top_p' in extras], ['Bearer from-header', 'yes', false, 5, 0.5, false], "the Custom source's additional headers and body parameters");
+  assert.equal(modelList._auth, 'Bearer from-header', "the Custom source's additional headers on its model list");
+  // ST's CORS proxy (enableCorsProxy): the page's request goes on to the other site with its headers and body, without
+  // this server's cookies; not to this server itself, and not for another site's page
+  const fakeOrigin = `http://127.0.0.1:${fake.address().port}`;
+  const viaProxy = await page.evaluate(async target => {
+    document.cookie = 'probe=1; path=/';
+    const r = await fetch('/proxy/' + target, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Probe': 'proxied' }, body: JSON.stringify({ through: 'proxy' }) });
+    const circular = await fetch('/proxy/' + location.origin + '/api/settings');
+    return { status: r.status, type: r.headers.get('content-type'), body: await r.json(), circular: circular.status };
+  }, `${fakeOrigin}/some/path`);
+  assert.deepEqual([viaProxy.status, viaProxy.type, viaProxy.body.choices[0].message.content, viaProxy.circular], [200, 'application/json', 'CUSTOM_REPLY', 400]);
+  const proxiedRequest = seen.at(-1);
+  assert.deepEqual([proxiedRequest._method, proxiedRequest._url, proxiedRequest.through, proxiedRequest._probe, proxiedRequest._cookie], ['POST', '/some/path', 'proxy', 'proxied', undefined], 'the request as the other site receives it');
+  assert.equal((await fetch(`${url}/proxy/${fakeOrigin}/x`, { headers: { Origin: 'https://elsewhere.example' } })).status, 403, "another site's page is refused");
+  assert.equal((await fetch(`${url}/proxy/${fakeOrigin}/x`, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+  // ST's settings save. The page posts its whole settings object at every save, which extensions watch for (the
+  // request's body and its answer), gzipped when it is large and the configuration says so.
+  const savesSeen = [];
+  page.on('request', r => { if (new URL(r.url()).pathname === '/api/settings/save') savesSeen.push(`${r.method()} ${r.headers()['content-encoding'] ?? 'plain'}`); });
+  const pageSave = await page.evaluate(async () => {
+    const ctx = window.SillyTavern.getContext();
+    const original = window.fetch, watched = [];
+    window.fetch = function (input, init) {
+      const result = original.call(this, input, init);
+      if (String(input instanceof Request ? input.url : input).endsWith('/api/settings/save')) {
+        watched.push(result.then(async r => ({ probe: typeof init?.body === 'string' ? JSON.parse(init.body).extension_settings?.saveProbe ?? null : 'compressed', answer: await r.clone().json() })));
+      }
+      return result;
+    };
+    try {
+      ctx.extensionSettings.saveProbe = 'small';
+      await ctx.saveSettings();
+      // nothing changed: ST's page still posts
+      await ctx.saveSettings();
+      ctx.extensionSettings.saveProbe = 'large';
+      ctx.extensionSettings.saveProbeData = 'x'.repeat(400000);
+      await ctx.saveSettings();
+    } finally {
+      window.fetch = original;
+    }
+    return (await Promise.all(watched)).map(w => `${w.probe} ${JSON.stringify(w.answer)}`);
+  });
+  const ok = JSON.stringify({ result: 'ok' });
+  assert(pageSave.filter(w => w === `small ${ok}`).length >= 2, `the page's saves as an extension watching them sees them: ${pageSave.join(' | ')}`);
+  assert(pageSave.includes(`compressed ${ok}`), pageSave.join(' | '));
+  assert(savesSeen.includes('POST plain') && savesSeen.includes('POST gzip'), savesSeen.join(' | '));
+  // an extension's own save of the object it read: what it changed is saved, what it left out stays, the settings
+  // ST's object has no place for are untouched; a gzipped body is read as what it holds
+  const jsonHeaders = { 'Content-Type': 'application/json' };
+  const stSettings = async () => { const got = await (await fetch(url + '/api/settings/get', { method: 'POST', headers: jsonHeaders, body: '{}' })).json(); return { got, settings: JSON.parse(got.settings) }; };
+  const read = await stSettings();
+  assert.deepEqual([read.settings.extension_settings.saveProbe, read.settings.extension_settings.saveProbeData.length, Array.isArray(read.settings.extension_settings.regex), read.got.request_compression.enabled], ['large', 400000, true, true]);
+  read.settings.extension_settings.directProbe = 1;
+  read.settings.world_info_settings.world_info_depth = 6;
+  assert.deepEqual(await (await fetch(url + '/api/settings/save', { method: 'POST', headers: jsonHeaders, body: JSON.stringify(read.settings) })).json(), { result: 'ok' });
+  const gzipped = zlib.gzipSync(JSON.stringify({ extension_settings: { ...read.settings.extension_settings, directProbe: 2 } }));
+  assert.deepEqual(await (await fetch(url + '/api/settings/save', { method: 'POST', headers: { ...jsonHeaders, 'Content-Encoding': 'gzip' }, body: gzipped })).json(), { result: 'ok' });
+  const kept = await (await fetch(url + '/api/settings')).json();
+  assert.deepEqual([kept.extensionSettings.directProbe, kept.worldInfo.depth, 'regex' in kept.extensionSettings, kept.profiles.length, kept.activeProfile], [2, 6, false, 2, 'mock']);
+  // ST's settings snapshots: one made, listed, read as ST's settings object, and restored after a change
+  const post = (path, body) => fetch(url + path, { method: 'POST', headers: jsonHeaders, body: JSON.stringify(body ?? {}) });
+  assert.equal((await post('/api/settings/make-snapshot')).status, 204);
+  const snapshots = await (await post('/api/settings/get-snapshots')).json();
+  assert.equal(snapshots.length, 1);
+  assert.match(snapshots[0].name, /^settings_default-user_\d{8}-\d{6}\.json$/);
+  assert.ok(snapshots[0].size > 0 && snapshots[0].date > 0);
+  assert.equal(JSON.parse(await (await post('/api/settings/load-snapshot', { name: snapshots[0].name })).text()).extension_settings.directProbe, 2);
+  assert.deepEqual(await (await post('/api/settings/save', { extension_settings: { ...read.settings.extension_settings, directProbe: 3 } })).json(), { result: 'ok' });
+  assert.equal((await (await fetch(url + '/api/settings')).json()).extensionSettings.directProbe, 3);
+  assert.equal((await post('/api/settings/restore-snapshot', { name: snapshots[0].name })).status, 204);
+  const restored = await (await fetch(url + '/api/settings')).json();
+  assert.deepEqual([restored.extensionSettings.directProbe, restored.worldInfo.depth, restored.profiles.length, restored.activeProfile], [2, 6, 2, 'mock'], 'the snapshot is back, the settings it does not carry stay');
+  assert.equal((await post('/api/settings/load-snapshot', { name: 'settings.json' })).status, 400, 'not a snapshot of this user');
+  assert.equal((await post('/api/settings/restore-snapshot', { name: '../settings_default-user_x.json' })).status, 400);
+  assert.equal((await post('/api/settings/load-snapshot', { name: 'settings_default-user_gone.json' })).status, 404);
+  // ST's media listing: the folders of user/images and one folder's files by date or name, by kind
+  const media = async (path, body) => { const r = await fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  for (const [filename, format] of [['b-second', 'png'], ['a-first', 'png'], ['clip', 'mp4']]) {
+    assert.equal((await media('/api/images/upload', { image: 'eA==', format, ch_name: 'Listed', filename })).status, 200);
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.deepEqual((await media('/api/images/folders', {})).body, ['Listed']);
+  assert.deepEqual((await media('/api/images/list', { folder: 'Listed' })).body, ['b-second.png', 'a-first.png'], 'pictures only, oldest first');
+  assert.deepEqual((await media('/api/images/list', { folder: 'Listed', sortField: 'name', sortOrder: 'desc', type: 3 })).body, ['clip.mp4', 'b-second.png', 'a-first.png'], 'pictures and videos by name, last first');
+  assert.deepEqual((await media('/api/images/list/Listed', {})).body, ['b-second.png', 'a-first.png'], "the folder in the address, ST's older form");
+  assert.equal((await media('/api/images/list', {})).status, 400);
+  // a world book without a name or entries is refused as in ST, not written
+  assert.equal((await fetch(url + '/api/worldinfo/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'NoEntries', data: {} }) })).status, 400);
+  assert.equal((await fetch(url + '/api/worldinfo/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { entries: {} } }) })).status, 400);
   // a streamed reasoning signature reaches ChatCompletionService's state, as ST's custom-request.js keeps it
   const signature = await page.evaluate(async () => {
     const ctx = window.SillyTavern.getContext();

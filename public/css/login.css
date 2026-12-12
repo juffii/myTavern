@@ -300,6 +300,33 @@ body.login .userSelect .avatar {
     flex: none;
 }
 
+/* the register form and the other ways in, under the users (ST's st-tailwind justifyCenter) */
+.justifyCenter {
+    justify-content: center;
+}
+
+body.login #registerBlock,
+body.login #otherLoginBlock {
+    margin: 2px;
+}
+
+body.login #otherLoginBlock {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--SmartThemeBorderColor);
+}
+
+body.login .registerHint {
+    color: var(--SmartThemeEmColor);
+    text-align: left;
+    width: 100%;
+}
+
+body.login .oauthButton {
+    width: auto;
+    padding: 5px 12px;
+}
+
 /* a phone: two tiles to a row, and inputs the size the browser does not zoom into */
 @media screen and (max-width: 600px) {
     body.login .userSelect {

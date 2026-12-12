@@ -30,7 +30,7 @@ const AVATAR_PREFIX = 'avatar:';
 export const PUBLIC_USER_AVATAR = '/img/user-default.png';
 const COOKIE_SECRET_PATH = 'cookie-secret.txt';
 
-/** ST's User record. */
+/** ST's User record, and what myTavern keeps beside ST's fields. */
 export interface User {
   handle: string;
   name: string;
@@ -40,7 +40,25 @@ export interface User {
   salt: string;
   enabled: boolean;
   admin: boolean;
+  /** the user's own storage quota in MB (quota.ts); 0 no limit; missing: the default for users who are not admins */
+  quotaMb?: number;
+  /** the GitHub and Discord accounts that sign the user in (oauth.ts) */
+  oauth?: Partial<Record<OAuthProvider, OAuthLink>>;
+  /**
+   * made by a sign-in with GitHub or Discord, and without a password since: such an account is entered through its
+   * provider only, never as a passwordless one (the login page, /api/users/login, the auto-login). Setting a
+   * password ends it.
+   */
+  providerOnly?: boolean;
 }
+
+export type OAuthProvider = 'github' | 'discord';
+export const OAUTH_PROVIDERS: readonly OAuthProvider[] = ['github', 'discord'];
+/** A provider's account linked to a user: its id there, and its name there when it was linked. */
+export interface OAuthLink { id: string; name: string; linked: number }
+
+/** Whether nobody may enter the account without a password (or its provider): ST's passwordless users may be. */
+export const isProtected = (user: Pick<User, 'password' | 'providerOnly'>): boolean => !!user.password || !!user.providerOnly;
 
 /** What a request's code sees of its user (UserContext.profile): the record without the password and salt. */
 export type UserProfile = {
@@ -103,6 +121,99 @@ export function newUser(handle: string, name: string, password: string, admin: b
   return { handle, name: name || 'Anonymous', created: Date.now(), password: password ? getPasswordHash(password, salt) : '', salt, admin, enabled: true };
 }
 
+// ---- the sign-in settings an admin edits (the admin panel's "Sign-in & limits") --------------------------
+
+export interface ProviderSettings {
+  enabled: boolean;
+  clientId: string;
+  /** never sent back to the page once saved (signInSettingsView) */
+  clientSecret: string;
+  /** a sign-in by an account linked to nobody makes a new user; off: only linked accounts sign in */
+  createAccounts: boolean;
+}
+export interface DiscordSettings extends ProviderSettings {
+  /** a Discord user must be in one of these servers (none: any Discord user) */
+  allowedGuildIds: string[];
+  /** and, when any are listed, hold one of these roles in that server */
+  requiredRoleIds: string[];
+}
+/**
+ * Kept with the user records (`<data>/_storage`), not in config.json: the admin of a hosted instance has the admin
+ * panel, not the server's files. Read on each use.
+ */
+export interface SignInSettings {
+  /** the login page offers "Create account" */
+  allowRegistration: boolean;
+  /** accounts one address may create in an hour (0: no limit) */
+  registrationsPerHour: number;
+  /** the shortest password registration takes (accounts an admin makes may have any) */
+  minPasswordLength: number;
+  /** the storage quota of users who are not admins and have none of their own, in MB (0: no limit) */
+  defaultQuotaMb: number;
+  github: ProviderSettings;
+  discord: DiscordSettings;
+}
+
+export const DEFAULT_SIGN_IN_SETTINGS: SignInSettings = {
+  allowRegistration: false,
+  registrationsPerHour: 3,
+  minPasswordLength: 8,
+  defaultQuotaMb: 0,
+  github: { enabled: false, clientId: '', clientSecret: '', createAccounts: false },
+  discord: { enabled: false, clientId: '', clientSecret: '', createAccounts: false, allowedGuildIds: [], requiredRoleIds: [] },
+};
+
+const SIGN_IN_SETTINGS_KEY = 'settings:sign-in';
+
+const count = (value: unknown, fallback: number, max = 1_000_000): number => {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(n) ? Math.min(max, Math.max(0, Math.floor(n))) : fallback;
+};
+/** Discord ids (snowflakes): digits only, from a list or text with commas, spaces or new lines. */
+const ids = (value: unknown): string[] => [...new Set((Array.isArray(value) ? value.map(String) : String(value ?? '').split(/[\s,]+/)).map(s => s.trim()).filter(s => /^\d{1,30}$/.test(s)))];
+
+/** Settings as kept: `raw` over the defaults, every field of its type. */
+export function normalizeSignInSettings(raw: unknown): SignInSettings {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const d = DEFAULT_SIGN_IN_SETTINGS;
+  const provider = (p: Record<string, any> | undefined, base: ProviderSettings): ProviderSettings => ({
+    enabled: typeof p?.enabled === 'boolean' ? p.enabled : base.enabled,
+    clientId: typeof p?.clientId === 'string' ? p.clientId.trim() : base.clientId,
+    clientSecret: typeof p?.clientSecret === 'string' ? p.clientSecret.trim() : base.clientSecret,
+    createAccounts: typeof p?.createAccounts === 'boolean' ? p.createAccounts : base.createAccounts,
+  });
+  return {
+    allowRegistration: typeof r.allowRegistration === 'boolean' ? r.allowRegistration : d.allowRegistration,
+    registrationsPerHour: count(r.registrationsPerHour, d.registrationsPerHour),
+    minPasswordLength: Math.max(1, count(r.minPasswordLength, d.minPasswordLength, 1024)),
+    defaultQuotaMb: count(r.defaultQuotaMb, d.defaultQuotaMb),
+    github: provider(r.github, d.github),
+    discord: { ...provider(r.discord, d.discord), allowedGuildIds: r.discord?.allowedGuildIds !== undefined ? ids(r.discord.allowedGuildIds) : [], requiredRoleIds: r.discord?.requiredRoleIds !== undefined ? ids(r.discord.requiredRoleIds) : [] },
+  };
+}
+
+/** What the admin panel is sent: the settings without the client secrets, and whether each is set. */
+export function signInSettingsView(s: SignInSettings) {
+  const hide = <T extends ProviderSettings>({ clientSecret, ...rest }: T) => ({ ...rest, hasClientSecret: !!clientSecret });
+  return { ...s, github: hide(s.github), discord: hide(s.discord) };
+}
+
+/**
+ * The settings an admin saved over `current`: a client secret that is missing or empty stays as it was (the page
+ * never has it), `null` removes it.
+ */
+export function mergeSignInSettings(current: SignInSettings, change: unknown): SignInSettings {
+  const c = (change && typeof change === 'object' ? change : {}) as Record<string, any>;
+  const secret = (p: OAuthProvider) => {
+    const given = c[p]?.clientSecret;
+    return given === null ? '' : typeof given === 'string' && given.trim() ? given.trim() : current[p].clientSecret;
+  };
+  const next = normalizeSignInSettings({ ...current, ...c, github: { ...current.github, ...c.github }, discord: { ...current.discord, ...c.discord } });
+  next.github.clientSecret = secret('github');
+  next.discord.clientSecret = secret('discord');
+  return next;
+}
+
 /** The users' records, in `<dataDir>/_storage` as ST keeps them. */
 export class UserStore {
   private storage: ReturnType<typeof storage.create>;
@@ -148,6 +259,20 @@ export class UserStore {
     await this.storage.setItem(toAvatarKey(handle), avatar);
   }
 
+  /** The sign-in settings (read on each use: an admin's change counts from the next request). */
+  async signInSettings(): Promise<SignInSettings> {
+    return normalizeSignInSettings(await this.storage.getItem(SIGN_IN_SETTINGS_KEY));
+  }
+
+  async setSignInSettings(settings: SignInSettings): Promise<void> {
+    await this.storage.setItem(SIGN_IN_SETTINGS_KEY, normalizeSignInSettings(settings));
+  }
+
+  /** The user a provider's account is linked to. */
+  async byProvider(provider: OAuthProvider, id: string): Promise<User | undefined> {
+    return (await this.all()).find(u => u.oauth?.[provider]?.id === id);
+  }
+
   /**
    * ST's getUserAvatar: the picture the user set, else its default persona's picture as a data URL, else the
    * default picture.
@@ -179,6 +304,19 @@ export function handleUnavailable(dataDir: string, handle: string): string | nul
   if (RESERVED_HANDLES.has(handle)) return `"${handle}" is the name of one of myTavern's own folders in the data folder: choose another handle`;
   if (fs.existsSync(path.join(dataDir, handle))) return `The data folder already has a folder named "${handle}" that belongs to no user: choose another handle, or move that folder away first`;
   return null;
+}
+
+/**
+ * A handle no user has and that /api/users/create would take, made from `text` (a provider's user name) by the
+ * slug rule, with -2, -3, … after it when taken; `fallback` when the name has no letters the rule keeps.
+ */
+export async function freeHandle(store: UserStore, dataDir: string, text: string, fallback: string): Promise<string> {
+  const base = slugify(text) || slugify(fallback) || 'user';
+  const handles = new Set(await store.handles());
+  for (let n = 1; ; n++) {
+    const handle = n === 1 ? base : `${base}-${n}`;
+    if (!handles.has(handle) && !handleUnavailable(dataDir, handle)) return handle;
+  }
 }
 
 // ---- the session cookie -------------------------------------------------------------------------------
@@ -341,7 +479,8 @@ export function verifySecuritySettings(o: { listen: boolean; host: string; basic
 Add "auth": { "username": "...", "password": "..." } to config.json (in a container: set MYTAVERN_PASSWORD), turn on user accounts ("enableUserAccounts": true), or set "host" back to "127.0.0.1".`);
     return { errors, warnings };
   }
-  const unprotected = o.users.filter(u => u.enabled && !u.password);
+  // an account a provider made is entered through the provider only
+  const unprotected = o.users.filter(u => u.enabled && !isProtected(u));
   const admins = unprotected.filter(u => u.admin);
   const others = unprotected.filter(u => !u.admin);
   const recover = (handle: string) => `npm run recover -- ${handle} <password>`;

@@ -39,7 +39,7 @@ try {
   await page.evaluate(() => {
     const ctx = window.SillyTavern.getContext();
     window.__events = {};
-    for (const name of ['GROUP_CHAT_CREATED', 'GROUP_MEMBER_DRAFTED', 'MOVABLE_PANELS_RESET', 'PRESET_RENAMED_BEFORE', 'PRESET_RENAMED']) {
+    for (const name of ['GROUP_CHAT_CREATED', 'GROUP_MEMBER_DRAFTED', 'MOVABLE_PANELS_RESET', 'PRESET_RENAMED_BEFORE', 'PRESET_RENAMED', 'GENERATION_ENDED']) {
       window.__events[name] = [];
       ctx.eventSource.on(ctx.eventTypes[name], (...args) => window.__events[name].push(args));
     }
@@ -52,6 +52,22 @@ try {
   await page.locator('#send_textarea').fill('hello group');
   await page.locator('#send_but').click();
   await page.waitForFunction(() => window.__events.GROUP_MEMBER_DRAFTED.length > 0, null, { timeout: 30000 });
+
+  // an extension saving the open group chat through ST's /api/chats/group/save: the page takes the new content,
+  // so its own next save keeps what the extension wrote
+  await page.waitForFunction(() => window.__events.GENERATION_ENDED.length > 0 && !window.SillyTavern.getContext().chat.at(-1).is_user, null, { timeout: 30000 });
+  const bridged = await page.evaluate(async () => {
+    const ctx = window.SillyTavern.getContext();
+    const id = ctx.getCurrentChatId();
+    const post = (path, body) => fetch(path, { method: 'POST', headers: ctx.getRequestHeaders(), body: JSON.stringify(body) }).then(r => r.json());
+    const chat = structuredClone(ctx.chat);
+    chat.at(-1).mes = 'BRIDGED GROUP';
+    const answer = await post('/api/chats/group/save', { id, chat: [{ chat_metadata: { ...ctx.chatMetadata, bridged: 1 }, user_name: 'unused', character_name: 'unused' }, ...chat] });
+    await ctx.saveChat();
+    const saved = await post('/api/chats/group/get', { id });
+    return { answer, live: [ctx.chat.at(-1).mes, ctx.chatMetadata.bridged], saved: [saved.at(-1).mes, saved[0].chat_metadata.bridged] };
+  });
+  assert.deepEqual(bridged, { answer: { ok: true }, live: ['BRIDGED GROUP', 1], saved: ['BRIDGED GROUP', 1] }, 'a group chat saved through the ST route');
 
   await page.evaluate(async () => { await window.SillyTavern.getContext().executeSlashCommandsWithOptions('/resetpanels'); });
   await page.waitForFunction(() => window.__events.MOVABLE_PANELS_RESET.length > 0, null, { timeout: 15000 });

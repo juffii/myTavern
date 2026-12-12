@@ -15,11 +15,13 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { build } from 'esbuild';
 import { safeJoin, sanitizeFileName } from './stdata';
 import type { ExtensionVersion } from '../core/st/extensions';
 import { stConstantsSource, stModuleExports } from './st';
+import { checkedAddress, restrictedRequest } from './private-address';
 
 export interface DiscoveredExtension {
   /** ST's internal name, `third-party/<folder>` */
@@ -67,9 +69,35 @@ export async function discoverExtensions(root: string, global?: string): Promise
 // ---- Git (SillyTavern's install / update / version / delete) ----------------------------------------
 
 export class ExtensionError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 500, message: string) {
+  constructor(readonly status: 400 | 403 | 404 | 409 | 500, message: string) {
     super(message);
   }
+}
+
+/**
+ * Git's options for reaching `remote` while serving a user who is not an admin (private-address.ts): Git connects
+ * by itself, so its host is checked here first, Git is pinned to the address that was checked (curl's resolve
+ * list), follows no redirect, and speaks HTTP(S) only (submodules included). None for an admin or the server.
+ */
+export async function remoteGuard(remote: string): Promise<string[]> {
+  if (!restrictedRequest()) return [];
+  let url: URL;
+  try {
+    url = new URL(remote);
+  } catch {
+    throw new ExtensionError(400, 'Enter a valid extension Git URL');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new ExtensionError(400, 'Only HTTP and HTTPS Git URLs are supported');
+  let address: string | null;
+  try {
+    address = await checkedAddress(url);
+  } catch (err) {
+    throw new ExtensionError(403, (err as Error).message);
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  const pin = address && !net.isIP(host) ? ['-c', `http.curloptResolve=${host}:${port}:${net.isIPv6(address) ? `[${address}]` : address}`] : [];
+  return ['-c', 'http.followRedirects=false', '-c', 'protocol.allow=never', '-c', 'protocol.http.allow=always', '-c', 'protocol.https.allow=always', ...pin];
 }
 
 function git(args: string[], cwd?: string): Promise<string> {
@@ -119,11 +147,12 @@ export function extensionFolderFromUrl(url: string): { href: string; folder: str
 export async function installExtension(root: string, url: string, branch = ''): Promise<DiscoveredExtension> {
   const { href, folder } = extensionFolderFromUrl(url);
   if (branch && (!/^[\w./-]+$/.test(branch) || branch.startsWith('-') || branch.includes('..'))) throw new ExtensionError(400, `Invalid branch or tag name: ${branch}`);
+  const guard = await remoteGuard(href);
   return exclusive(root, folder, async () => {
     const dir = safeJoin(root, folder);
     if (fs.existsSync(dir)) throw new ExtensionError(409, `An extension folder with this name exists: ${folder}. Delete it in "Manage extensions" first (the server must be running for that to take effect), or remove the folder manually and reload the page`);
     await fsp.mkdir(root, { recursive: true });
-    const clone = (shallow: boolean) => git(['clone', ...(shallow ? ['--depth', '1'] : []), ...(branch ? ['--branch', branch] : []), '--', href, dir]);
+    const clone = (shallow: boolean) => git([...guard, 'clone', ...(shallow ? ['--depth', '1'] : []), ...(branch ? ['--branch', branch] : []), '--', href, dir]);
     try {
       try {
         await clone(true);
@@ -150,7 +179,7 @@ async function version(dir: string, fetchRemote: boolean): Promise<ExtensionVers
   const commit = await git(['rev-parse', '--short', 'HEAD'], dir);
   const remoteUrl = await git(['remote', 'get-url', 'origin'], dir).catch(() => '');
   if (!fetchRemote || !remoteUrl || branch === 'HEAD') return { git: true, branch, commit, remoteUrl };
-  await git(['fetch', 'origin'], dir);
+  await git([...(await remoteGuard(remoteUrl)), 'fetch', 'origin'], dir);
   const behind = Number(await git(['rev-list', '--count', `HEAD..origin/${branch}`], dir)) || 0;
   return { git: true, branch, commit, remoteUrl, behind };
 }
@@ -186,6 +215,70 @@ export async function updateExtension(root: string, folder: string): Promise<Ext
     if (!current.behind) return { ...current, isUpToDate: true };
     await git(['merge', '--ff-only', `origin/${current.branch}`], dir);
     return { ...current, commit: await git(['rev-parse', '--short', 'HEAD'], dir), behind: 0, isUpToDate: false };
+  });
+}
+
+/** A branch as ST's /api/extensions/branches lists it (simple-git's branch summary). */
+export interface ExtensionBranch { current: boolean; commit: string; name: string; label: string }
+
+/** simple-git parseBranchSummary over `git branch -v` output: the branches with their commit and subject. */
+function parseBranches(stdout: string): ExtensionBranch[] {
+  const out: ExtensionBranch[] = [];
+  for (const line of stdout.split('\n').map(l => l.trim()).filter(Boolean)) {
+    const detached = /^([*+]\s)?\((?:HEAD )?detached (?:from|at) (\S+)\)\s+([a-z0-9]+)\s(.*)$/.exec(line);
+    const m = detached ?? /^([*+]\s)?(\S+)\s+([a-z0-9]+)\s?(.*)$/s.exec(line);
+    if (m) out.push({ current: (m[1] ?? '').charAt(0) === '*', name: m[2], commit: m[3], label: m[4] });
+  }
+  return out;
+}
+
+/** A branch name Git takes as a name, never as an option or a path outside refs. */
+const branchName = (branch: string) => /^[\w./-]+$/.test(branch) && !branch.startsWith('-') && !branch.includes('..');
+
+/**
+ * ST's /api/extensions/branches: the whole history fetched (a shallow clone unshallowed) and every remote
+ * branch, then the local branches and origin's, as simple-git lists them.
+ */
+export async function extensionBranches(root: string, folder: string): Promise<ExtensionBranch[]> {
+  const dir = safeJoin(root, folder);
+  return exclusive(root, folder, async () => {
+    const remoteUrl = await git(['remote', 'get-url', 'origin'], dir).catch(() => '');
+    const guard = remoteUrl ? await remoteGuard(remoteUrl) : [];
+    if ((await git(['rev-parse', '--is-shallow-repository'], dir)) === 'true') await git([...guard, 'fetch', 'origin', '--unshallow'], dir);
+    await git(['remote', 'set-branches', 'origin', '*'], dir);
+    await git([...guard, 'fetch', 'origin'], dir);
+    return [...parseBranches(await git(['branch', '-v'], dir)), ...parseBranches(await git(['branch', '-v', '-r', '--list', 'origin/*'], dir))];
+  });
+}
+
+/**
+ * ST's /api/extensions/switch: check out a local branch, or `origin/<name>` as the local branch of that name
+ * (made from it when there is none). 'missing' when a local branch of that name does not exist.
+ */
+export async function switchExtensionBranch(root: string, folder: string, branch: string): Promise<'ok' | 'missing'> {
+  const dir = safeJoin(root, folder);
+  if (!branchName(branch)) throw new ExtensionError(400, `Invalid branch name: ${branch}`);
+  return exclusive(root, folder, async () => {
+    const local = parseBranches(await git(['branch', '-v'], dir));
+    if (branch.startsWith('origin/')) {
+      const name = branch.replace('origin/', '');
+      if (!branchName(name)) throw new ExtensionError(400, `Invalid branch name: ${branch}`);
+      await git(local.some(b => b.name === name) ? ['checkout', name] : ['checkout', '-b', name, branch], dir);
+      return 'ok';
+    }
+    if (!local.some(b => b.name === branch)) return 'missing';
+    if (local.find(b => b.current)?.name !== branch) await git(['checkout', branch], dir);
+    return 'ok';
+  });
+}
+
+/** ST's /api/extensions/move: the extension's folder copied from one extensions folder to the other, then removed there. */
+export async function moveExtension(fromRoot: string, toRoot: string, folder: string): Promise<void> {
+  const from = safeJoin(fromRoot, folder), to = safeJoin(toRoot, folder);
+  await exclusive(fromRoot, folder, async () => {
+    await fsp.mkdir(toRoot, { recursive: true });
+    await fsp.cp(from, to, { recursive: true, force: true });
+    await fsp.rm(from, { recursive: true, force: true, maxRetries: 3 });
   });
 }
 

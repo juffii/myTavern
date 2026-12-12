@@ -2,3 +2,4 @@ Configuration.md
 Remote access.md
 Data and backups.md
 User accounts.md
+Backup and sync.md

@@ -4,8 +4,9 @@
  * way to the login page when the server says the session is over.
  *
  * With accounts off (or for the default user) every key and cache keeps the name it always had, and nothing
- * here asks the server anything.
+ * here asks the server anything. With accounts on, a request refused at the user's storage quota shows one toast.
  */
+import { t } from './i18n';
 
 export const DEFAULT_USER_HANDLE = 'default-user';
 
@@ -129,6 +130,13 @@ function watchSession(): void {
   window.fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
     const pending = prior.call(this ?? window, input, init);
     void pending.then(res => {
+      if (res.status === 413 && current.enabled && ownUrl(input)) {
+        // at once, before the caller reads the answer and reports it its own way
+        quotaSeenAt = Date.now();
+        quietQuotaEchoes();
+        void res.clone().json().then(body => { if (typeof body?.error === 'string' && body.error.startsWith(QUOTA_PREFIX)) quotaRefused(body.error); }, () => {});
+        return;
+      }
       if (res.status !== 403 || !/^text\/plain/i.test(res.headers.get('content-type') ?? '') || !ownUrl(input)) return;
       // read from a copy, taken before the caller starts on the body
       const copy = res.clone();
@@ -143,6 +151,45 @@ function watchSession(): void {
     return pending;
   } as typeof fetch;
 }
+/** What the server's refusal at a user's storage quota starts with (server/quota.ts quotaMessage). */
+const QUOTA_PREFIX = 'Storage quota exceeded:';
+const QUOTA_QUIET_MS = 10_000;
+/** the last 413 and the last quota toast */
+let quotaSeenAt = 0;
+let quotaToastAt = 0;
+let quotaShownPrefix = QUOTA_PREFIX;
+type Toastr = Record<'error' | 'warning' | 'info', (message?: unknown, ...rest: unknown[]) => unknown>;
+let toastOriginals: Toastr | null = null;
+
+/** Whether a toast's message is the quota refusal again, in English or in the page's language. */
+const isQuotaText = (message: unknown): boolean => typeof message === 'string' && (message.includes(QUOTA_PREFIX) || message.includes(quotaShownPrefix));
+
+/**
+ * Each part of the page reports a failed save in its own toast ("Could not save the chat: …"): around a refusal
+ * at the quota those repeats of its text are left out, so the quota's own toast is the one shown.
+ */
+function quietQuotaEchoes(): void {
+  const toastr = (window as unknown as { toastr?: Toastr }).toastr;
+  if (!toastr || toastOriginals) return;
+  toastOriginals = { error: toastr.error.bind(toastr), warning: toastr.warning.bind(toastr), info: toastr.info.bind(toastr) };
+  for (const kind of ['error', 'warning', 'info'] as const) {
+    toastr[kind] = (message?: unknown, ...rest: unknown[]) => {
+      if (Date.now() - quotaSeenAt < QUOTA_QUIET_MS && isQuotaText(message)) return (window as unknown as { $?: () => unknown }).$?.();
+      return toastOriginals![kind](message, ...rest);
+    };
+  }
+}
+
+/** A request refused at the user's storage quota: one toast with the server's text, however many requests fail with it. */
+function quotaRefused(text: string): void {
+  if (!toastOriginals || Date.now() - quotaToastAt < QUOTA_QUIET_MS) return;
+  const m = /^Storage quota exceeded: ([\d.]+) of ([\d.]+) MB used$/.exec(text);
+  const shown = m ? t`Storage quota exceeded: ${m[1]} of ${m[2]} MB used` : text;
+  if (m) quotaShownPrefix = shown.slice(0, shown.indexOf(m[1])).trim() || QUOTA_PREFIX;
+  quotaToastAt = Date.now();
+  toastOriginals.error(shown);
+}
+
 watchSession();
 
 /**

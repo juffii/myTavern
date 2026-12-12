@@ -4,6 +4,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { decode } from 'html-entities';
+import { untrustedDispatcher } from './private-address';
 
 /** Cosplay as Chrome (ST) */
 export const visitHeaders: Record<string, string> = {
@@ -60,13 +61,18 @@ export async function checkVisitUrl(raw: string): Promise<URL> {
 }
 
 const VISIT_MAX = 10 * 1024 * 1024;
+/**
+ * ST's untrusted request agent: the connection itself is checked too (private-address.ts), so a name that answers
+ * one address to the check above and a private one to the connection gets nowhere.
+ */
+const untrusted = () => ({ dispatcher: untrustedDispatcher() }) as RequestInit;
 const REDIRECTS = 5;
 
 /** A page, following redirects (each one checked), at most VISIT_MAX bytes. */
 export async function visit(raw: string, signal?: AbortSignal): Promise<{ url: string; status: number; contentType: string; body: Buffer }> {
   let url = await checkVisitUrl(raw);
   for (let hop = 0; ; hop++) {
-    const res = await fetch(url, { headers: visitHeaders, redirect: 'manual', signal: signal ?? AbortSignal.timeout(30000) });
+    const res = await fetch(url, { headers: visitHeaders, redirect: 'manual', signal: signal ?? AbortSignal.timeout(30000), ...untrusted() });
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
       if (hop >= REDIRECTS) throw new SearchError('Too many redirects', 502);
       url = await checkVisitUrl(new URL(res.headers.get('location')!, url).href);
@@ -138,7 +144,7 @@ async function searxngGet(url: URL, trusted: boolean): Promise<Response> {
   if (trusted) return fetch(url, { headers: visitHeaders, signal: AbortSignal.timeout(30000) });
   let target = await checkVisitUrl(url.href);
   for (let hop = 0; ; hop++) {
-    const res = await fetch(target, { headers: visitHeaders, redirect: 'manual', signal: AbortSignal.timeout(30000) });
+    const res = await fetch(target, { headers: visitHeaders, redirect: 'manual', signal: AbortSignal.timeout(30000), ...untrusted() });
     const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
     if (!location) return res;
     if (hop >= REDIRECTS) throw new SearchError('Too many redirects', 502);

@@ -1,5 +1,7 @@
 import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, UsageStats, WorldBook } from '@core/st/types';
 import { PAGE_HEADER, PAGE_ID, onLiveWrite } from './st/live';
+import { compressRequest } from './st/request-compression';
+import type { RequestCompression } from '@core/st/settings-wire';
 // before the first request: a session ended on the server sends the page to the login page (account.ts)
 import type { Account } from './account';
 import './account';
@@ -154,6 +156,8 @@ export interface Bootstrap {
   stUserName: string;
   /** config.json performance.lazyLoadCharacters (ST's): the page reads only the cards it opens */
   lazyLoadCharacters?: boolean;
+  /** config.json performance.requestCompression (ST's): whether and when the page gzips its settings saves */
+  requestCompression?: RequestCompression;
   /** config.json extensions.autoUpdate (ST's enable_extensions_auto_update) */
   enableExtensionsAutoUpdate?: boolean;
   /** user accounts (config.json enableUserAccounts) and the user the page is for (account.ts) */
@@ -737,6 +741,18 @@ export const api = {
   settings: (keys?: string[]) => fetch(keys ? `/api/settings?keys=${keys.map(enc).join(',')}` : '/api/settings', { cache: 'no-cache' }).then(r => json<AppSettings>(r)),
   /** Saves the settings in `patch`; the answer holds the profiles only, as the server keeps them. */
   patchSettings: (patch: Partial<AppSettings>) => fetch('/api/settings?reply=profiles', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }).then(r => json<Pick<AppSettings, 'profiles'>>(r)),
+  /**
+   * ST's settings save: `body`, ST's whole settings object as text (core/st/settings-wire.ts), posted as ST's
+   * page posts it at every save, gzipped when the server's configuration says so. Extensions watch for this
+   * request and its answer to know their settings are saved.
+   */
+  saveSTSettings: async (body: string) => {
+    const request = await compressRequest({ method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'disabled' }, body, cache: 'no-cache' });
+    const res = await fetch('/api/settings/save', request);
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`.trim());
+    const answer = await res.clone().json().catch(() => null) as { result?: string; error?: string } | null;
+    if (answer?.result !== 'ok') throw new Error(answer?.error || 'the server did not acknowledge the save');
+  },
   /**
    * Saves the settings in `set` whole and those in `changes` as changes to the values the server has
    * (server/versioned.ts applySettingChanges); null when the server applied none of it, as it has other

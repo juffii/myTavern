@@ -43,6 +43,35 @@ function parseExcluded(value: unknown): string[] {
   } catch { return []; }
 }
 
+/**
+ * What a request to ST's Custom source carries besides its address, as ST applies it (src/util.js
+ * mergeObjectWithYaml and excludeKeysByYaml): additional headers and body parameters as YAML or JSON text (an
+ * object, or a list of objects), and the body parameters to leave out (a list, an object's keys, or one name).
+ */
+export function customSourceParameters(body: { custom_include_headers?: unknown; custom_include_body?: unknown; custom_exclude_body?: unknown }): { extraHeaders: Record<string, string>; extraBody: Record<string, unknown>; excludeBody: string[] } {
+  const merged = (text: unknown): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    if (typeof text !== 'string' || !text) return out;
+    try {
+      const parsed = parseYaml(text);
+      if (Array.isArray(parsed)) { for (const item of parsed) if (item && typeof item === 'object' && !Array.isArray(item)) Object.assign(out, item); }
+      else if (parsed && typeof parsed === 'object') Object.assign(out, parsed);
+    } catch { /* as ST: text that does not parse adds nothing */ }
+    return out;
+  };
+  const excluded = (text: unknown): string[] => {
+    if (typeof text !== 'string' || !text) return [];
+    try {
+      const parsed = parseYaml(text);
+      if (Array.isArray(parsed)) return parsed.map(String);
+      if (parsed && typeof parsed === 'object') return Object.keys(parsed);
+      return typeof parsed === 'string' ? [parsed] : [];
+    } catch { return []; }
+  };
+  const headers = Object.entries(merged(body.custom_include_headers)).filter(([, value]) => value !== null && value !== undefined && typeof value !== 'object');
+  return { extraHeaders: Object.fromEntries(headers.map(([name, value]) => [name, String(value)])), extraBody: merged(body.custom_include_body), excludeBody: excluded(body.custom_exclude_body) };
+}
+
 /** A connection of ST, before its keys are read. */
 interface PlannedConnection {
   name: string;

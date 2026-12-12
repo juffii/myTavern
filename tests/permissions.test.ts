@@ -70,8 +70,27 @@ describe('app permissions', () => {
     expect(accessOfRequest('POST', '/api/worldinfo/edit', '{"name":"Dragons","data":{}}')).toEqual({ target: book, access: 'write' });
     expect(accessOfRequest('POST', '/api/characters/get', '{"avatar_url":"A.png"}')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'read' });
     expect(accessOfRequest('POST', '/api/characters/edit', '{"avatar_url":"A.png","ch_name":"A"}')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'write' });
+    for (const route of ['edit-avatar', 'edit-attribute', 'rename', 'delete']) {
+      expect(accessOfRequest('POST', `/api/characters/${route}`, '{"avatar_url":"A.png"}'), route).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'write' });
+    }
+    expect(accessOfRequest('POST', '/api/characters/export', '{"avatar_url":"A.png","format":"png"}')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'read' });
+    expect(accessOfRequest('POST', '/api/characters/duplicate', '{"avatar_url":"A.png"}')).toEqual({ target: { kind: 'character', name: '' }, access: 'write' });
+    // ST's merge: one card, the one card listed, or every card
+    expect(accessOfRequest('POST', '/api/characters/merge-attributes', '{"avatar":"A.png","data":{}}')).toEqual({ target: { kind: 'character', name: 'A.png' }, access: 'write' });
+    expect(accessOfRequest('POST', '/api/characters/merge-attributes', '{"avatars":["B.png"],"data":{}}')).toEqual({ target: { kind: 'character', name: 'B.png' }, access: 'write' });
+    expect(accessOfRequest('POST', '/api/characters/merge-attributes', '{"avatars":[],"data":{}}')).toEqual({ target: { kind: 'character', name: '*' }, access: 'write' });
+    expect(describeAccess({ kind: 'character', name: '*' }, 'write')).toBe('change every character card');
+    expect(accessOfRequest('POST', '/api/presets/save', '{"apiId":"openai","name":"P","preset":{}}')).toEqual({ target: { kind: 'preset', name: 'P' }, access: 'write' });
+    expect(accessOfRequest('POST', '/api/presets/delete', '{"apiId":"openai","name":"P"}')).toEqual({ target: { kind: 'preset', name: 'P' }, access: 'write' });
+    // ST's templates are not presets of the app; an asset download reads a site
+    expect(accessOfRequest('POST', '/api/presets/save', '{"apiId":"instruct","name":"P","preset":{}}')).toBeUndefined();
+    expect(accessOfRequest('POST', '/api/assets/download', '{"url":"https://files.catbox.moe/a.mp3","category":"bgm","filename":"a.mp3"}')).toEqual({ target: { kind: 'web', name: 'files.catbox.moe' }, access: 'read' });
+    expect(accessOfRequest('POST', '/api/worldinfo/delete', '{"name":"Dragons"}')).toEqual({ target: book, access: 'write' });
+    expect(accessOfRequest('POST', '/api/worldinfo/import', '{}')).toEqual({ target: { kind: 'world', name: '' }, access: 'write' });
+    // myTavern's own preset and card routes of the same names keep naming the preset or card in the path
+    expect(accessOfRequest('PUT', '/api/presets/save')).toEqual({ target: { kind: 'preset', name: 'save' }, access: 'write' });
     // lists of names, pictures, chats and other paths are not asked about
-    for (const [method, path] of [['GET', '/api/worlds'], ['POST', '/api/characters/all'], ['POST', '/api/characters/batch'], ['POST', '/api/worldinfo/list'], ['GET', '/api/characters/A.png/image'], ['GET', '/api/characters/A.png/chats'], ['GET', '/api/settings'], ['GET', '/characters/A.png'], ['GET', '/api/worlds/%E0%A4%A']]) {
+    for (const [method, path] of [['GET', '/api/worlds'], ['POST', '/api/characters/all'], ['POST', '/api/characters/batch'], ['POST', '/api/characters/chats'], ['POST', '/api/presets/restore'], ['POST', '/api/worldinfo/list'], ['GET', '/api/characters/A.png/image'], ['GET', '/api/characters/A.png/chats'], ['GET', '/api/settings'], ['GET', '/characters/A.png'], ['GET', '/api/worlds/%E0%A4%A']]) {
       expect(accessOfRequest(method, path)).toBeUndefined();
     }
   });

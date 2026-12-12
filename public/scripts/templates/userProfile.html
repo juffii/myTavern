@@ -53,8 +53,21 @@
                         <i class="noPassword fa-fw fa-solid fa-lock-open" data-i18n="[title]This account is not password protected." title="This account is not password protected."></i>
                     </div>
                 </div>
+                <!-- myTavern's: the storage the account uses, and its quota -->
+                <div data-require-accounts class="userStorageLine flex-container flexFlowColumn">
+                    <div>
+                        <span data-i18n="Storage:">Storage:</span>
+                        <span class="userStorage"></span>
+                    </div>
+                </div>
             </div>
         </div>
+    </div>
+    <div data-require-accounts class="userSignInBlock" style="display: none;">
+        <h3 data-i18n="Sign-in">
+            Sign-in
+        </h3>
+        <div class="userProviderList flex-container flexFlowColumn flexNoGap"></div>
     </div>
     <div>
         <h3 data-i18n="Account Actions">

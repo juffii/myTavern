@@ -5,6 +5,7 @@
  * ST function of the same name.
  */
 import { normalizeWorldBook } from '@core/st/card';
+import { WORLD_INFO_SETTINGS } from '@core/st/settings-wire';
 import { api, isAppRequest } from '../api';
 import { eventSource, event_types } from './bus';
 import { st, chat, chatMetadata, powerUser, charaFileName, name1 } from './state';
@@ -64,9 +65,9 @@ export async function deleteSwipe(swipeId: number | null = null): Promise<number
 // ---- chats --------------------------------------------------------------------------------------------
 
 /**
- * An extension saving the open chat through ST's /api/chats/save: the session takes the new content and
- * saves it itself, so its in-memory copy cannot later overwrite what the extension wrote. Other chats
- * go to the server as they are.
+ * An extension saving the open chat through ST's /api/chats/save, or the open group chat through
+ * /api/chats/group/save: the session takes the new content and saves it itself, so its in-memory copy cannot
+ * later overwrite what the extension wrote. Other chats go to the server as they are.
  */
 let chatSaveBridged = false;
 export function installChatSaveBridge(): void {
@@ -80,9 +81,11 @@ export function installChatSaveBridge(): void {
       const s = st.session;
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href);
       const method = String(init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-      if (s?.file && !st.groupId && url.origin === location.origin && url.pathname === '/api/chats/save' && method === 'POST' && typeof init?.body === 'string') {
+      const save = url.pathname === (st.groupId ? '/api/chats/group/save' : '/api/chats/save');
+      if (s?.file && url.origin === location.origin && save && method === 'POST' && typeof init?.body === 'string') {
         const body = JSON.parse(init.body);
-        if (body.avatar_url === s.character?.avatar && String(body.file_name).replace(/\.jsonl$/, '') === s.file && Array.isArray(body.chat) && body.chat.length) {
+        const open = st.groupId ? String(body.id) === s.file : body.avatar_url === s.character?.avatar && String(body.file_name).replace(/\.jsonl$/, '') === s.file;
+        if (open && Array.isArray(body.chat) && body.chat.length) {
           const [header, ...messages] = body.chat;
           s.messages.splice(0, s.messages.length, ...messages);
           const metadata = s.header.chat_metadata as Record<string, unknown>;
@@ -190,22 +193,8 @@ export async function processDroppedFiles(files: File[], extraData: Map<File, st
 
 // ---- world info -----------------------------------------------------------------------------------
 
-/** ST's world_info_* settings and the myTavern worldInfo fields they live in */
-export const WORLD_INFO_SETTINGS = {
-  world_info_depth: 'depth',
-  world_info_min_activations: 'minActivations',
-  world_info_min_activations_depth_max: 'minActivationsDepthMax',
-  world_info_budget: 'budgetPercent',
-  world_info_include_names: 'includeNames',
-  world_info_recursive: 'recursive',
-  world_info_overflow_alert: 'overflowAlert',
-  world_info_case_sensitive: 'caseSensitive',
-  world_info_match_whole_words: 'matchWholeWords',
-  world_info_character_strategy: 'characterStrategy',
-  world_info_budget_cap: 'budgetCap',
-  world_info_use_group_scoring: 'useGroupScoring',
-  world_info_max_recursion_steps: 'maxRecursionSteps',
-} as const;
+/** ST's world_info_* settings and the myTavern worldInfo fields they live in (core/st/settings-wire.ts) */
+export { WORLD_INFO_SETTINGS };
 export type WorldInfoSettingName = keyof typeof WORLD_INFO_SETTINGS;
 
 export const worldInfoSetting = (name: WorldInfoSettingName) => (st.settings?.worldInfo as any)?.[WORLD_INFO_SETTINGS[name]];

@@ -338,8 +338,12 @@ function initOptions(): void {
       placeMenu(wand, $id('extensionsMenuButton')!);
     } else if (show) notify('info', t('No extension menu items'));
   });
+  // ST (extensions.js addExtensionsButtonAndMenu): a click on an entry of the wand menu closes it too, which
+  // third-party entries count on; not the entries that open something of their own in place
   document.addEventListener('click', ev => {
-    if (!(ev.target as HTMLElement).closest('#options, #extensionsMenu')) hideMenus();
+    const target = ev.target as HTMLElement;
+    if (!target.closest('#options, #extensionsMenu')) hideMenus();
+    else if (target.closest('#extensionsMenu') && !target.closest('#sd_gen, #extensionsMenuButton, #roll_dice')) wand.style.display = 'none';
   });
   options.addEventListener('click', ev => {
     const a = (ev.target as HTMLElement).closest('a');

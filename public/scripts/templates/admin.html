@@ -6,6 +6,10 @@
         <button type="button" class="newUserButton menu_button menu_button_icon" data-target-tab="registerNewUserBlock">
             <h4 data-i18n="New User">New User</h4>
         </button>
+        <!-- myTavern's: registration, quotas and the sign-in providers -->
+        <button type="button" class="signInSettingsButton menu_button menu_button_icon" data-target-tab="signInSettingsBlock">
+            <h4 data-i18n="Sign-in & limits">Sign-in &amp; limits</h4>
+        </button>
     </nav>
     <div class="userAccountTemplate template_element">
         <div class="flex-container userAccount alignItemsCenter flexGap10">
@@ -29,6 +33,7 @@
                 <div class="flex-container flexGap10 alignItemsCenter">
                     <i class="hasPassword fa-solid fa-lock" title="This account is password protected."></i>
                     <i class="noPassword fa-solid fa-lock-open" title="This account is not password protected."></i>
+                    <i class="providerOnly fa-solid fa-id-badge" data-i18n="[title]This account signs in with GitHub or Discord only." title="This account signs in with GitHub or Discord only." style="display: none;"></i>
                     <h3 class="userName margin0"></h3>
                     <small class="userHandle">&nbsp;</small>
                 </div>
@@ -44,6 +49,14 @@
                     <span>
                         <span data-i18n="Created:">Created:</span>
                         <span class="userCreated">&nbsp;</span>
+                    </span>
+                    <span class="userStorageLine">
+                        <span data-i18n="Storage:">Storage:</span>
+                        <span class="userStorage">&nbsp;</span>
+                    </span>
+                    <span class="userProvidersLine" style="display: none;">
+                        <span data-i18n="Signs in with:">Signs in with:</span>
+                        <span class="userProviders">&nbsp;</span>
                     </span>
                 </div>
             </div>
@@ -71,6 +84,9 @@
                     </div>
                     <div class="userChangePasswordButton menu_button" title="Change user password.">
                         <i class="fa-fw fa-solid fa-key"></i>
+                    </div>
+                    <div class="userQuotaButton menu_button" data-i18n="[title]Change the user's storage quota." title="Change the user's storage quota.">
+                        <i class="fa-fw fa-solid fa-hard-drive"></i>
                     </div>
                     <div class="userDelete menu_button warning" title="Delete user account.">
                         <i class="fa-fw fa-solid fa-trash"></i>
@@ -108,6 +124,89 @@
                 <button type="submit" class="menu_button menu_button_icon newUserRegisterFinalizeButton">
                     <i class="fa-fw fa-solid fa-user-plus"></i>
                     <span data-i18n="Create">Create</span>
+                </button>
+            </div>
+        </form>
+    </div>
+    <div class="navTab signInSettingsBlock" style="display: none;">
+        <form class="flex-container flexFlowColumn flexGap10 signInSettingsForm" action="javascript:void(0);" style="text-align: left;">
+            <h4 class="margin0" data-i18n="Registration">Registration</h4>
+            <label class="checkbox_label">
+                <input type="checkbox" name="allowRegistration">
+                <span data-i18n="Anyone may create an account on the login page">Anyone may create an account on the login page</span>
+            </label>
+            <div class="flex-container flexNoGap">
+                <span data-i18n="Accounts one address may create per hour (0: no limit):">Accounts one address may create per hour (0: no limit):</span>
+                <input name="registrationsPerHour" class="text_pole" type="number" min="0" step="1">
+            </div>
+            <div class="flex-container flexNoGap">
+                <span data-i18n="Shortest password for a new account:">Shortest password for a new account:</span>
+                <input name="minPasswordLength" class="text_pole" type="number" min="1" step="1">
+            </div>
+            <h4 class="margin0" data-i18n="Storage">Storage</h4>
+            <div class="flex-container flexNoGap">
+                <span data-i18n="Quota of users who are not admins, in MB (0: no limit):">Quota of users who are not admins, in MB (0: no limit):</span>
+                <input name="defaultQuotaMb" class="text_pole" type="number" min="0" step="1">
+                <small data-i18n="A user's own quota, set in its row, wins over this. Admins have none unless one is set on them.">A user's own quota, set in its row, wins over this. Admins have none unless one is set on them.</small>
+            </div>
+            <div class="signInProvider flex-container flexFlowColumn flexGap10" data-provider="github">
+                <h4 class="margin0">GitHub</h4>
+                <label class="checkbox_label">
+                    <input type="checkbox" name="github.enabled">
+                    <span data-i18n="Sign in with GitHub">Sign in with GitHub</span>
+                </label>
+                <div class="flex-container flexNoGap">
+                    <span data-i18n="Client ID:">Client ID:</span>
+                    <input name="github.clientId" class="text_pole" type="text" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="flex-container flexNoGap">
+                    <span data-i18n="Client secret:">Client secret:</span>
+                    <input name="github.clientSecret" class="text_pole" type="password" autocomplete="new-password">
+                </div>
+                <label class="checkbox_label">
+                    <input type="checkbox" name="github.createAccounts">
+                    <span data-i18n="Create an account at the first sign-in (off: only accounts already linked sign in)">Create an account at the first sign-in (off: only accounts already linked sign in)</span>
+                </label>
+                <div class="flex-container flexNoGap">
+                    <span data-i18n="Callback URL to register with the provider:">Callback URL to register with the provider:</span>
+                    <input class="oauthCallbackUrl text_pole" type="text" readonly>
+                </div>
+            </div>
+            <div class="signInProvider flex-container flexFlowColumn flexGap10" data-provider="discord">
+                <h4 class="margin0">Discord</h4>
+                <label class="checkbox_label">
+                    <input type="checkbox" name="discord.enabled">
+                    <span data-i18n="Sign in with Discord">Sign in with Discord</span>
+                </label>
+                <div class="flex-container flexNoGap">
+                    <span data-i18n="Client ID:">Client ID:</span>
+                    <input name="discord.clientId" class="text_pole" type="text" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="flex-container flexNoGap">
+                    <span data-i18n="Client secret:">Client secret:</span>
+                    <input name="discord.clientSecret" class="text_pole" type="password" autocomplete="new-password">
+                </div>
+                <label class="checkbox_label">
+                    <input type="checkbox" name="discord.createAccounts">
+                    <span data-i18n="Create an account at the first sign-in (off: only accounts already linked sign in)">Create an account at the first sign-in (off: only accounts already linked sign in)</span>
+                </label>
+                <div class="flex-container flexNoGap">
+                    <span data-i18n="Allowed server IDs (empty: any Discord user):">Allowed server IDs (empty: any Discord user):</span>
+                    <input name="discord.allowedGuildIds" class="text_pole" type="text" autocomplete="off" spellcheck="false" placeholder="123456789012345678, …">
+                </div>
+                <div class="flex-container flexNoGap">
+                    <span data-i18n="Required role IDs in that server (empty: any member):">Required role IDs in that server (empty: any member):</span>
+                    <input name="discord.requiredRoleIds" class="text_pole" type="text" autocomplete="off" spellcheck="false" placeholder="123456789012345678, …">
+                </div>
+                <div class="flex-container flexNoGap">
+                    <span data-i18n="Callback URL to register with the provider:">Callback URL to register with the provider:</span>
+                    <input class="oauthCallbackUrl text_pole" type="text" readonly>
+                </div>
+            </div>
+            <div class="flex-container justifyCenter">
+                <button type="submit" class="menu_button menu_button_icon signInSettingsSaveButton">
+                    <i class="fa-fw fa-solid fa-floppy-disk"></i>
+                    <span data-i18n="Save">Save</span>
                 </button>
             </div>
         </form>
