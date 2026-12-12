@@ -5,6 +5,7 @@ import { layoutPrompt, type LayoutOptions } from '../src/core/prompt/layout';
 import { lifecycleOf, setLifecycle, migratePromptLifecycle, migrateWorldLifecycle } from '../src/core/prompt/lifecycle';
 import type { GenerationType } from '../src/core/prompt/plan';
 import { VariableStore } from '../src/core/vars';
+import { countTokens } from '../src/core/tokens';
 import { normalizeWorldEntry } from '../src/core/st/card';
 import { DEFAULT_WI_SETTINGS } from '../src/core/worldinfo/scan';
 import type { Character, ChatMessage, ChatMetadata, Preset, PresetPrompt, RegexScript } from '../src/core/st/types';
@@ -116,6 +117,20 @@ describe('conversation layout', () => {
     expect(r.newHistoryEntries.map(e => e.key).sort()).toEqual(['lore:World#3', 'lore:World#4']);
   });
 
+  it('ends the attachments the next turn keeps with a cache breakpoint, before those that expire', () => {
+    const kept = structuredClone(entries);
+    setLifecycle(kept[1], 'persistent');
+    const cached = (r: ReturnType<typeof build>) => r.messages.flatMap(m => (m.cache ? [m.content.split(':')[0]] : []));
+    // the green entry stays next turn, the depth-0 entry goes: the next turn reads up to the green one
+    expect(cached(build(chat, structuredClone(metadata), { entries: kept }))).toEqual(['[Start a new Chat]', 'dragon castle', 'GREEN', 'DEPTH-ONCE', 'Stay in character.']);
+    // a green entry of this turn only: nothing after the input is kept
+    expect(cached(build(chat, structuredClone(metadata)))).toEqual(['[Start a new Chat]', 'dragon castle', 'DEPTH-ONCE', 'Stay in character.']);
+    // the breakpoints after what the next turn reads take the short lifetime
+    const short = (r: ReturnType<typeof build>) => r.messages.flatMap(m => (m.cacheShort ? [m.content.split(':')[0]] : []));
+    expect(short(build(chat, structuredClone(metadata), { entries: kept }))).toEqual(['DEPTH-ONCE', 'Stay in character.']);
+    expect(short(build(chat, structuredClone(metadata)))).toEqual(['DEPTH-ONCE', 'Stay in character.']);
+  });
+
   it('reuses the original green snapshot when hit again after edits or variable changes', () => {
     const first = build(chat, structuredClone(metadata));
     const history = structuredClone(chat);
@@ -143,6 +158,23 @@ describe('conversation layout', () => {
     expect(next.messages.some(m => m.content === 'dragon castle')).toBe(true);
     expect(next.messages.filter(m => m.content.includes('GREEN:'))).toHaveLength(1);
     expect(next.tokens).toBeLessThanOrEqual(1500);
+  });
+
+  it('leaves room for the tool definitions a request carries beside its messages', () => {
+    const filler = Array.from({ length: 30 }, (_, i) => ({ name: 'Bob', is_user: false, mes: `filler ${i} `.repeat(60) }));
+    const long = [...structuredClone(chat), ...filler, { name: 'Alice', is_user: true, mes: 'go on' }];
+    const small = { preset: { ...preset, openai_max_context: 1800, openai_max_tokens: 300 } };
+    const plain = build(long, structuredClone(metadata), small);
+    // a long chat fills the budget to within one message
+    expect(plain.tokens).toBeGreaterThan(1500 - 250);
+    const toolDefinitions = JSON.stringify([{ name: 'lookup', description: 'Looks a thing up in the archive. '.repeat(40), parameters: { type: 'object', properties: { query: { type: 'string' } } } }]);
+    const reserved = countTokens(toolDefinitions, 'gpt-4o');
+    expect(reserved).toBeGreaterThan(250);
+    const withTools = build(long, structuredClone(metadata), { ...small, layout: { toolDefinitions } });
+    // older messages make way: messages and tools together stay inside what the reply leaves of the window
+    expect(withTools.omittedHistory.length).toBeGreaterThan(plain.omittedHistory.length);
+    expect(withTools.tokens + reserved).toBeLessThanOrEqual(1500);
+    expect(withTools.messages.some(m => m.content === 'go on')).toBe(true);
   });
 
   it('does not count a message a prompt regex empties as left out', () => {

@@ -67,16 +67,16 @@ describe('spilling a large result', () => {
   it('saves a large result whole and returns its start and path', async () => {
     const saved: Record<string, string> = {};
     const big = Array.from({ length: 5000 }, (_, i) => `row ${i}`).join('\n');
-    const out = await spill('list_files', big, async (p, t) => { saved[p] = t; });
+    const out = await spill('list_files', big, async (p, t) => { saved[p] = t; return `D:/scratch/${p}`; });
     const path = Object.keys(saved)[0];
     expect(path).toMatch(/^tool-results\/list_files-\d+-\d+\.txt$/);
     expect(saved[path]).toBe(big);
-    expect(out).toContain(`workspace/${path}`);
+    expect(out).toContain(`D:/scratch/${path}`);
     expect(out.length).toBeLessThan(2500);
     expect(out).toContain('row 0');
   });
 
-  it('without a workspace keeps the start only', async () => {
+  it('without a folder to save to keeps the start only', async () => {
     const out = await spill('shell', 'z'.repeat(OUTPUT_LIMIT * 2));
     expect(out.length).toBeLessThan(OUTPUT_LIMIT + 200);
     expect(out).toMatch(/The rest is not shown/);

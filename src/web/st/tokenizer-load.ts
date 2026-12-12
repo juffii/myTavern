@@ -9,9 +9,25 @@ const tiktokenEncoding = (model: string) => (model === 'gpt-4o'
   ? import('gpt-tokenizer/encoding/o200k_base')
   : model === 'gpt2' ? import('gpt-tokenizer/encoding/r50k_base') : import('gpt-tokenizer/encoding/cl100k_base'));
 
+/**
+ * The SentencePiece library. As it loads it takes a context without `document` for Node and asks for Node's
+ * `url` module, which no bundle has: a worker has no `document`, so the one field the library reads is there
+ * while it loads. (Without this every count for these tokenizers went to the server, one request each.)
+ */
+async function sentencePieceLibrary(): Promise<typeof import('@agnai/sentencepiece-js')> {
+  const scope = globalThis as { document?: unknown };
+  const stood = typeof scope.document === 'undefined';
+  if (stood) scope.document = { baseURI: String(self.location?.href ?? ''), currentScript: null };
+  try {
+    return await import('@agnai/sentencepiece-js');
+  } finally {
+    if (stood) delete scope.document;
+  }
+}
+
 /** Runs a SentencePiece .model with the server's library; it reads the file through fs (fs-shim). */
 async function loadSentencePiece(model: string, bytes: Uint8Array): Promise<void> {
-  const [{ SentencePieceProcessor }, { provideFile, forgetFile }] = await Promise.all([import('@agnai/sentencepiece-js'), import('./fs-shim')]);
+  const [{ SentencePieceProcessor }, { provideFile, forgetFile }] = await Promise.all([sentencePieceLibrary(), import('./fs-shim')]);
   const path = `${model}.model`;
   provideFile(path, bytes);
   const instance = new SentencePieceProcessor();
@@ -25,7 +41,10 @@ async function loadSentencePiece(model: string, bytes: Uint8Array): Promise<void
 
 const loads = new Map<string, Promise<boolean>>();
 
-/** Whether `model` counts here without the server once this resolves; a failed load can be tried again. */
+/** A failed load is tried again after this long, not at every count: the file is MB. */
+const RETRY_AFTER_MS = 60_000;
+
+/** Whether `model` counts here without the server once this resolves; a failed load can be tried again later. */
 export function loadTokenizerHere(model: string): Promise<boolean> {
   model = getTokenizerModel(model);
   if (hasLocalTokenizer(model)) return Promise.resolve(true);
@@ -52,7 +71,7 @@ export function loadTokenizerHere(model: string): Promise<boolean> {
       registerTokenizer(model, text => Array.from(instance.encode(text)), ids => instance.decode(Int32Array.from(ids)));
       return true;
     })().catch(error => {
-      loads.delete(model);
+      setTimeout(() => loads.delete(model), RETRY_AFTER_MS);
       throw error;
     });
     loads.set(model, task);

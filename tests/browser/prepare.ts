@@ -3,15 +3,25 @@ import path from 'node:path';
 import { STData } from '../../src/server/stdata';
 import { normalizeCard, normalizeWorldEntry } from '../../src/core/st/card';
 
+/** What the default user's folder keeps over a fixture's runs: what sat beside the library before user folders. */
+const KEPT = new Set(['settings.json', 'secrets.json', 'script-secrets.json', 'builtin.json', 'startup-modules.json', 'previews.json',
+  'extensions', 'vectors', 'backups', 'usage', 'generations', 'logs', 'scratch', 'storage']);
+
 /**
- * The test character, world book and preset in `<dir>/st`, with myTavern's data in `<dir>/app` started
- * over. Tests that run at the same time use different directories.
+ * The test character, world book and preset in `<dir>/st`, with myTavern's data folder in `<dir>/app` (the
+ * default user's folder `userDir` in it) started over. Tests that run at the same time use different directories.
  */
-export async function prepareFixture(dir: string): Promise<{ stDir: string; appDir: string }> {
+export async function prepareFixture(dir: string): Promise<{ stDir: string; appDir: string; userDir: string }> {
   const root = path.resolve(dir, 'st');
+  const userDir = path.resolve(dir, 'app', 'default-user');
   await fs.mkdir(root, { recursive: true });
-  // myTavern's own data (chats, copies of changed world books) starts over with the fixture
-  await fs.rm(path.resolve(dir, 'app/library'), { recursive: true, force: true });
+  // the user's cards, chats and copies of changed world books start over with the fixture; its settings and
+  // extensions stay unless the test writes its own. What a run from before user folders left in the old
+  // places goes: the server would move it into the user's folder over this run's files
+  for (const old of ['library', ...KEPT]) await fs.rm(path.resolve(dir, 'app', old), { recursive: true, force: true });
+  for (const name of await fs.readdir(userDir).catch(() => [] as string[])) {
+    if (!KEPT.has(name)) await fs.rm(path.join(userDir, name), { recursive: true, force: true });
+  }
   const data = new STData(root);
   if (!(await data.listCharacters()).length) await data.createCharacter(normalizeCard({ name: 'RefactorTest', description: 'Test character.', first_mes: 'Hello.', extensions: { world: 'TestWorld' } }, 'RefactorTest.png'));
   await data.saveWorld('TestWorld', { entries: {
@@ -24,5 +34,5 @@ export async function prepareFixture(dir: string): Promise<{ stDir: string; appD
     openai_max_context: 16000, openai_max_tokens: 1000,
   });
   console.log('Isolated fixture ready');
-  return { stDir: root, appDir: path.resolve(dir, 'app') };
+  return { stDir: root, appDir: path.resolve(dir, 'app'), userDir };
 }

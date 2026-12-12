@@ -218,11 +218,11 @@ function transcriptHTML(calls: ProcessCall[], active?: ProcessCall, reasoningHTM
       return `<div class="mt_cc_item" data-status="${escapeHtml(status)}"><div class="mt_cc_head"><b>${escapeHtml(toolLabel(c.name))}</b><span class="mt_cc_args">${escapeHtml(oneLine(c.args, c.name))}</span>${live ? `<span class="mt_cc_tag mt_process_shimmer">${live}</span>` : ''}</div>${callPictures(c)}</div>`;
     }
     const out = liveLabel(status)
-      ? `<div class="mt_cc_row"><span class="mt_cc_label">OUT</span><pre class="mt_process_shimmer">${liveOutput(c, status)}</pre></div>`
-      : `<div class="mt_cc_row mt_cc_out"${isLong(output, 4) ? ' data-long' : ''}><span class="mt_cc_label">OUT</span><pre>${escapeHtml(output || noOutput())}</pre></div>${callPictures(c)}`;
+      ? `<div class="mt_cc_row"><span class="mt_cc_label">OUT</span><div class="mt-pre mt_process_shimmer">${liveOutput(c, status)}</div></div>`
+      : `<div class="mt_cc_row mt_cc_out"${isLong(output, 4) ? ' data-long' : ''}><span class="mt_cc_label">OUT</span><div class="mt-pre">${escapeHtml(output || noOutput())}</div></div>${callPictures(c)}`;
     return `<div class="mt_cc_item" data-status="${escapeHtml(status)}">
       <div class="mt_cc_head"><b>${escapeHtml(toolLabel(c.name))}</b><span class="mt_cc_args">${escapeHtml(oneLine(c.args, c.name))}</span>${tag}</div>
-      <div class="mt_cc_io mt_toggle" title="${t('Click to expand / collapse')}">${input ? `<div class="mt_cc_row mt_cc_in"${isLong(input, 3) ? ' data-long' : ''}${status === 'streaming' ? ' data-tail' : ''}><span class="mt_cc_label">IN</span><pre>${escapeHtml(input)}</pre></div>` : ''}${out}</div>
+      <div class="mt_cc_io mt_toggle" title="${t('Click to expand / collapse')}">${input ? `<div class="mt_cc_row mt_cc_in"${isLong(input, 3) ? ' data-long' : ''}${status === 'streaming' ? ' data-tail' : ''}><span class="mt_cc_label">IN</span><div class="mt-pre">${escapeHtml(input)}</div></div>` : ''}${out}</div>
     </div>`;
   }).join('');
   return `<div class="mt_cc">${thinking}${rows}</div>`;
@@ -234,8 +234,8 @@ function callIOHTML(c: ProcessCall): string {
   const input = argsText(c.args, c.name);
   const output = callOutput(c);
   return `<div class="mt_process_io"${status === 'streaming' ? ' data-tail' : ''}>
-    <pre class="mt_process_in"><span class="mt_process_prompt">${escapeHtml(toolLabel(c.name))}</span>${input ? `\n${escapeHtml(input)}` : ''}</pre>
-    ${liveLabel(status) ? `<pre class="mt_process_out mt_process_shimmer">${liveOutput(c, status)}</pre>` : `<pre class="mt_process_out${status === 'failed' ? ' mt-err' : ''}">${escapeHtml(output || noOutput())}</pre>${callPictures(c)}`}
+    <div class="mt-pre mt_process_in"><span class="mt_process_prompt">${escapeHtml(toolLabel(c.name))}</span>${input ? `\n${escapeHtml(input)}` : ''}</div>
+    ${liveLabel(status) ? `<div class="mt-pre mt_process_out mt_process_shimmer">${liveOutput(c, status)}</div>` : `<div class="mt-pre mt_process_out${status === 'failed' ? ' mt-err' : ''}">${escapeHtml(output || noOutput())}</div>${callPictures(c)}`}
   </div>`;
 }
 
@@ -314,7 +314,7 @@ function setProcess(box: HTMLElement, html: string, forceOpen?: boolean): void {
   const block = box.querySelector<HTMLDetailsElement>(':scope > .mt_process, :scope > .mt_st');
   if (block && forceOpen) block.open = true;
   // arguments being written: keep their newest lines in view, as a terminal does
-  box.querySelectorAll<HTMLElement>('.mt_cc_in[data-tail] pre, [data-tail] > .mt_process_in').forEach(pre => { pre.scrollTop = pre.scrollHeight; });
+  box.querySelectorAll<HTMLElement>('.mt_cc_in[data-tail] .mt-pre, [data-tail] > .mt_process_in').forEach(pre => { pre.scrollTop = pre.scrollHeight; });
 }
 
 let templateEl: HTMLElement | null = null;
@@ -470,11 +470,15 @@ export class ChatRenderer implements SessionUI {
     return avatar ? getThumbnailUrl('avatar', avatar) : '/img/ai4.png';
   }
 
-  /** Messages not drawn: inactive branches, tool floors when hidden, empty system steps of an agent reply. */
+  /**
+   * Messages not drawn: inactive branches, tool floors when hidden, empty system steps of an agent reply
+   * (one holding the stealth calls that ended the reply shows them, as a tool floor does its calls).
+   */
   private isHidden(mes: ChatMessage): boolean {
+    const calls = !!mes.extra?.tool_invocations?.length || !!mes.extra?.mytavern?.audit?.length;
     return !!((this.session && !isActiveMessage(mes, this.session.messages)) ||
-      (mes.extra?.tool_invocations?.length && toolCallRender() === 'hidden') ||
-      (!mes.mes && mes.is_system && mes.extra?.mytavern?.responseId && !mes.extra?.tool_invocations?.length));
+      (calls && toolCallRender() === 'hidden') ||
+      (!mes.mes && mes.is_system && mes.extra?.mytavern?.responseId && !calls));
   }
 
   /**
@@ -817,11 +821,25 @@ export class ChatRenderer implements SessionUI {
     if (el && !atBottom) el.scrollTop = top;
   }
 
+  /** The message the live progress (running and finished calls of the step) was last drawn under. */
+  private liveAt: number | undefined;
+
+  /** A message the reply has moved on from shows what it saved, no longer the step's live progress. */
+  private settleLive(): void {
+    const index = this.liveAt;
+    this.liveAt = undefined;
+    const el = index === undefined ? null : this.messageElement(index);
+    const mes = index === undefined ? undefined : this.chat[index];
+    if (el && mes) this.updateAgent(el, mes);
+  }
+
   streaming(index: number): void {
     const s = this.session?.streaming;
     const mes = this.chat[index];
+    if (this.liveAt !== index) this.settleLive();
     let el = this.messageElement(index);
     if (!s || !mes) return;
+    this.liveAt = index;
     if (!el) {
       this.added(index);
       el = this.messageElement(index);
@@ -830,16 +848,20 @@ export class ChatRenderer implements SessionUI {
     // the first step's message is drawn before the reply gets its response id: mark the round now,
     // so it streams in the chosen tool-call style rather than SillyTavern's own
     this.markRound(el, mes, index);
-    const text = (s.type === 'continue' ? s.base : '') + s.text;
-    const textEl = el.querySelector<HTMLElement>('.mes_text')!;
-    textEl.innerHTML = text ? messageFormatting(text, mes.name, false, false, index) : '<span class="mt_typing">…</span>';
-    if (s.reasoning) this.updateReasoning(el, mes, index, s.reasoning);
+    // a committed step (its tools run now) keeps the message as received and rendered
+    if (!s.committed) {
+      const text = (s.type === 'continue' ? s.base : '') + s.text;
+      const textEl = el.querySelector<HTMLElement>('.mes_text')!;
+      textEl.innerHTML = text ? messageFormatting(text, mes.name, false, false, index) : '<span class="mt_typing">…</span>';
+      if (s.reasoning) this.updateReasoning(el, mes, index, s.reasoning);
+    }
     this.updateAgent(el, mes, { steps: s.steps, activeTool: s.activeTool, runningTools: s.runningTools, drafts: s.drafts });
     this.markRounds();
     this.scrollToBottom();
   }
 
   generating(on: boolean): void {
+    if (!on) this.settleLive();
     document.body.classList.toggle('mt-generating', on);
     this.refreshSwipeButtons();
   }

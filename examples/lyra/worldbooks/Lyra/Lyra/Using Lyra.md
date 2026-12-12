@@ -10,9 +10,9 @@ Lyra is a character card built into myTavern, together with a preset and a world
 
 Tavern Helper must be installed (Extensions/Managing extensions.md). The scripts and regexes in her character card are trusted when she is installed, so no trust prompt appears for them. While talking to her, the "Lyra" preset should be in use; when playing other characters, the preset used for those. Global worldbooks are sent with every chat, hers included, so books meant for other characters end up in her prompt unless they are switched off.
 
-Her work often takes many tool calls in one reply, so the Tool Call Recurse Limit, in the Agent panel or AI Response Configuration, should be 30 or more, or unlimited. The connection needs a model with native tool calls and a prompt post-processing option that keeps tools (Usage/Connections/API connections.md). She tries out character cards with Eval, in her tab, a myTavern page in a browser tab of its own (Lyra/Checking and playtesting.md); allowing pop-ups for myTavern's site lets her open it without asking for a click. Her Bash tool, for commands and scripts on the computer, needs "allowShell": true in config.json, followed by a restart (Usage/Agent/Commands on this computer.md); screenshots of UIs also need Chrome or Edge.
+Her work often takes many tool calls in one reply, so the Tool Call Recurse Limit, in the Agent panel or AI Response Configuration, should be 30 or more, or unlimited. The connection needs a model with native tool calls and a prompt post-processing option that keeps tools (Usage/Connections/API connections.md). She tries out character cards with Eval, in her tab, a myTavern page in a browser tab of its own (Lyra/Checking and playtesting.md); allowing pop-ups for myTavern's site lets her open it without asking for a click. Her Bash tool, for commands and scripts on the computer, and her file tools beyond her own folders need "allowShell": true in config.json, followed by a restart (Usage/Agent/Files and commands on this computer.md); web pages she writes open in the preview, a tab of the workbench beside the chat (Lyra/Previews.md, Usage/Agent/The workbench.md); screenshots also need Chrome or Edge.
 
-What she asks permission for is described in Usage/Agent/Permissions.md; the Accept automatically mode, or Always allow in this chat, reduces the prompts.
+What myTavern asks the user for her is described in Usage/Agent/Permissions.md: Always allow Lyra, or Full access in the Agent panel, stops those prompts. What she asks on her own follows her permission mode and rules (Lyra/Permissions and rewind.md): the acceptEdits mode, a rule, or "don't ask again in this chat" reduces them.
 
 ## Updates
 
@@ -20,14 +20,17 @@ Every build of myTavern contains Lyra's current version. When myTavern starts an
 
 ## What she keeps
 
-Her files are in the workspace folder, data/workspace/ (Lyra/Shell and workspace.md):
+What she keeps across chats is in her home, data/default-user/storage/lyra/ (Lyra/Files and commands.md):
 
 | Folder | Contents |
 |---|---|
-| memory/ | her memory across chats: one file per memory, with MEMORY.md as the index, which she sees at the start of every chat |
-| .lyra/history/ | earlier versions of every character card, worldbook, preset and workspace file her tools wrote or deleted, up to 20 per file and 200 MB in all, in folders named after the files' tree paths |
-| tree/ | working copies made by Export |
-| tool-results/ | tool results too long for the context, saved whole |
+| memory/ | her memory across chats without a working directory: one file per memory, with MEMORY.md as the index, which she sees at the start of every chat |
+| dirs/<folder>/memory/ | her memory of each working directory, kept the same way |
+| history/ | earlier versions of every file her tools wrote or deleted, of the file tree and on disk, up to 20 per file and 200 MB in all, in folders named after the files' paths |
+| copies/ | which working copy is which file of the tree |
+| LYRA.md | the user's instructions for her, in every chat |
+
+What only serves one chat is in that chat's scratch folder, data/default-user/scratch/<chat id>/: working copies made by Export (tree/), tool results too long for the context (tool-results/), subagents' transcripts (agents/) and the output of commands in the background (tasks/).
 
 Her todo list and the chat's permission grants are stored in the chat itself.
 

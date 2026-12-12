@@ -41,6 +41,16 @@ function promptCacheKey(model: string, messages: LLMRequest['messages']): string
 /** OpenRouter reasoning effort values for the preset's choices. */
 const OPENROUTER_EFFORT: Record<string, string> = { min: 'minimal', max: 'xhigh' };
 
+/**
+ * ST chat-completions.js sends the Gemini safety categories with every request, so the same body shape goes
+ * out here. OpenRouter's chat/completions is not one of the endpoints that reads it (it builds the upstream
+ * call from the standard fields only, whichever of Google AI Studio and Vertex it routes to), so this is
+ * wire-compatibility with ST rather than a setting — the categories live in the ConnectionProfile of a
+ * native Gemini endpoint instead (see gemini.ts).
+ */
+const SAFETY_SETTINGS = ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT', 'HARM_CATEGORY_CIVIC_INTEGRITY']
+  .map(category => ({ category, threshold: 'OFF' }));
+
 /** OpenRouter's reasoning_details of an earlier turn, kept as the message's reasoningSignature (a JSON array). */
 function reasoningDetails(signature?: string): unknown[] | undefined {
   if (!signature?.startsWith('[')) return undefined;
@@ -57,7 +67,10 @@ function mergeReasoningDetails(into: Map<number, Record<string, any>>, chunks: u
   if (!Array.isArray(chunks)) return;
   for (const [pos, c] of chunks.entries()) {
     if (!c || typeof c !== 'object') continue;
-    const index = typeof c.index === 'number' ? c.index : into.size ? Math.max(...into.keys()) : pos;
+    // with no index, a chunk continues the last block until that block is signed: a signed block is complete,
+    // and merging the next one into it would replay two thoughts under one signature (an invalid one)
+    const last = into.size ? Math.max(...into.keys()) : -1;
+    const index = typeof c.index === 'number' ? c.index : last < 0 ? pos : into.get(last)!.signature ? last + 1 : last;
     const block = into.get(index);
     if (!block) {
       into.set(index, { ...c });
@@ -150,32 +163,27 @@ function contentChunks(content: unknown): LLMStreamEvent[] {
   });
 }
 
-/** Interleaved Thinking: whether the reasoning of the tool-calling turn at `i` goes back (those after the last user message, or all). */
-function toolReasoningEligible(req: LLMRequest, i: number): boolean {
-  return req.tool_reasoning === 'all' || (req.tool_reasoning !== 'disabled' && i > req.messages.findLastIndex(m => m.role === 'user'));
-}
-
 /**
- * ST's fallback for a tool-calling turn without reasoning of its own: Active Tool Chain takes the reasoning
- * of the assistant text right before the chain, Since Last User Message the latest one since the user spoke.
+ * ST's fallback for a tool-calling turn without reasoning of its own (Since Last User Message): the latest
+ * reasoning of an assistant text since the user spoke.
  */
 function borrowedReasoning(req: LLMRequest, i: number): string {
-  const mode = req.tool_reasoning ?? 'since_last_user';
-  if (mode === 'disabled') return '';
   const lastUser = req.messages.findLastIndex(m => m.role === 'user');
   const isText = (m: LLMMessage) => m.role === 'assistant' && !m.tool_calls?.length && !!m.content?.trim();
   for (let k = i - 1; k > lastUser; k--) {
     const m = req.messages[k];
-    if (mode === 'active_chain') {
-      if (m.role === 'tool' || (m.role === 'assistant' && m.tool_calls?.length)) continue;
-      return isText(m) ? m.reasoning ?? '' : '';
-    }
     if (isText(m) && m.reasoning) return m.reasoning;
   }
   return '';
 }
 
-export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Record<string, unknown> {
+/**
+ * Which thinking goes back, by what each API reads: signed reasoning_details (OpenRouter: Claude, Gemini, …)
+ * for every reply, as the APIs that sign it ask; every turn's text where the service reads all of it with
+ * tools (keepsAllThinking); otherwise the text of the current turn's tool calls, the ones that need it.
+ * stripThinking: no reasoning_details, the retry after the API refused a signed one.
+ */
+export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest, opts: { stripThinking?: boolean } = {}): Record<string, unknown> {
   const model = typeof profile.extraBody?.model === 'string' ? profile.extraBody.model : req.model || profile.model;
   const { rule } = recognizeCacheRule(profile, model);
   const { service } = identifyConnection(profile, model);
@@ -185,8 +193,15 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
   // OpenAI's own boundaries (first 2 + last 50) use prompt_cache_breakpoint; other explicit caches cache_control
   const modern = rule.breakpoints === 'first-last' && rule.adapterSupported !== false;
   const breakpoints = new Set(modern ? nativeCacheBreakpoints({ ...rule, mode: 'explicit' }, req.messages) : routerCacheBreakpoints(rule, req.messages));
+  // Claude's hour: the breakpoints from the first whose prefix the next turn does not send take five
+  // minutes (longer lifetimes go before shorter ones), automatic caching at the end too
+  const firstShort = long === 'openrouter-anthropic' ? [...breakpoints].sort((a, b) => a - b).find(i => req.messages[i].cacheShort) : undefined;
+  const shortTail = long === 'openrouter-anthropic' && (firstShort !== undefined || !!req.messages.at(-1)?.cacheShort);
+  const controlAt = (i: number) => (firstShort !== undefined && i >= firstShort ? { type: 'ephemeral' } : cacheControl);
   const keepsAll = keepsAllThinking(service, model);
-  const replayAll = keepsAll && !!req.tools?.length && req.tool_reasoning !== 'disabled';
+  const replayAll = keepsAll && !!req.tools?.length;
+  const lastUser = req.messages.findLastIndex(m => m.role === 'user');
+  const detailsOf = (m: LLMMessage) => (opts.stripThinking ? undefined : reasoningDetails(m.reasoningSignature));
   const toolPictures = TOOL_PICTURES.has(service);
   const mapped = req.messages.map((m, i) => {
     // a tool message is text only where the service does not read its pictures: they follow the step's results as a user message (below)
@@ -194,25 +209,25 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
       const { cache_control: _cache, prompt_cache_breakpoint: _breakpoint, ...part } = b;
       return audioPart(part);
     }) ?? m.content ?? '';
-    const out: Record<string, unknown> = { role: m.role, content: breakpoints.has(i) ? withCacheControl(content, modern ? { mode: 'explicit' } : cacheControl, modern ? 'prompt_cache_breakpoint' : 'cache_control') : content };
+    const out: Record<string, unknown> = { role: m.role, content: breakpoints.has(i) ? withCacheControl(content, modern ? { mode: 'explicit' } : controlAt(i), modern ? 'prompt_cache_breakpoint' : 'cache_control') : content };
     if (m.name && m.role !== 'tool') out.name = m.name;
     if (m.tool_calls?.length) {
       out.tool_calls = m.tool_calls.map((c, index) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments }, ...geminiCallFields(m, index, service, model) }));
       // thinking models need the reasoning of tool-calling turns echoed back: OpenRouter as its signed
       // reasoning_details (Claude rejects a tool turn without its thinking), the others as putReasoning says
-      if (toolReasoningEligible(req, i) || replayAll) {
-        const details = reasoningDetails(m.reasoningSignature);
+      const details = detailsOf(m);
+      if (details) out.reasoning_details = details;
+      else if (i > lastUser || replayAll) {
         const reasoning = m.reasoning || borrowedReasoning(req, i);
-        if (details) out.reasoning_details = details;
-        else if (reasoning) putReasoning(out, service, reasoning);
+        if (reasoning) putReasoning(out, service, reasoning);
       }
       // ST addReasoningContentToToolCalls: a turn whose thinking is gone goes with an empty one
       if (keepsAll && !out.reasoning_content) out.reasoning_content = '';
     } else if (m.role === 'assistant') {
-      // a reply's signed reasoning (ST: Gemini through OpenRouter); with All Messages its reasoning text too
-      const details = reasoningDetails(m.reasoningSignature);
+      // a reply's signed reasoning; its text where the service reads every turn's
+      const details = detailsOf(m);
       if (details) out.reasoning_details = details;
-      else if ((req.tool_reasoning === 'all' || replayAll) && m.reasoning) putReasoning(out, service, m.reasoning);
+      else if (replayAll && m.reasoning) putReasoning(out, service, m.reasoning);
     }
     if (m.role === 'tool') out.tool_call_id = m.tool_call_id;
     return out;
@@ -236,6 +251,8 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
   if (req.stop?.length) body.stop = req.stop;
   if (req.reasoning_effort && req.reasoning_effort !== 'auto') {
     // OpenRouter turns thinking on (Claude, Gemini, …) only through its reasoning object
+    // no `exclude`: it strips reasoning and reasoning_details from the reply (verified against OpenRouter
+    // with a model that returns plain thinking), and both are what the chat shows and replays next turn.
     if (openrouter) body.reasoning = { effort: OPENROUTER_EFFORT[req.reasoning_effort] ?? req.reasoning_effort };
     else body.reasoning_effort = req.reasoning_effort;
   }
@@ -246,7 +263,7 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
     body.tools = req.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
     if (req.tool_choice) body.tool_choice = req.tool_choice;
   }
-  if (!modern && routerAutoCache(rule)) body.cache_control = { ...cacheControl };
+  if (!modern && routerAutoCache(rule)) body.cache_control = shortTail ? { type: 'ephemeral' } : { ...cacheControl };
   if (rule.routing === 'prompt_cache_key' && rule.adapterSupported !== false && req.messages.length) body.prompt_cache_key = promptCacheKey(model, req.messages);
   if (modern && profile.cacheMode && profile.cacheMode !== 'auto') body.prompt_cache_options = { mode: rule.mode, ttl: '30m' };
   if (long === 'openai') body.prompt_cache_retention = '24h';
@@ -261,6 +278,7 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest): Re
     if (req.middleout === 'on') body.transforms = ['middle-out'];
     else if (req.middleout === 'off') body.transforms = [];
     if (req.web_search) body.plugins = [{ id: 'web' }];
+    body.safety_settings = SAFETY_SETTINGS;
     Object.assign(body, openRouterRouting(profile));
     if (model === OPENROUTER_WEBSITE_MODEL) delete body.model;
   }
@@ -289,7 +307,18 @@ export async function* streamOpenAI(profile: ConnectionProfile, key: string | nu
   const headers = buildOpenAIHeaders(profile, key, req);
   let res: Response;
   try {
-    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(buildOpenAIBody(profile, req)), signal });
+    const body = buildOpenAIBody(profile, req);
+    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+    // a signed thinking the API refused (Claude: its conversation changed): once more without reasoning_details
+    if (res.status === 400 && (body.messages as any[]).some(m => m.reasoning_details)) {
+      const text = await errorText(res);
+      if (!/signature/i.test(text) || !/thinking|reasoning/i.test(text)) {
+        yield { type: 'error', message: `400 ${text}`, status: 400 };
+        return;
+      }
+      console.warn(`[openai] signed reasoning refused, sending again without it: ${text}`);
+      res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(buildOpenAIBody(profile, req, { stripThinking: true })), signal });
+    }
   } catch (err) {
     if (signal.aborted) return;
     yield { type: 'error', message: `request failed: ${(err as Error).message}` };

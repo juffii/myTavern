@@ -19,6 +19,11 @@ export interface LLMMessage {
   reasoning?: string;
   /** cache breakpoint hint: content up to and including this message is stable */
   cache?: boolean;
+  /**
+   * the breakpoint's prefix is not sent again next turn (turn-scoped attachments, tool steps, sections
+   * after history): where a request asks for the long lifetime, it takes the provider's short one
+   */
+  cacheShort?: boolean;
   /** Structured content retained alongside the text view used by ST templates. */
   blocks?: Array<Record<string, any>>;
   /** media of a chat message (ST inline media: pictures, video, audio), turned into parts when the prompt is handed out (content.ts) */
@@ -67,12 +72,6 @@ export interface LLMRequest {
   request_images?: boolean;
   image_size?: string;
   image_aspect_ratio?: string;
-  /**
-   * Interleaved Thinking (ST tool_reasoning_mode): which tool-calling turns get their reasoning sent back.
-   * since_last_user (the default) / active_chain = those after the last user message; disabled = none;
-   * all (myTavern) = every reply's, tool-calling or not.
-   */
-  tool_reasoning?: 'since_last_user' | 'active_chain' | 'disabled' | 'all';
   stop?: string[];
   reasoning_effort?: string;
   /** -1 / undefined = random */

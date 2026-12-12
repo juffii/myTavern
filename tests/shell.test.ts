@@ -1,13 +1,14 @@
 /**
- * Commands and the workspace for AI tools (server/shell.ts): output, exit codes, timeouts that kill
- * the process tree, clipping, and workspace paths that cannot leave the folder.
+ * Commands for AI tools (server/shell.ts): output, exit codes, timeouts that kill the process tree,
+ * clipping, the folder a command ends in; and files on this computer (server/files.ts): absolute paths,
+ * reading and writing, and finding files and text as ripgrep does.
  */
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PathError } from '../src/server/stdata';
-import { clipOutput, findShell, listWorkspace, moveWorkspaceFile, NotText, readWorkspaceFile, removeWorkspaceFile, runCommand, workspacePath, writeWorkspaceFile } from '../src/server/shell';
+import { clipOutput, findShell, runCommand } from '../src/server/shell';
+import { absolute, FileError, glob, grep, isWithin, listDir, moveFile, readText, removeFile, slashPath, writeText } from '../src/server/files';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'mt-shell-'));
 const bash = findShell().name === 'bash';
@@ -63,36 +64,72 @@ describe('runCommand', () => {
   });
 });
 
-describe('workspace', () => {
-  it('keeps paths inside the folder', () => {
+describe('the working directory', () => {
+  it.runIf(bash)('reports the folder a command ended in, and leaves it out of the output', async () => {
     const root = tmp();
-    expect(workspacePath(root, 'a/b.js')).toBe(path.join(root, 'a', 'b.js'));
-    expect(workspacePath(root, 'a\\b.js')).toBe(path.join(root, 'a', 'b.js'));
-    for (const bad of ['', '../x', 'a/../../x', 'a/<b>.js']) expect(() => workspacePath(root, bad)).toThrow(PathError);
+    fs.mkdirSync(path.join(root, 'sub'));
+    const r = await runCommand('echo hi; cd sub', { cwd: root, trackCwd: true });
+    expect(r.stdout.trim()).toBe('hi');
+    expect(r.cwd?.toLowerCase()).toBe(slashPath(fs.realpathSync.native(path.join(root, 'sub'))).toLowerCase());
+    expect(r.code).toBe(0);
+    // its own exit code is kept; a command that exits the shell has no folder to report
+    expect((await runCommand('false', { cwd: root, trackCwd: true })).code).toBe(1);
+    const exited = await runCommand('exit 4', { cwd: root, trackCwd: true });
+    expect([exited.code, exited.cwd]).toEqual([4, undefined]);
+  });
+});
+
+describe('files on this computer', () => {
+  it('takes absolute paths only', () => {
+    expect(() => absolute('a/b.js')).toThrow(FileError);
+    expect(() => absolute('')).toThrow(FileError);
+    const root = tmp();
+    expect(absolute(path.join(root, 'a', '..', 'b.js'))).toBe(slashPath(path.join(root, 'b.js')));
+    expect(isWithin(slashPath(path.join(root, 'x', 'y')), slashPath(root))).toBe(true);
+    expect(isWithin(slashPath(root) + '-other', slashPath(root))).toBe(false);
   });
 
-  it('writes, lists, reads, moves and removes files', async () => {
-    const root = path.join(tmp(), 'workspace');
-    await writeWorkspaceFile(root, 'tools/count.js', 'console.log(1)');
-    await writeWorkspaceFile(root, 'notes.md', '计划');
-    fs.mkdirSync(path.join(root, 'node_modules', 'x'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'node_modules', 'x', 'index.js'), '');
-    fs.writeFileSync(path.join(root, 'shot.png'), Buffer.from([0x89, 0x50, 0x00, 0x01]));
-    expect((await listWorkspace(root)).map(f => f.path)).toEqual(['notes.md', 'shot.png', 'tools/count.js']);
-    // one folder, and the whole without some folders; a folder that is not there is empty
-    await writeWorkspaceFile(root, 'tree/worldbooks/B/a.txt', 'A');
-    await writeWorkspaceFile(root, 'tree/worldbooks/B/dir/b.md', 'B');
-    expect((await listWorkspace(root, { dir: 'tree/worldbooks/B' })).map(f => f.path)).toEqual(['tree/worldbooks/B/a.txt', 'tree/worldbooks/B/dir/b.md']);
-    expect((await listWorkspace(root, { dir: 'tree/worldbooks/B/a.txt' }))).toEqual([]);
-    expect((await listWorkspace(root, { dir: 'tree/none' }))).toEqual([]);
-    expect((await listWorkspace(root, { skip: ['tree'] })).map(f => f.path)).toEqual(['notes.md', 'shot.png', 'tools/count.js']);
-    await expect(listWorkspace(root, { dir: '../x' })).rejects.toBeInstanceOf(PathError);
-    expect(await readWorkspaceFile(root, 'notes.md')).toBe('计划');
-    expect(await readWorkspaceFile(root, 'missing.md')).toBeNull();
-    await expect(readWorkspaceFile(root, 'shot.png')).rejects.toBeInstanceOf(NotText);
-    await moveWorkspaceFile(root, 'notes.md', 'old/notes.md');
-    await expect(moveWorkspaceFile(root, 'tools/count.js', 'old/notes.md')).rejects.toBeInstanceOf(PathError);
-    expect(await removeWorkspaceFile(root, 'old/notes.md')).toBe(true);
-    expect(await removeWorkspaceFile(root, 'old/notes.md')).toBe(false);
+  it('writes, reads, moves, removes and lists', async () => {
+    const root = slashPath(tmp());
+    expect(await writeText(`${root}/a/notes.md`, '计划')).toEqual({ created: true });
+    expect(await writeText(`${root}/a/notes.md`, '计划二')).toEqual({ created: false });
+    expect(await readText(`${root}/a/notes.md`)).toBe('计划二');
+    expect(await readText(`${root}/missing.md`)).toBeNull();
+    fs.writeFileSync(`${root}/shot.png`, Buffer.from([0x89, 0x50, 0x00, 0x01]));
+    await expect(readText(`${root}/shot.png`)).rejects.toThrow(/not a text file/);
+    await moveFile(`${root}/a/notes.md`, `${root}/b/notes.md`);
+    await expect(moveFile(`${root}/shot.png`, `${root}/b/notes.md`)).rejects.toThrow(/already exists/);
+    expect((await listDir(root)).map(e => `${e.type}:${e.name}`)).toEqual(['dir:a', 'dir:b', 'file:shot.png']);
+    expect(await removeFile(`${root}/b/notes.md`)).toBe(true);
+    expect(await removeFile(`${root}/b/notes.md`)).toBe(false);
+  });
+
+  it('finds files and text as ripgrep does, leaving out what .gitignore leaves out', async () => {
+    const root = slashPath(tmp());
+    const nl = '\n';
+    await writeText(`${root}/.gitignore`, ['dist/', '*.log', ''].join(nl));
+    await writeText(`${root}/src/game.js`, ['const score = 0;', 'function tick() {', '  score++;', '}', ''].join(nl));
+    await writeText(`${root}/src/ui/hud.ts`, `export const SCORE_LABEL = "Score";${nl}`);
+    await writeText(`${root}/dist/game.js`, 'const score = 0;');
+    await writeText(`${root}/debug.log`, 'score');
+    await writeText(`${root}/node_modules/lib/index.js`, 'score');
+    await writeText(`${root}/sub/.gitignore`, `secret.txt${nl}`);
+    await writeText(`${root}/sub/secret.txt`, 'score');
+    await writeText(`${root}/sub/open.txt`, 'score');
+    const rel = (f: string) => f.slice(root.length + 1);
+    expect((await glob(root, '**/*.{js,ts,txt}')).files.map(rel).sort()).toEqual(['src/game.js', 'src/ui/hud.ts', 'sub/open.txt']);
+    expect((await glob(root, 'node_modules/**/*.js')).files.map(rel)).toEqual(['node_modules/lib/index.js']);
+    expect((await grep({ pattern: 'score', path: root, ignoreCase: true })).files!.map(rel).sort()).toEqual(['src/game.js', 'src/ui/hud.ts', 'sub/open.txt']);
+    expect((await grep({ pattern: 'score', path: root, type: 'js' })).files!.map(rel)).toEqual(['src/game.js']);
+    expect((await grep({ pattern: 'score', path: root, glob: '*.ts', ignoreCase: true })).files!.map(rel)).toEqual(['src/ui/hud.ts']);
+    expect((await grep({ pattern: 'score', path: `${root}/src/game.js`, output: 'count' })).counts).toEqual([{ path: `${root}/src/game.js`, count: 2 }]);
+    const content = await grep({ pattern: 'tick', path: root, output: 'content', after: 1 });
+    expect(content.lines).toEqual([
+      { path: `${root}/src/game.js`, line: 2, text: 'function tick() {', match: true },
+      { path: `${root}/src/game.js`, line: 3, text: '  score++;', match: false },
+    ]);
+    const spanning = await grep({ pattern: String.raw`tick\(\) \{\n\s+score`, path: root, output: 'content', multiline: true });
+    expect(spanning.lines!.map(l => ('line' in l ? l.line : 0))).toEqual([2, 3]);
+    await expect(grep({ pattern: '(', path: root })).rejects.toThrow(FileError);
   });
 });

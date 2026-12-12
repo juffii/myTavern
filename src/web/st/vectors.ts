@@ -166,7 +166,7 @@ export const DEFAULT_SETTINGS: VectorSettings = {
 
 /** Sources myTavern embeds with, as ST names them. */
 export const SOURCES: Array<{ value: string; label: string; key?: boolean; url?: string; model?: keyof VectorSettings }> = [
-  { value: 'transformers', label: 'Local (Transformers, from the SillyTavern install)' },
+  { value: 'transformers', label: 'Local (Transformers)' },
   { value: 'custom', label: 'Custom (OpenAI-compatible)', key: true, model: 'custom_model' },
   { value: 'openai', label: 'OpenAI', key: true, model: 'openai_model' },
   { value: 'siliconflow', label: 'SiliconFlow', key: true, model: 'siliconflow_model' },

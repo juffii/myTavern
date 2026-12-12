@@ -24,7 +24,10 @@ import { download, escapeHtml, getFileText, pickFile } from '../st/util';
 import { t } from '../i18n';
 import { notify, saveSettings, refreshSession } from '../store';
 import { useLocalStorage, useVersion } from './kit';
-import { activeTokenizerModel, encodeTextAsync } from '../st/tokenizers';
+import { userKey } from '../account';
+import { api } from '../api';
+import { activeTokenizerModel } from '../st/tokenizers';
+import { countTextsAsync } from '../st/token-counts';
 import { LastScanCell, LastScanDot, lastTrace, traceTone } from './worldinfo-trace';
 import { EntryPage, readDataUrl, inChatOf, inHistoryOf, lifecycleLabel, positionLabel, roleLabel, statusIcon, strategyLabel } from './worldinfo-entry';
 
@@ -146,8 +149,8 @@ function comparator(sort: Sort, tokens: Map<number, number | undefined>, book: s
 const tokenCache = new Map<string, { text: string; count: number }>();
 
 /**
- * Token counts of some entries, counted one at a time with a pause between them: local tokenizers run
- * on the page, and a whole large book at once would hold it for seconds.
+ * Token counts of some entries, counted in the counting worker (st/token-counts.ts), a hundred at a time: the page
+ * stays free, a large book shows its first counts early, and nothing asks the server entry by entry.
  */
 function useEntryTokens(book: string, entries: WorldEntry[]): Map<number, number | undefined> {
   const model = activeTokenizerModel();
@@ -163,18 +166,21 @@ function useEntryTokens(book: string, entries: WorldEntry[]): Map<number, number
     if (!missing.length) return;
     let alive = true;
     void (async () => {
-      for (let i = 0; i < missing.length && alive; i++) {
-        const e = missing[i];
-        const text = e.content ?? '';
+      for (let i = 0; i < missing.length && alive; i += 100) {
+        const part = missing.slice(i, i + 100);
+        const texts = part.map(e => e.content ?? '');
         try {
-          tokenCache.set(cacheKey(e), { text, count: (await encodeTextAsync(text, model)).length });
+          const counts = await countTextsAsync(texts.filter(Boolean), model);
+          let k = 0;
+          part.forEach((e, at) => {
+            const count = texts[at] ? counts[k++] : 0;
+            if (typeof count === 'number') tokenCache.set(cacheKey(e), { text: texts[at], count });
+          });
         } catch (error) {
           console.warn('[worldinfo] Could not count tokens', error);
         }
-        if (i % 20 === 19) recount(x => x + 1);
-        await new Promise(r => setTimeout(r, 0));
+        if (alive) recount(x => x + 1);
       }
-      if (alive) recount(x => x + 1);
     })();
     return () => {
       alive = false;
@@ -691,7 +697,7 @@ const PLACE_KEY = 'mytavern:wiSelected';
 
 function storedBook(): string {
   try {
-    const v = JSON.parse(localStorage.getItem(PLACE_KEY) ?? '""');
+    const v = JSON.parse(localStorage.getItem(userKey(PLACE_KEY)) ?? '""');
     return typeof v === 'string' ? v : '';
   } catch {
     return '';
@@ -778,7 +784,7 @@ export function WorldExplorer() {
   useEffect(() => {
     if (bookName && shown) void loadBook(bookName);
     try {
-      localStorage.setItem(PLACE_KEY, JSON.stringify(bookName));
+      localStorage.setItem(userKey(PLACE_KEY), JSON.stringify(bookName));
     } catch {
       /* storage unavailable */
     }
@@ -805,13 +811,13 @@ export function WorldExplorer() {
     for (let f = parentFolder(folder); f; f = parentFolder(f)) need.push(nodeKey(bookName, f));
     if (need.some(k => !expandedSet.has(k))) setExpanded([...new Set([...expanded, ...need])]);
   }, [bookName, folder]);
-  // every book, a few at a time: the tree shows which have folders
+  // which books have folders, for the tree's arrows: the server says, so no book downloads just to draw the tree
+  // (together they run to tens of MB, and the open book would wait behind them on a remote link)
+  const [knownFolders, setKnownFolders] = useState<Record<string, boolean>>({});
   useEffect(() => {
     if (!shown) return;
     let alive = true;
-    const queue = [...worldNames];
-    const next = (): Promise<void> => (alive && queue.length ? loadBook(queue.shift()!).then(next, next) : Promise.resolve());
-    for (let i = 0; i < 4; i++) void next();
+    void api.worldFolders().then(known => alive && setKnownFolders(known), () => {});
     return () => {
       alive = false;
     };
@@ -1400,7 +1406,7 @@ export function WorldExplorer() {
           label={name}
           current={name === bookName && !folder}
           expanded={isOpen}
-          expandable={!loaded || foldersOf(entryList(loaded), emptyFolders[name] ?? []).length > 0}
+          expandable={loaded ? foldersOf(entryList(loaded), emptyFolders[name] ?? []).length > 0 : knownFolders[name] !== false}
           onToggle={() => toggleNode(key)}
           onOpen={() => go({ book: name, folder: '' })}
           onMenu={e => showMenu(e, bookMenu(name))}
@@ -1634,7 +1640,9 @@ export function WorldExplorer() {
                   </>
                 )}
               </div>
-              {bookName && !book ? null : rows.length ? (
+              {bookName && !book ? (
+                <div className="mt-wi-empty"><i className="fa-solid fa-spinner fa-spin"></i> {t('Loading…')}</div>
+              ) : rows.length ? (
                 <VirtualRows rows={rows} keyOf={r => r.key} estimate={ROW_HEIGHT} pinned={pinned} render={renderRow} api={virtual} onShown={setShownKeys} />
               ) : (
                 <div className="mt-wi-empty">{searching ? t('No results') : t('This folder is empty')}</div>

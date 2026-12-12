@@ -8,9 +8,10 @@ import { eventSource, event_types } from '../st/bus';
 import { chatRenderer } from '../st/chat-dom';
 import { executeSlashCommands } from '../st/slash';
 import { addPendingAttachments, onPendingAttachments, pendingAttachments, pickFiles, renderPendingAttachments, takePendingAttachments } from '../st/message-media';
-import { useApp, generate, stopGeneration, newChat, closeChat, chatActions, openChat, openTemporaryChat, notify } from '../store';
+import { useApp, generate, stopGeneration, newChat, closeChat, chatActions, openChat, openTemporaryChat, notify, queueMessage } from '../store';
 import { offerRollback } from '../st/changes';
 import { t } from '../i18n';
+import { escapeHtml } from '../st/util';
 import { Popup } from '../st/popup';
 import 'swiped-events';
 
@@ -162,10 +163,24 @@ async function sendFromInput(): Promise<void> {
     notify('info', t('The card\'s scripts are still loading. Send again in a moment.'));
     return;
   }
-  if (!useApp.getState().ready || useApp.getState().opening || st.session?.generating || st.session?.groupBusy) return;
   const ta = textarea();
   const text = ta.value;
   const attaching = pendingAttachments().length > 0;
+  // while a reply is generated, a message waits for its next step (slash commands run as ever, when it ends)
+  if (st.session?.generating && !st.session.groupBusy && useApp.getState().ready && (text.trim() || attaching) && !text.trimStart().startsWith('/')) {
+    ta.value = '';
+    autoFit();
+    try {
+      await queueMessage(text, await takePendingAttachments());
+    } catch (err) {
+      ta.value = text;
+      autoFit();
+      notify('error', (err as Error).message);
+    }
+    syncSendButtons();
+    return;
+  }
+  if (!useApp.getState().ready || useApp.getState().opening || st.session?.generating || st.session?.groupBusy) return;
   if (!st.session && !text.trim() && !attaching) return;
   ta.value = '';
   autoFit();
@@ -192,10 +207,29 @@ function sendOnEnter(): boolean {
   return mode === 1 || (mode === 0 && !mobile);
 }
 
+/** The messages queued while a reply is generated (ChatSession.queued), above the input until the model takes them. */
+function renderQueued(): void {
+  const items = st.session?.queued ?? [];
+  let box = $id('mt-queued');
+  if (!items.length) { box?.remove(); return; }
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'mt-queued';
+    box.className = 'mt-queued';
+    const form = $id('send_form');
+    if (form?.parentElement) form.parentElement.insertBefore(box, form);
+    else return;
+  }
+  const html = `<small class="mt-faint">${escapeHtml(t('Queued: the AI reads these before its next step'))}</small>${items.map(q => `<div class="mt-queued-item">${escapeHtml(q.text || t('(attachment)'))}</div>`).join('')}`;
+  if (box.innerHTML !== html) box.innerHTML = html;
+}
+
 function syncSendButtons(): void {
   const { session, generating } = useApp.getState();
   const has = !!session;
-  $id('send_but')?.classList.toggle('displayNone', generating);
+  // while generating, sending queues: the button is there once there is something to send
+  $id('send_but')?.classList.toggle('displayNone', generating && !(textarea().value.trim() || pendingAttachments().length));
+  renderQueued();
   const pu = st.settings?.powerUser ?? {};
   $id('mes_continue')?.classList.toggle('displayNone', generating || !has || !pu.quick_continue);
   $id('mes_impersonate')?.classList.toggle('displayNone', generating || !has || !pu.quick_impersonate);
@@ -243,7 +277,7 @@ function initAttachments(): void {
 
 function initSendForm(): void {
   const ta = textarea();
-  ta.addEventListener('input', autoFit);
+  ta.addEventListener('input', () => { autoFit(); if (st.session?.generating) syncSendButtons(); });
   ta.addEventListener('keydown', ev => {
     if (ev.key !== 'Enter' || ev.isComposing) return;
     const wantSend = sendOnEnter() ? !ev.shiftKey && !ev.ctrlKey : ev.ctrlKey;

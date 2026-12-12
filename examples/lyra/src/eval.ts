@@ -2,9 +2,14 @@
  * Eval: JavaScript run in Lyra's tab (src/web/st/tab.ts), a myTavern page in a browser tab of its own that
  * plays a character card with a chosen preset, connection and global worldbooks. The code runs inside
  * that page, with its tab API (src/web/st/tab-api.ts) and the page's own globals.
+ * With a url, it runs in the preview instead (a tab of the workbench) (src/web/st/preview.ts): a page of the chat's folders
+ * or of a dev server, with the preview agent's helpers; with screenshot, in the server's headless browser,
+ * which returns a picture.
  */
-import { ctx, type TabOptions } from './env';
+import { ctx, type PreviewRun, type TabOptions } from './env';
 import { findCard, ToolError } from './store';
+import { diskPath, workingDirectory } from './disk';
+import { readPicture } from './disk-tools';
 
 const DEFAULT_TIMEOUT = 120_000;
 const MAX_TIMEOUT = 600_000;
@@ -77,13 +82,104 @@ function show(value: unknown): string {
   }
 }
 
-interface EvalArgs { code: string; character?: string; preset?: string; connection?: string; worldbooks?: string[]; restart?: boolean; timeout?: number; description?: string }
+interface EvalArgs {
+  code: string; character?: string; preset?: string; connection?: string; worldbooks?: string[]; restart?: boolean; timeout?: number; description?: string;
+  url?: string; screenshot?: boolean; width?: number; height?: number; full_page?: boolean;
+}
 
-async function runEval(args: EvalArgs): Promise<string> {
+// ---- the preview ------------------------------------------------------------------------------------
+
+/** where the last call ran: a call that names neither runs there again */
+let lastTarget: 'tab' | 'preview' = 'tab';
+const MAX_LOG_LINES = 100;
+
+/** `url` as the preview takes it: a path on disk made absolute, a port or a URL of this computer as it is */
+function previewTarget(url: string): string {
+  const s = url.trim();
+  if (!s || s === '.') {
+    const cwd = workingDirectory();
+    if (!cwd) throw new ToolError('the chat has no working directory: give url as an absolute path, a port or a URL of this computer');
+    return cwd;
+  }
+  if (/^(https?:\/\/|\/preview\/)/i.test(s) || /^\d{1,5}$/.test(s)) return s;
+  const p = diskPath(s);
+  if (!p) throw new ToolError(`${url} is not on disk: give an absolute path, a path relative to the working directory, a port (5173) or a URL of this computer (http://localhost:5173/)`);
+  return p;
+}
+
+function logLines(logs: Array<{ kind: string; text: string }>, label: string): string[] {
+  if (!logs.length) return ['', `${label}: none.`];
+  const shown = logs.slice(-MAX_LOG_LINES).map(l => `[${l.kind}] ${l.text}`);
+  if (logs.length > MAX_LOG_LINES) shown.unshift(`(${logs.length - MAX_LOG_LINES} earlier lines left out)`);
+  return ['', `${label}:`, ...shown];
+}
+
+function runLines(r: PreviewRun, ran: boolean): string[] {
+  const out: string[] = [];
+  if (r.printed.length) out.push('', 'Printed:', r.printed.join('\n'));
+  if (r.value !== undefined) out.push('', 'Returned:', r.value);
+  if (r.error) out.push('', r.error);
+  if (ran && !r.printed.length && r.value === undefined && !r.error) out.push('', 'Done (nothing printed or returned).');
+  return out;
+}
+
+const clampTimeout = (t: unknown) => Math.min(Math.max(Number(t) || DEFAULT_TIMEOUT, 1000), MAX_TIMEOUT);
+
+/** with user accounts, the server's refusal of a preview to a user who is not an admin */
+const PREVIEW_NOT_ADMIN = 'previews of ports on this computer, and of folders outside your own folders, are for admins only, and the myTavern account signed in is not an admin, so this account cannot open them. Preview pages in your own folders (the chat\'s scratch folder, your storage) instead, or tell the user (an admin of their myTavern can open them); do not work around it';
+
+async function runPreview(args: EvalArgs): Promise<string | Array<Record<string, unknown>>> {
+  try {
+    return await previewOnce(args);
+  } catch (err) {
+    if (/only an admin|for admins only/.test(err instanceof Error ? err.message : String(err))) throw new ToolError(PREVIEW_NOT_ADMIN);
+    throw err;
+  }
+}
+
+async function previewOnce(args: EvalArgs): Promise<string | Array<Record<string, unknown>>> {
+  const p = ctx().preview;
+  if (!p) throw new ToolError('this version of myTavern has no preview');
+  lastTarget = 'preview';
+  const code = String(args.code ?? '');
+  const timeout = clampTimeout(args.timeout);
+  if (args.screenshot) {
+    const url = args.url !== undefined ? previewTarget(String(args.url)) : undefined;
+    const shot = await p.screenshot({ url, code, width: args.width, height: args.height, restart: !!args.restart, fullPage: !!args.full_page, timeout });
+    const out = [`The headless browser's page on ${shot.url}. The picture is saved to ${shot.path} and attached below.`, ...runLines(shot, !!code.trim()), ...logLines(shot.logs, 'Logs since the last screenshot')];
+    const picture = (await readPicture(shot.path)).find(part => part.type === 'image_url');
+    return picture ? [{ type: 'text', text: out.join('\n') }, picture] : out.join('\n');
+  }
+  let head: string;
+  if (args.url !== undefined || args.restart) {
+    const target = args.url !== undefined ? previewTarget(String(args.url)) : p.url();
+    if (!target) throw new ToolError('the preview is not open: give url to open it');
+    const opened = await p.open(target, { reload: !!args.restart });
+    head = opened.loaded ? `The preview shows ${opened.url}.` : `The preview is loading ${opened.url} (not done after 30 s).`;
+  } else {
+    if (!p.window()) throw new ToolError('the preview is not open: give url to open it');
+    head = `In the preview: ${p.url()}.`;
+  }
+  const out = [head];
+  if (code.trim()) out.push(...runLines(await p.run(code, timeout), true));
+  out.push(...logLines(p.take(), 'Logs since the last call'));
+  return out.join('\n');
+}
+
+// ---- the tab ------------------------------------------------------------------------------------
+
+async function runEval(args: EvalArgs): Promise<string | Array<Record<string, unknown>>> {
   const st = ctx();
+  const forTab = args.character !== undefined || args.preset !== undefined || args.connection !== undefined || args.worldbooks !== undefined;
+  if (args.url !== undefined || args.screenshot) {
+    if (forTab) throw new ToolError('url and screenshot are for a preview, character and preset for playing a character card: not both in one call');
+    return runPreview(args);
+  }
+  if (!forTab && lastTarget === 'preview') return runPreview(args);
   if (!st.tab) throw new ToolError('this version of myTavern cannot open a tab for tools');
   const code = String(args.code ?? '');
   if (!code.trim()) throw new ToolError('code is the JavaScript to run');
+  lastTarget = 'tab';
   const options = optionsOf(args);
   let win: Window | null;
   let fresh = false;
@@ -104,7 +200,7 @@ async function runEval(args: EvalArgs): Promise<string> {
   }
   const printed: string[] = [];
   const print = (...values: unknown[]) => { printed.push(values.map(show).join(' ')); };
-  const timeout = Math.min(Math.max(Number(args.timeout) || DEFAULT_TIMEOUT, 1000), MAX_TIMEOUT);
+  const timeout = clampTimeout(args.timeout);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const out: string[] = [head];
   try {
@@ -138,23 +234,35 @@ const EVAL_DESCRIPTION = lines(
   '- tab.send is a real request to the AI, paid by the user; a large card\'s turn can be tens of thousands of tokens. tab.preview sends nothing.',
   '- Worldbook entries you change reach the open tab at once. After other changes (scripts, regexes, the card\'s fields, the preset), pass restart: true so the tab loads them anew.',
   '- While the tab is in the background the browser slows its timers (after five minutes, to once a minute). tab.start, preview and send wait on the user\'s page instead; your own setTimeout and the card\'s scripts do not.',
-  '- Output over 20000 characters is saved to workspace/tool-results/ and you get its start: return what you need, not whole objects.',
+  '- Output over 20000 characters is saved to the chat\'s scratch folder and you get its start: return what you need, not whole objects.',
+  '',
+  'Previews: with url, the code runs in the preview instead, a tab of the workbench the user sees beside the chat: a page of the files you write (url is a folder or an HTML file, absolute or relative to the working directory; a folder shows its index.html) or of a dev server you started (url is its port, 5173, or http://localhost:5173/). myTavern serves it under /preview/ on its own origin, so it works on the user\'s phone too.',
+  '- A call with url loads the page unless the preview shows it already; restart: true reloads it. Later calls without url or character run in the same page, as the last call left it.',
+  '- In scope: preview — run, click(selector or element, { x, y }?) (click(null, { x, y }) clicks a point of the window), key(\'ArrowLeft\', { type: \'down\'|\'up\'|\'press\', hold, target }) (sets keyCode too), type(selector, text), wait(ms), waitFor(selector or function, timeout) — print, and the page\'s window and document. The events are synthetic: listeners get them, but the browser\'s own behaviour (moving focus by Tab, opening a native select) does not happen.',
+  '- Each result ends with what the page logged, threw and failed to load since the last call (console, uncaught errors, failed requests), across reloads.',
+  '- screenshot: true takes a picture instead: the code runs in a page of the server\'s headless browser (Chrome or Edge), kept for this chat, then the picture is attached for you to look at and saved in the scratch folder. That page is not the user\'s window: it opens url (default what the preview shows) and keeps its state between screenshot calls on the same url; restart reloads it. width and height set its size (default 1280x800; 390x844 is a phone), full_page takes the whole page. Each picture costs about 1-1.6k tokens.',
+  '- Static files need no server: a game of HTML, JS and CSS works from its folder. A dev server (Vite and the like) you start with Bash run_in_background; requests its pages make for / are moved under the preview, and its hot reload works, but a base of /preview/port/<port>/ (Vite: --base) is the surest.',
 );
 
 export const EVAL_TOOLS = [
   {
     name: 'Eval', run: runEval,
-    format: (a: any) => `Eval ${String(a.description || a.code || '').split('\n')[0].slice(0, 80)}`,
+    format: (a: any) => `Eval${a.screenshot ? ' (screenshot)' : ''} ${String(a.description || a.code || a.url || '').split('\n')[0].slice(0, 80)}`,
     description: EVAL_DESCRIPTION,
     parameters: {
       type: 'object',
       properties: {
-        code: { type: 'string', description: 'JavaScript: the body of an async function run in the tab' },
+        code: { type: 'string', description: 'JavaScript: the body of an async function run in the tab or the preview; may be empty with url' },
+        url: { type: 'string', description: 'A preview to run in: a folder or HTML file (absolute, or relative to the working directory), a port (5173) or a URL of this computer' },
+        screenshot: { type: 'boolean', description: 'Run in the server\'s headless browser instead and return a picture of the page' },
+        width: { type: 'integer', description: 'With screenshot: the page width in CSS pixels; default 1280' },
+        height: { type: 'integer', description: 'With screenshot: the page height; default 800' },
+        full_page: { type: 'boolean', description: 'With screenshot: the whole page, not only what fits the window' },
         character: { type: 'string', description: 'The character card to play, such as characters/<name>; opens the tab' },
         preset: { type: 'string', description: 'The preset to play with, such as presets/<name>' },
         connection: { type: 'string', description: 'The connection profile to play with, by name; default the one in use' },
         worldbooks: { type: 'array', items: { type: 'string' }, description: 'Global worldbooks to play with besides the card\'s own; default none' },
-        restart: { type: 'boolean', description: 'Load the tab anew even when it plays the same' },
+        restart: { type: 'boolean', description: 'Load the tab (or the preview) anew even when it plays (shows) the same' },
         timeout: { type: 'integer', description: `Timeout in milliseconds; default ${DEFAULT_TIMEOUT}, at most ${MAX_TIMEOUT}` },
         description: { type: 'string', description: 'What the code does, in 5-10 words, shown to the user' },
       },

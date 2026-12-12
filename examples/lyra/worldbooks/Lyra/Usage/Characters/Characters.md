@@ -8,9 +8,9 @@ A character holds a character's definition: its name, description, greetings and
 
 ## Managing characters
 
-Character Management on the top bar lists the characters, with search, tags, favorites, sorting and a grid view. "Import Character from File" takes PNG and JSON characters; when a character has an embedded worldbook, myTavern asks whether to import it too. A character's menu offers adding it to favorites, export (PNG or JSON), duplicate, Convert to Persona, set or unset as the welcome page assistant, and delete, optionally together with its chats. Exporting embeds the character's primary lorebook in the file.
+Character Management on the top bar lists the characters, with search, tags, favorites, sorting and a grid view. "Import Character from File" takes the formats SillyTavern takes: PNG and JSON characters, YAML (Oobabooga), CHARX and BYAF (Backyard AI). A CHARX file's expression images become the character's expressions, its backgrounds go to the backgrounds folder inside the character's expression folder and its other images to data/default-user/user/images/<name>; a BYAF file's scenarios become chats of the character, with their backgrounds. "Import content from external URL" takes links or IDs, one per line, from Chub (characters and lorebooks), JanitorAI, Pygmalion.chat, AICharacterCards.com, RisuRealm and Perchance, or a direct link to a PNG or JSON character or a JSON worldbook on any site. When a character has an embedded worldbook, myTavern asks whether to import it too. A character's menu offers adding it to favorites, export (PNG or JSON), duplicate, Convert to Persona, set or unset as the welcome page assistant, and delete, optionally together with its chats. Exporting embeds the character's primary lorebook in the file.
 
-Characters are stored in data/library/characters, next to SillyTavern's own characters folder, which myTavern only reads.
+Characters are stored in data/default-user/characters, next to SillyTavern's own characters folder, which myTavern only reads.
 
 ## The fields
 

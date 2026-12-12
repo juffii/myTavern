@@ -14,6 +14,7 @@ import { st } from '../st/state';
 import { confirmPopup } from '../st/popup';
 import { useVersion } from './kit';
 import { t } from '../i18n';
+import { isAdminUser } from '../account';
 import { DurationInput, NumberInput, Row, Section, Switch } from './context-kit';
 
 const MODE_NAMES: Record<CacheMode, string> = { implicit: 'Automatic prefix', explicit: 'Explicit breakpoints', none: 'No caching', unknown: 'Unknown' };
@@ -232,15 +233,17 @@ function SourceChecks() {
     finally { setBusy(false); }
   };
   const changed = Object.values(status?.sources ?? {}).filter(x => x?.changedAt).length;
+  // the checks are the server's, for every user: only an admin runs them or turns them on and off
+  const admin = isAdminUser();
   return (
-    <Section title={t('Official sources')} sub={`${t('Only compares the documents; rules are not changed automatically')}${changed ? ` · ${t`${changed} sources changed, needs review`}` : ''}`} actions={
+    <Section title={t('Official sources')} sub={`${t('Only compares the documents; rules are not changed automatically')}${changed ? ` · ${t`${changed} sources changed, needs review`}` : ''}${admin ? '' : ` · ${t('Only an admin may run the checks')}`}`} actions={admin ? (
       <>
         <Switch checked={status?.auto ?? false} disabled={busy || !status} onChange={v => void setAuto(v)} label={t('Check daily')} title={t('Check the caching docs every day')} />
         <button type="button" className="menu_button menu_button_icon" disabled={busy} onClick={() => void check()}>
           <i className={`fa-solid ${busy ? 'fa-spinner fa-spin' : 'fa-magnifying-glass'}`}></i><span>{busy ? t('Checking…') : t('Check for changes')}</span>
         </button>
       </>
-    }>
+    ) : undefined}>
       {error ? <div className="mt-ctx-note warn" role="alert"><i className="fa-solid fa-triangle-exclamation"></i><span>{error}</span></div> : null}
       <div className="mt-cache-sources">
         {Object.entries(CACHE_RULE_SOURCES).map(([id, source]) => {

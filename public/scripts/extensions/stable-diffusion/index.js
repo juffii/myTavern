@@ -1,7 +1,9 @@
 /*
  * SillyTavern's Image Generation extension (public/scripts/extensions/stable-diffusion/index.js), as
  * myTavern runs it: ST's code, importing ST's modules, which myTavern provides. myTavern's change:
- * the NovelAI and Stable Horde sources are not offered (myTavern has no server side for them).
+ * the NovelAI and Stable Horde sources are not offered (myTavern has no server side for them), and the
+ * Workers AI account ID is set in these settings (ST takes it from its Workers AI connection, which myTavern
+ * does not have).
  */
 import { Popper } from '../../../lib.js';
 import {
@@ -581,6 +583,7 @@ async function loadSettings() {
     addPromptTemplates();
     registerFunctionTool();
 
+    $('#sd_workersai_account_id').val(extension_settings.sd.workersai_account_id ?? '');
     await loadSettingOptions();
 }
 
@@ -2131,6 +2134,9 @@ async function loadXAIModels() {
     ];
 }
 
+/** myTavern: the account ID from these settings; ST's connection setting when a script provides one */
+const workersAccountId = () => extension_settings.sd.workersai_account_id || oai_settings.workers_ai_account_id;
+
 async function loadWorkersAIImageModels() {
     $('#sd_cf_workers_key').toggleClass('success', !!secret_state[SECRET_KEYS.WORKERS_AI]);
 
@@ -2138,8 +2144,8 @@ async function loadWorkersAIImageModels() {
         return [];
     }
 
-    if (!oai_settings.workers_ai_account_id) {
-        toastr.warning('Workers AI account ID is required. Save it in the "API Connections" panel.', 'Image Generation');
+    if (!workersAccountId()) {
+        toastr.warning('Workers AI account ID is required. Enter it in the Image Generation settings.', 'Image Generation');
         return [];
     }
 
@@ -2147,7 +2153,7 @@ async function loadWorkersAIImageModels() {
         method: 'POST',
         headers: getRequestHeaders(),
         body: JSON.stringify({
-            account_id: oai_settings.workers_ai_account_id,
+            account_id: workersAccountId(),
         }),
     });
 
@@ -4753,7 +4759,7 @@ async function generateWorkersAIImage(prompt, negativePrompt, signal) {
             steps: extension_settings.sd.steps,
             scale: extension_settings.sd.scale,
             seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
-            account_id: oai_settings.workers_ai_account_id,
+            account_id: workersAccountId(),
         }),
     });
 
@@ -5135,7 +5141,7 @@ function isValidState() {
         case sources.openrouter:
             return secret_state[SECRET_KEYS.OPENROUTER];
         case sources.workersai:
-            return !!oai_settings.workers_ai_account_id && secret_state[SECRET_KEYS.WORKERS_AI];
+            return !!workersAccountId() && secret_state[SECRET_KEYS.WORKERS_AI];
         default:
             return false;
     }
@@ -5809,6 +5815,16 @@ export async function init() {
     $('#sd_container').append(template);
     // myTavern: no server side for these sources
     $('#sd_source option[value="novel"], #sd_source option[value="horde"]').remove();
+    // myTavern: the Workers AI account ID is entered here
+    const workersHint = $('#sd_container [data-sd-source="workersai"] small');
+    workersHint.removeAttr('data-i18n').text(t`Hint: the API key is saved with the other API keys.`);
+    $('<div class="flex-container flexnowrap alignItemsBaseline marginBot5"><strong class="flex1"></strong><input id="sd_workersai_account_id" class="text_pole flex1" type="text" autocomplete="off" placeholder="e.g. 023e105f4ecef8ad9ca31a8372d0c353" /></div>')
+        .insertBefore(workersHint.parent())
+        .find('strong').text(t`Account ID`);
+    $('#sd_workersai_account_id').on('input', function () {
+        extension_settings.sd.workersai_account_id = String($(this).val()).trim();
+        saveSettingsDebounced();
+    }).on('change', () => loadSettingOptions());
     $('#sd_source').on('change', onSourceChange);
     $('#sd_scale').on('input', onScaleInput);
     $('#sd_steps').on('input', onStepsInput);

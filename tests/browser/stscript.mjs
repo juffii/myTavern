@@ -16,7 +16,7 @@ const stDir = path.join(fixture, 'st'), data = new STData(stDir);
 await data.createCharacter(normalizeCard({ name: 'ScriptTest', first_mes: 'Hello.' }, ''));
 await data.createCharacter(normalizeCard({ name: 'Guest', description: 'A guest character' }, ''));
 await data.savePreset('Default', { prompts: [{ identifier: 'main', content: 'Write as {{char}}', role: 'system' }, { identifier: 'chatHistory', marker: true }], openai_max_context: 16000, openai_max_tokens: 256 });
-await new Library(path.join(fixture, 'app', 'library'), undefined, stDir).saveGroup({ id: 'script-group', name: 'Crew', members: ['ScriptTest.png', 'Guest.png'], disabled_members: [], chat_id: 'crew-initial', chats: ['crew-initial'], activation_strategy: 1, generation_mode: 1 });
+await new Library(path.join(fixture, 'app', 'default-user'), undefined, stDir).saveGroup({ id: 'script-group', name: 'Crew', members: ['ScriptTest.png', 'Guest.png'], disabled_members: [], chat_id: 'crew-initial', chats: ['crew-initial'], activation_strategy: 1, generation_mode: 1 });
 for (const [kind, template] of Object.entries({ reasoning: { name: 'Test reasoning', prefix: '<think>', suffix: '</think>', separator: '\n' }, instruct: { name: 'Test instruct', input_sequence: '[user]', output_sequence: '[assistant]' }, context: { name: 'Test context', story_string: '{{description}}' }, sysprompt: { name: 'Test system', content: 'Test system prompt' } })) {
   fs.mkdirSync(data.dir(kind), { recursive: true }); fs.writeFileSync(path.join(data.dir(kind), `${template.name}.json`), JSON.stringify(template));
 }
@@ -28,7 +28,7 @@ try {
     child.once('error', reject); child.once('exit', code => { clearTimeout(timeout); reject(new Error(`Server exited: ${code}`)); });
     child.stdout.on('data', buffer => { const match = String(buffer).match(/server on (http:\/\/[^\s]+)/); if (match) { clearTimeout(timeout); resolve(match[1]); } });
   });
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default' }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', presetName: 'Default' }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE'); browser = await chromium.launch({ executablePath, headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }); const errors = []; page.on('pageerror', e => errors.push(String(e)));

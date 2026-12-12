@@ -1,6 +1,6 @@
 /**
  * Lyra's file format: settings + body files for worldbook entries, regexes, scripts and preset
- * prompts, in Tavern Helper's object shapes. Real data on this machine (myTavern library, SillyTavern
+ * prompts, in Tavern Helper's object shapes. Real data on this machine (myTavern's default user, SillyTavern
  * data) is round-tripped when present.
  */
 import { describe, expect, it } from 'vitest';
@@ -146,7 +146,7 @@ describe('the built card', () => {
 
 // ---- real data ----------------------------------------------------------------------------------
 
-const dirs = ['data/library', process.env.ST_DATA_DIR ?? 'D:/SillyTavern/data/default-user'].filter(d => fs.existsSync(d));
+const dirs = ['data/default-user', process.env.ST_DATA_DIR ?? 'D:/SillyTavern/data/default-user'].filter(d => fs.existsSync(d));
 const files = (sub: string, ext: string) => dirs.flatMap(d => (fs.existsSync(path.join(d, sub)) ? fs.readdirSync(path.join(d, sub)).filter(f => f.endsWith(ext)).map(f => path.join(d, sub, f)) : []));
 const json = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
@@ -176,7 +176,8 @@ describe.skipIf(!dirs.length)('round trip over local data', () => {
       }
     }
     expect(n).toBeGreaterThan(0);
-  });
+    // every local worldbook, whatever the user has: some are tens of MB (2-4 s alone, more in a full run)
+  }, 60000);
 
   const cards = files('characters', '.png').map(f => ({ file: f, data: (c => c.data ?? c)(readCardFromPng(fs.readFileSync(f))) }));
   it('regexes and Tavern Helper scripts of cards', () => {

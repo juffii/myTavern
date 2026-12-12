@@ -160,13 +160,13 @@ describe('custom request processing', () => {
   it('sends the preset samplers only where ST does', () => {
     const preset = { top_k: 40, min_p: 0.05, top_a: 0.2, repetition_penalty: 1.1 };
     expect(presetSourceParams(preset, 'openai')).toEqual({});
-    expect(presetSourceParams(preset, 'claude')).toEqual({ top_k: 40, use_sysprompt: true, web_search: false, tool_reasoning: 'since_last_user' });
+    expect(presetSourceParams(preset, 'claude')).toEqual({ top_k: 40, use_sysprompt: true, web_search: false });
     expect(presetSourceParams({ use_sysprompt: false, enable_web_search: true }, 'makersuite')).toEqual({ top_k: 0, use_sysprompt: false, web_search: true });
-    expect(presetSourceParams(preset, 'openrouter')).toEqual({ top_k: 40, min_p: 0.05, top_a: 0.2, repetition_penalty: 1.1, middleout: 'on', web_search: false, tool_reasoning: 'since_last_user' });
-    expect(presetSourceParams({ openrouter_middleout: 'auto', tool_reasoning_mode: 'active_chain' }, 'openrouter')).toEqual({ top_k: 0, min_p: 0, top_a: 0, repetition_penalty: 1, middleout: 'auto', web_search: false, tool_reasoning: 'active_chain' });
+    expect(presetSourceParams(preset, 'openrouter')).toEqual({ top_k: 40, min_p: 0.05, top_a: 0.2, repetition_penalty: 1.1, middleout: 'on', web_search: false });
+    expect(presetSourceParams({ openrouter_middleout: 'auto', tool_reasoning_mode: 'active_chain' }, 'openrouter')).toEqual({ top_k: 0, min_p: 0, top_a: 0, repetition_penalty: 1, middleout: 'auto', web_search: false });
     // ST bias presets: the selected one's entries, for OpenAI, OpenRouter and Custom
     const bias = { mine: [{ text: ' bond', value: -50 }, { text: '', value: 10 }] };
-    expect(presetSourceParams({ bias_preset_selected: 'mine' }, 'custom', bias)).toEqual({ tool_reasoning: 'since_last_user', bias_entries: [{ text: ' bond', value: -50 }] });
+    expect(presetSourceParams({ bias_preset_selected: 'mine' }, 'custom', bias)).toEqual({ bias_entries: [{ text: ' bond', value: -50 }] });
     expect(presetSourceParams({ bias_preset_selected: 'mine' }, 'claude', bias)).not.toHaveProperty('bias_entries');
     const router = { ...custom, baseUrl: 'https://openrouter.ai/api/v1' };
     const request = { messages: [], ...presetSourceParams(preset, 'openrouter') };
@@ -199,25 +199,53 @@ describe('custom request processing', () => {
     const audio = { role: 'user' as const, content: 'Listen', blocks: [{ type: 'text', text: 'Listen' }, { type: 'audio_url', audio_url: { url: 'data:audio/wav;base64,AAAA' } }] };
     expect((buildOpenAIBody(router, { messages: [audio] }).messages as any[])[0].content[1]).toEqual({ type: 'input_audio', input_audio: { format: 'wav', data: 'AAAA' } });
   });
-  it('sends tool-call reasoning back by the Interleaved Thinking mode', () => {
+  it('asks Claude for thinking the way each model takes it, like ST', () => {
+    const claude: ConnectionProfile = { id: 'c', name: 'C', provider: 'anthropic', source: 'claude', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' };
+    const ask = (model: string, extra: Partial<LLMRequest> = {}): any =>
+      buildAnthropicBody({ ...claude, model }, { messages: [{ role: 'user', content: 'Hi' }], temperature: 0.8, top_k: 40, max_tokens: 8000, ...extra });
+    // adaptive models: effort level, no budget, no samplers on 4.7 and after
+    for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-opus-4-7', 'anthropic/claude-opus-5']) {
+      const body = ask(model, { reasoning_effort: 'high' });
+      expect(body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+      expect(body.output_config).toEqual({ effort: 'high' });
+      expect(body).not.toHaveProperty('temperature');
+      expect(body).not.toHaveProperty('top_k');
+    }
+    expect(ask('claude-opus-5-5', { reasoning_effort: 'min' }).output_config.effort).toBe('low');
+    // auto: Claude 5 thinks anyway, so ask for readable summaries; Opus 4.8 sends no thinking
+    expect(ask('claude-opus-5-5', { reasoning_effort: 'auto' }).thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(ask('claude-opus-4-8', { reasoning_effort: 'auto' })).not.toHaveProperty('thinking');
+    // Opus 4.6 keeps its samplers but drops top_k with adaptive thinking
+    expect(ask('claude-opus-4-6', { reasoning_effort: 'medium' })).toMatchObject({ thinking: { type: 'adaptive' }, output_config: { effort: 'medium' }, temperature: 0.8 });
+    // older models: ST's share of the response length, at least 1024
+    const old = ask('claude-sonnet-4-5', { reasoning_effort: 'medium' });
+    expect(old.thinking).toEqual({ type: 'enabled', budget_tokens: 2000 });
+    expect(old).not.toHaveProperty('temperature');
+    expect(ask('claude-3-7-sonnet-latest', { reasoning_effort: 'low', max_tokens: 1000 })).toMatchObject({ thinking: { budget_tokens: 1024 }, max_tokens: 2024 });
+    expect(ask('claude-3-haiku-20240307', { reasoning_effort: 'high' })).not.toHaveProperty('thinking');
+    // verbosity is the effort level when thinking set none
+    expect(ask('claude-opus-4-5', { verbosity: 'low' }).output_config).toEqual({ effort: 'low' });
+    // no prefill on 4.6 and after: a trailing assistant message goes as the user's
+    const prefill = ask('claude-opus-5-5', { messages: [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Sure, ' }] });
+    expect(prefill.messages.map((m: any) => m.role)).toEqual(['user', 'user']);
+    expect(ask('claude-sonnet-4-5', { messages: [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Sure, ' }] }).messages.at(-1)).toMatchObject({ role: 'assistant', content: [{ text: 'Sure,' }] });
+    // forced tool use is a 400 on Opus 5.5
+    const tools = [{ name: 'x', description: '', parameters: { type: 'object', properties: {} } }];
+    expect(ask('claude-opus-5-5', { tools, tool_choice: 'required' })).not.toHaveProperty('tool_choice');
+    expect(ask('claude-sonnet-4-5', { tools, tool_choice: 'required' }).tool_choice).toEqual({ type: 'any' });
+  });
+  it('sends the current turn’s tool-call reasoning back (ST Since Last User Message)', () => {
     const turn = (reasoning?: string): LLMMessage => ({ role: 'assistant', content: '', reasoning, tool_calls: [{ id: 't', name: 'x', arguments: '{}' }] });
     const messages: LLMMessage[] = [
       { role: 'user', content: 'Old' }, turn('old thought'), { role: 'tool', content: 'r', tool_call_id: 't' },
       { role: 'assistant', content: 'Answer', reasoning: 'answer thought' }, { role: 'user', content: 'New' },
       { role: 'assistant', content: 'Looking', reasoning: 'text thought' }, turn(), { role: 'tool', content: 'r', tool_call_id: 't' },
     ];
-    const echoed = (tool_reasoning?: LLMRequest['tool_reasoning']) => (buildOpenAIBody(custom, { messages, tool_reasoning }).messages as any[]).filter(m => m.tool_calls).map(m => m.reasoning_content);
-    expect(echoed()).toEqual([undefined, 'text thought']);
-    expect(echoed('since_last_user')).toEqual([undefined, 'text thought']);
-    expect(echoed('active_chain')).toEqual([undefined, 'text thought']);
-    expect(echoed('disabled')).toEqual([undefined, undefined]);
-    // All Messages: every reply's own reasoning, tool-calling or not
-    expect(echoed('all')).toEqual(['old thought', 'text thought']);
-    const replies = (tool_reasoning?: LLMRequest['tool_reasoning']) => (buildOpenAIBody(custom, { messages, tool_reasoning }).messages as any[]).filter(m => m.role === 'assistant' && !m.tool_calls).map(m => m.reasoning_content);
-    expect(replies('since_last_user')).toEqual([undefined, undefined]);
-    expect(replies('all')).toEqual(['answer thought', 'text thought']);
+    const sent = buildOpenAIBody(custom, { messages }).messages as any[];
+    expect(sent.filter(m => m.tool_calls).map(m => m.reasoning_content)).toEqual([undefined, 'text thought']);
+    expect(sent.filter(m => m.role === 'assistant' && !m.tool_calls).map(m => m.reasoning_content)).toEqual([undefined, undefined]);
   });
-  it('sends Claude thinking of earlier turns only for All Messages', () => {
+  it('sends every reply’s signed thinking back, and none on the retry', () => {
     const claude: ConnectionProfile = { id: 'c', name: 'C', provider: 'anthropic', source: 'claude', baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5' };
     const call = { id: 't', name: 'x', arguments: '{}' };
     const messages: LLMMessage[] = [
@@ -226,11 +254,23 @@ describe('custom request processing', () => {
       { role: 'user', content: 'New' }, { role: 'assistant', content: '', reasoning: 'new', reasoningSignature: 'sig-new', tool_calls: [{ ...call, id: 'u' }] },
       { role: 'tool', content: 'r', tool_call_id: 'u' },
     ];
-    const thoughts = (tool_reasoning?: LLMRequest['tool_reasoning']) => (buildAnthropicBody(claude, { messages, tool_reasoning }).messages as any[])
-      .flatMap(m => m.content.filter((b: any) => b.type === 'thinking').map((b: any) => b.signature));
-    expect(thoughts()).toEqual(['sig-new']);
-    expect(thoughts('disabled')).toEqual(['sig-new']);
-    expect(thoughts('all')).toEqual(['sig-old', 'sig-answer', 'sig-new']);
+    const thoughts = (body: any) => (body.messages as any[]).flatMap(m => m.content.filter((b: any) => b.type === 'thinking').map((b: any) => b.signature));
+    const body: any = buildAnthropicBody(claude, { messages, reasoning_effort: 'high' });
+    expect(thoughts(body)).toEqual(['sig-old', 'sig-answer', 'sig-new']);
+    // the API itself drops stale blocks; a proxy might not pass the beta header, so it gets no block_binding
+    expect(body.thinking.block_binding).toEqual({ prefix_mismatch_behavior: 'drop_block' });
+    expect((buildAnthropicBody({ ...claude, baseUrl: 'https://relay.test/v1' }, { messages, reasoning_effort: 'high' }) as any).thinking).not.toHaveProperty('block_binding');
+    // budget thinking takes no block_binding
+    expect((buildAnthropicBody({ ...claude, model: 'claude-sonnet-4-5' }, { messages, reasoning_effort: 'high' }) as any).thinking).not.toHaveProperty('block_binding');
+    const stripped: any = buildAnthropicBody(claude, { messages, reasoning_effort: 'high' }, { stripThinking: true });
+    expect(thoughts(stripped)).toEqual([]);
+    expect(stripped.thinking).not.toHaveProperty('block_binding');
+    // OpenRouter's reasoning_details: every reply's, none on the retry
+    const router = { ...custom, baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-opus-5-5' };
+    const detail = (s: string) => JSON.stringify([{ type: 'reasoning.text', text: s, signature: s }]);
+    const routed = messages.map(m => (m.reasoningSignature ? { ...m, reasoningSignature: detail(m.reasoningSignature) } : m));
+    expect((buildOpenAIBody(router, { messages: routed }).messages as any[]).filter(m => m.reasoning_details).length).toBe(3);
+    expect((buildOpenAIBody(router, { messages: routed }, { stripThinking: true }).messages as any[]).some(m => m.reasoning_details)).toBe(false);
   });
   describe('thinking handed back, by service', () => {
     const tools = [{ name: 'x', description: '', parameters: {} }];
@@ -262,7 +302,6 @@ describe('custom request processing', () => {
       for (const profile of [at('https://api.deepseek.com/v1', 'deepseek-v4'), at('https://api.moonshot.ai/v1', 'kimi-k3.1-pro')]) {
         expect(assistant(body(profile)).map((m: any) => m.reasoning_content)).toEqual(['old', 'answer', 'new']);
         expect(assistant(body(profile, {}, lost))[0].reasoning_content).toBe('');
-        expect(assistant(body(profile, { tool_reasoning: 'disabled' })).map((m: any) => m.reasoning_content)).toEqual(['', undefined, '']);
       }
       expect(assistant(body(at('https://api.moonshot.ai/v1', 'kimi-k2.6'))).map((m: any) => m.reasoning_content)).toEqual([undefined, undefined, 'new']);
     });
@@ -323,6 +362,44 @@ describe('custom request processing', () => {
       // omitted display under the older one-signature form
       const omitted: any = buildAnthropicBody(claude, { messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: '', reasoningSignature: 'sig', tool_calls: [call] }] });
       expect(omitted.messages[1].content[0]).toEqual({ type: 'thinking', thinking: '', signature: 'sig' });
+    });
+    it('sends a refused thinking block again without thinking, once, with the binding beta on the API itself', async () => {
+      const claude: ConnectionProfile = { id: 'c', name: 'C', provider: 'anthropic', source: 'claude', baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5', extraHeaders: { 'anthropic-beta': 'x-beta' } };
+      const stale = 'messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.';
+      const ok = () => new Response(`data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+      const fetch = vi.fn().mockResolvedValueOnce(Response.json({ type: 'error', error: { message: stale } }, { status: 400 })).mockResolvedValueOnce(ok());
+      vi.stubGlobal('fetch', fetch);
+      const messages: LLMMessage[] = [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'Hello', reasoningSignature: 'sig' }, { role: 'user', content: 'again' }];
+      const out: LLMStreamEvent[] = [];
+      for await (const ev of streamAnthropic(claude, 'k', { messages, reasoning_effort: 'high' }, new AbortController().signal)) out.push(ev);
+      expect(out.at(-1)).toEqual({ type: 'done', finishReason: 'end_turn' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls[0][1].headers['anthropic-beta']).toBe('x-beta,thinking-binding-controls-2026-08-01');
+      const retry = JSON.parse(fetch.mock.calls[1][1].body);
+      expect(retry.messages[1].content).toEqual([{ type: 'text', text: 'Hello' }]);
+      expect(retry.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+      expect(fetch.mock.calls[1][1].headers['anthropic-beta']).toBe('x-beta');
+      // any other 400 is the error, with no retry
+      fetch.mockReset().mockResolvedValueOnce(Response.json({ type: 'error', error: { message: 'max_tokens: too large' } }, { status: 400 }));
+      const failed: LLMStreamEvent[] = [];
+      for await (const ev of streamAnthropic(claude, 'k', { messages, reasoning_effort: 'high' }, new AbortController().signal)) failed.push(ev);
+      vi.unstubAllGlobals();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(failed).toEqual([{ type: 'error', message: expect.stringContaining('max_tokens'), status: 400 }]);
+    });
+    it('keeps separately signed reasoning_details apart when the chunks carry no index', async () => {
+      const chunks = [
+        { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: 'One' }] } }] },
+        { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: '', signature: 's1' }] } }] },
+        { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: 'Two' }] } }] },
+        { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: '', signature: 's2' }] } }] },
+      ];
+      vi.stubGlobal('fetch', async () => new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }));
+      const events: LLMStreamEvent[] = [];
+      for await (const ev of streamOpenAI(custom, 'k', { messages: [{ role: 'user', content: 'hi' }] }, new AbortController().signal)) events.push(ev);
+      vi.unstubAllGlobals();
+      const signature = events.find(e => e.type === 'signature') as any;
+      expect(JSON.parse(signature.delta)).toEqual([{ type: 'reasoning.text', text: 'One', signature: 's1' }, { type: 'reasoning.text', text: 'Two', signature: 's2' }]);
     });
   });
   it('knows a source endpoint from a reverse proxy', () => {
@@ -402,6 +479,24 @@ describe('custom request processing', () => {
     expect(body.system[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
     expect(body.messages[0].content.at(-1).cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
     expect((buildAnthropicBody(claude, { ...req('claude-sonnet-4-5'), cache_retention: undefined }) as any).system[0].cache_control).toEqual({ type: 'ephemeral' });
+  });
+  it('gives the breakpoints the next turn does not read five minutes, after the hour-long ones', () => {
+    const turn: LLMMessage[] = [
+      { role: 'system', content: 'Rules', cache: true }, { role: 'user', content: 'Hi', cache: true },
+      { role: 'assistant', content: 'Hello' }, { role: 'user', content: 'Next', cache: true },
+      { role: 'system', content: 'Turn lore', cache: true, cacheShort: true }, { role: 'user', content: 'Tail', cache: true },
+    ];
+    const claude = { ...custom, provider: 'anthropic' as const, baseUrl: 'https://api.anthropic.com' };
+    const controls = (body: any) => [...body.system, ...body.messages.flatMap((m: any) => m.content)].flatMap((b: any) => (b.cache_control ? [b.cache_control.ttl ?? '5m'] : []));
+    // what follows a short breakpoint is short too, whether or not it says so
+    expect(controls(buildAnthropicBody(claude, { model: 'claude-sonnet-4-5', messages: turn, cache_retention: 'long' }))).toEqual(['1h', '1h', '5m', '5m']);
+    expect(controls(buildAnthropicBody(claude, { model: 'claude-sonnet-4-5', messages: turn }))).toEqual(['5m', '5m', '5m', '5m']);
+    const router = { ...custom, baseUrl: 'https://openrouter.ai/api/v1' };
+    const body: any = buildOpenAIBody(router, { model: 'anthropic/claude-sonnet-4.5', messages: turn, cache_retention: 'long' });
+    const ttls = body.messages.flatMap((m: any) => (Array.isArray(m.content) ? m.content.flatMap((p: any) => (p.cache_control ? [p.cache_control.ttl ?? '5m'] : [])) : []));
+    expect(ttls.at(-1)).toBe('5m');
+    expect(ttls[0]).toBe('1h');
+    expect(body.cache_control).toEqual({ type: 'ephemeral' });
   });
   it('keeps Anthropic breakpoints on their own blocks when messages merge', () => {
     const claude = { ...custom, provider: 'anthropic' as const, baseUrl: 'https://api.anthropic.com' };

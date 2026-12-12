@@ -76,9 +76,6 @@ export const DEFAULT_BIAS_PRESETS: Record<string, BiasEntry[]> = {
   ],
 };
 
-/** Interleaved Thinking modes (ST tool_reasoning_mode) */
-export const TOOL_REASONING_MODES = ['since_last_user', 'active_chain', 'disabled', 'all'] as const;
-
 /**
  * The preset's source-specific settings, sent where ST sends them (openai.js createGenerationParameters):
  * Top K to Claude, OpenRouter and Google; Min P, Top A, Repetition Penalty and the middle-out transform to OpenRouter;
@@ -102,9 +99,6 @@ export function presetSourceParams(settings: object, source: string, biasPresets
     const entries = biasPresets[String(preset.bias_preset_selected ?? '')]?.filter(e => e?.text);
     if (entries?.length) out.bias_entries = entries.map(e => ({ text: String(e.text), value: Number(e.value) || 0 }));
   }
-  // Interleaved Thinking; unlike ST (default off), the current turn's reasoning goes back unless the preset says otherwise:
-  // Claude through OpenRouter rejects a tool turn without its thinking. Claude itself takes it for All Messages.
-  if (source === 'openrouter' || source === 'custom' || source === 'claude') out.tool_reasoning = TOOL_REASONING_MODES.includes(preset.tool_reasoning_mode as any) ? preset.tool_reasoning_mode as LLMRequest['tool_reasoning'] : 'since_last_user';
   if (source === 'openrouter') {
     out.min_p = num(preset.min_p, 0);
     out.top_a = num(preset.top_a, 0);

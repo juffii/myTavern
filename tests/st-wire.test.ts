@@ -43,6 +43,27 @@ describe('ST wire form', () => {
     expect(rebuilt.stream).toBe(false);
   });
 
+  it('keeps the preset settings and places cache breakpoints anew on a rewritten body', () => {
+    const original: LLMRequest = { ...request, cache_retention: 'long', web_search: true, use_sysprompt: false, reasoning_effort: 'high' };
+    const wire = toSTWire(original);
+    wire.messages = [
+      { role: 'system', content: 'Rules' }, { role: 'system', content: 'Lore' }, { role: 'user', content: 'Hi' },
+      { role: 'assistant', content: 'Hello' }, { role: 'user', content: 'Again' }, { role: 'system', content: 'Note' },
+    ];
+    delete wire.temperature;
+    const rebuilt = fromSTWire(wire, original);
+    // settings the wire form does not carry come from the page's request; what it carries is the extension's
+    expect(rebuilt).toMatchObject({ cache_retention: 'long', web_search: true, use_sysprompt: false, reasoning_effort: 'high' });
+    expect(rebuilt).not.toHaveProperty('temperature');
+    expect(rebuilt.messages.map(m => m.content)).toEqual(['Rules', 'Lore', 'Hi', 'Hello', 'Again', 'Note']);
+    // the system prefix, the history before the latest input, the input, the request end
+    expect(rebuilt.messages.map(m => !!m.cache)).toEqual([false, true, false, true, true, true]);
+    // an extension's own request: breakpoints, no settings of a page request
+    const own = fromSTWire({ messages: [{ role: 'user', content: 'Hi' }] });
+    expect(own.messages[0].cache).toBe(true);
+    expect(own).not.toHaveProperty('cache_retention');
+  });
+
   it('keeps ST content arrays as blocks with the text in content', () => {
     const rebuilt = fromSTWire({
       messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }] }],
@@ -58,5 +79,41 @@ describe('ST wire form', () => {
     expect(wireFingerprint({ ...a, stream: true })).toBe(wireFingerprint(toSTWire({ messages: [{ role: 'user', content: 'x' }], temperature: 1 })));
     expect(stableStringify({ b: 1, a: undefined })).toBe('{"b":1}');
     expect(wireFingerprint({ ...a, tools: [] })).not.toBe(wireFingerprint(a));
+  });
+});
+
+describe('the request beside its wire form', () => {
+  // what the page keeps on messages that the wire form does not carry
+  const rich: LLMRequest = {
+    ...request,
+    cache_ttl: '1h',
+    messages: request.messages.map((m, i) => ({ ...m, ...(i === 1 ? { cache_control: { type: 'ephemeral' }, mytavern_id: 'm1' } : {}) })) as LLMRequest['messages'],
+  } as LLMRequest;
+
+  it('is restored whole from the patches and the untouched wire form', async () => {
+    const { slimRequest, restoreRequest } = await import('../src/core/llm/st-wire');
+    const wire = toSTWire(rich);
+    const slim = slimRequest(rich, wire);
+    expect(slim.request.messages).toBeUndefined();
+    expect(slim.request.tools).toBeUndefined();
+    const sent = JSON.parse(JSON.stringify(slim));
+    expect(stableStringify(restoreRequest(sent.request, sent.fromWire, JSON.parse(JSON.stringify(wire))))).toBe(stableStringify(rich));
+  });
+
+  it('does not repeat the text of the messages', async () => {
+    const { slimRequest } = await import('../src/core/llm/st-wire');
+    const long: LLMRequest = { ...rich, messages: [...rich.messages, { role: 'user', content: 'x'.repeat(5000) }] };
+    expect(JSON.stringify(slimRequest(long, toSTWire(long))).length).toBeLessThan(2000);
+  });
+
+  it('is taken as sent when the page sent it whole', async () => {
+    const { restoreRequest } = await import('../src/core/llm/st-wire');
+    expect(restoreRequest(rich, undefined, toSTWire(rich))).toBe(rich);
+  });
+
+  it('has a short fingerprint that changes with the body', () => {
+    const wire = toSTWire(rich);
+    expect(wireFingerprint(wire).length).toBeLessThan(40);
+    expect(wireFingerprint({ ...wire, temperature: 0.7 })).not.toBe(wireFingerprint(wire));
   });
 });

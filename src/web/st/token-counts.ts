@@ -72,6 +72,11 @@ async function countMany(model: string, texts: string[]): Promise<Array<number |
   return out;
 }
 
+/** Counts of several texts in one trip to the worker; null where nothing could count. */
+export function countTextsAsync(texts: string[], model = activeTokenizerModel()): Promise<Array<number | null>> {
+  return countMany(getTokenizerModel(model), texts);
+}
+
 /** Counts the texts of `misses` off the main thread and keeps the counts, where core's countTokens finds them. */
 export async function countOffThread(misses: TokenMisses): Promise<void> {
   await Promise.all([...misses].map(([model, set]) => countMany(model, [...set])));

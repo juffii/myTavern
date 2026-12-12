@@ -1,7 +1,7 @@
 /**
  * How much of a tool result goes into the context. Each tool keeps its own output under OUTPUT_LIMIT
- * (pages, folds, caps); spill() is the net under them all: a result still over the limit is saved to
- * the workspace whole, and the context gets its start and where the rest is.
+ * (pages, folds, caps); spill() is the net under them all: a result still over the limit is saved whole
+ * to the chat's scratch folder, and the context gets its start and where the rest is.
  */
 import type { FileRec } from './store';
 
@@ -22,21 +22,30 @@ export function headOf(text: string, max: number): string {
 }
 
 /**
- * A result over OUTPUT_LIMIT: saved whole through `save` (a workspace path, such as tool-results/x.txt),
- * replaced by a note and its start. Without a workspace, its start only.
+ * A result over OUTPUT_LIMIT: saved whole through `save` (given a name such as tool-results/x.txt, it
+ * returns where the file is), replaced by a note and its start. Without `save`, its start only.
  */
-export async function spill(tool: string, text: string, save?: (path: string, text: string) => Promise<void>): Promise<string> {
+export async function spill(tool: string, text: string, save?: (name: string, text: string) => Promise<string>): Promise<string> {
   if (text.length <= OUTPUT_LIMIT) return text;
   const size = `The result is ${text.length} characters, over the ${OUTPUT_LIMIT} a tool result may take.`;
   if (save) {
     // calls running together may spill in the same millisecond
-    const path = `${SPILL_DIR}/${tool}-${Date.now()}-${++spills}.txt`;
+    const name = `${SPILL_DIR}/${tool}-${Date.now()}-${++spills}.txt`;
     try {
-      await save(path, text);
-      return `${size} The whole result is saved to workspace/${path} (in a shell command, ${path}): read the part you need with Read offset/limit, or Grep it.\nIts start:\n${headOf(text, PREVIEW)}\n…`;
+      const where = await save(name, text);
+      return `${size} The whole result is saved to ${where}: read the part you need with Read offset/limit, or Grep it.\nIts start:\n${headOf(text, PREVIEW)}\n…`;
     } catch { /* fall through to the start only */ }
   }
   return `${headOf(text, OUTPUT_LIMIT)}\n… (${size} The rest is not shown: narrow the call.)`;
+}
+
+/** Characters char_offset… of `text` (from 0), at most OUTPUT_LIMIT: for a file of few, very long lines. */
+export function readChars(text: string, charOffset: number, charLimit?: number): string {
+  const start = Math.max(0, Math.floor(Number(charOffset)) || 0);
+  if (start >= text.length) throw new Error(`the file has only ${text.length} characters`);
+  const size = Math.min(OUTPUT_LIMIT, Math.max(1, Math.floor(Number(charLimit ?? OUTPUT_LIMIT)) || OUTPUT_LIMIT));
+  const end = Math.min(text.length, start + size);
+  return `(characters ${start}-${end - 1} of ${text.length})\n${text.slice(start, end)}${end < text.length ? `\n… (continue with char_offset: ${end})` : ''}`;
 }
 
 /** A line as Read shows it: its number (padded to `width`), a tab, the text — as cat -n does. */

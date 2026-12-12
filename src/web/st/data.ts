@@ -9,8 +9,9 @@ import type { AgentToolCall, Character, Preset, WorldBook, WorldEntry } from '@c
 import { normalizeWorldBook } from '@core/st/card';
 import { normalizePreset } from '@core/st/preset';
 import { api, checkAccess, type ResourceWrite } from '../api';
+import { cardCache, keptCards, type KeptCard } from '../card-cache';
 import { eventSource, event_types } from './bus';
-import { st, setOpenCharacter, fullCharacter } from './state';
+import { st, setOpenCharacter, fullCharacter, charactersChanged, putCharacter } from './state';
 import { asWriteOwner, writeOwner } from './write-owner';
 
 // ---- world info ---------------------------------------------------------------
@@ -244,6 +245,19 @@ export function setPresetNames(names: string[]): void {
   syncOpenAISettings();
 }
 
+/** Settles when the startup's presets are in: a preset read before then waits for them. */
+let presetsIn: Promise<unknown> = Promise.resolve();
+
+/**
+ * The startup's presets, which arrive after the first screen (store.boot). Failing, each preset is read on its
+ * own when asked for.
+ */
+export function presetsArriving(load: Promise<Record<string, Preset>>): Promise<void> {
+  const done = load.then(setPresetObjects);
+  presetsIn = done.catch(() => {});
+  return done;
+}
+
 /** All presets as the server sent them at startup. */
 export function setPresetObjects(data: Record<string, Preset>): void {
   presetObjects.clear();
@@ -270,7 +284,7 @@ export function movePresetObject(from: string, to: string): void {
 }
 
 export function loadPresetData(name: string): Promise<Preset | null> {
-  return checkAccess({ kind: 'preset', name }, 'read').then(() => {
+  return presetsIn.then(() => checkAccess({ kind: 'preset', name }, 'read')).then(() => {
     if (!presetCache.has(name)) {
       const loaded = presetObjects.get(name);
       if (loaded && !stalePresets.has(name)) presetCache.set(name, Promise.resolve(loaded));
@@ -349,8 +363,21 @@ export async function deletePresetData(name: string): Promise<void> {
 export async function getCharacterFull(avatar: string): Promise<Character> {
   await checkAccess({ kind: 'character', name: avatar }, 'read');
   if (st.character?.avatar === avatar) return st.character;
-  return api.character(avatar);
+  return inForeground(() => api.character(avatar));
 }
+
+// a card the page needs now (to open it, for a script) goes ahead of the cards read in the background
+let foreground = 0;
+const foregroundDone: Array<() => void> = [];
+async function inForeground<T>(work: () => Promise<T>): Promise<T> {
+  foreground++;
+  try {
+    return await work();
+  } finally {
+    if (--foreground === 0) for (const resume of foregroundDone.splice(0)) resume();
+  }
+}
+const foregroundIdle = (): Promise<void> => (foreground ? new Promise(resolve => foregroundDone.push(resolve)) : Promise.resolve());
 
 /**
  * ST getOneCharacter: the card's full data into its `characters` entry (an open card's session too), as
@@ -363,16 +390,120 @@ export async function getOneCharacter(avatar: string): Promise<void> {
     return;
   }
   await checkAccess({ kind: 'character', name: avatar }, 'read');
-  const c = await api.character(avatar);
+  const c = await inForeground(() => api.character(avatar));
   const open = st.character;
   if (open?.avatar === avatar) {
+    // a main book bound or unbound on the server (ST's character form) changes what the chat's world info scans
+    const bookChanged = (open.data?.extensions?.world || '') !== (c.data?.extensions?.world || '');
     open.name = c.name;
     open.data = c.data;
     if (st.session) st.session.character = open;
     setOpenCharacter(open, st.session?.file);
+    if (bookChanged) await st.refreshSession();
   } else {
-    st.characters[idx] = fullCharacter(c);
+    putCharacter(idx, c);
+    charactersChanged();
   }
+}
+
+/** A card read in full into its `characters` entry; the open card's entry is the session's, kept up to date as it is edited. */
+function cardRead(avatar: string, card: Character): void {
+  const idx = st.characters.findIndex(c => c.avatar === avatar);
+  if (idx !== -1 && st.character?.avatar !== avatar) putCharacter(idx, card);
+}
+
+/** Cards each on its own request: one that did not change is a 304 and the browser's copy. */
+async function readOneByOne(avatars: string[], background: boolean): Promise<void> {
+  let next = 0;
+  const reader = async () => {
+    while (next < avatars.length) {
+      if (background) await foregroundIdle();
+      if (next >= avatars.length) break;
+      const avatar = avatars[next++];
+      try {
+        cardRead(avatar, await api.character(avatar, background ? 'low' : undefined, true));
+      } catch (err) {
+        console.warn(`[myTavern] could not read the character ${avatar}`, err);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(background ? 3 : 32, avatars.length) }, reader));
+}
+
+/** Cards one batch may name (server/card-batch.ts MAX_BATCH_CARDS): those this browser keeps mostly come back `unchanged`, a line each. */
+const KEPT_BATCH = 200;
+/** A batch of cards to download: about this much card text at most, or this many cards, whichever comes first. */
+const BATCH_TEXT = 1_000_000;
+const BATCH_CARDS = 20;
+
+/**
+ * The cards to download in batches small enough that a card the page needs now soon gets its turn. The size of
+ * a card is the list's `data_size` (ST calculateDataSize): the length of the card's text fields. Its embedded
+ * book and extension data (scripts) count as a few characters each, so a card can be much larger than that:
+ * the count keeps such batches small too.
+ */
+function downloadBatches(avatars: string[]): string[][] {
+  const size = new Map(st.characters.map(c => [c.avatar, Number(c.data_size) || 0]));
+  const batches: string[][] = [];
+  let batch: string[] = [], text = 0;
+  for (const avatar of avatars) {
+    const n = size.get(avatar) ?? 0;
+    if (batch.length && (batch.length >= BATCH_CARDS || text + n > BATCH_TEXT)) {
+      batches.push(batch);
+      batch = [];
+      text = 0;
+    }
+    batch.push(avatar);
+    text += n;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+const chunks = <T>(list: T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+
+/**
+ * Cards many to a request (api.ts charactersBatch), where this browser keeps cards (card-cache.ts): the ones it
+ * keeps go together with their versions and mostly come back `unchanged`; the others download in batches, one
+ * after another. Each card goes into `characters` as it arrives. What a batch could not bring is read one by one.
+ */
+async function readInBatches(avatars: string[], kept: Map<string, KeptCard>, background: boolean): Promise<void> {
+  const batches = [...chunks(avatars.filter(a => kept.has(a)), KEPT_BATCH), ...downloadBatches(avatars.filter(a => !kept.has(a)))];
+  for (const batch of batches) {
+    if (background) await foregroundIdle();
+    const missed = await api.charactersBatch(batch.map(avatar => ({ avatar, kept: kept.get(avatar) })), (avatar, card, error) => {
+      if (card) cardRead(avatar, card);
+      else console.warn(`[myTavern] could not read the character ${avatar}`, error);
+    }, background ? 'low' : undefined);
+    if (missed.length) await readOneByOne(missed, background);
+  }
+}
+
+/**
+ * ST getCharacters, second half: the cards of `characters` in full, as ST loads them by default (none with lazy
+ * loading, config.json performance.lazyLoadCharacters: then a card is read when opened). Where this browser keeps
+ * cards (a secure context: card-cache.ts) they come many to a request, naming the version of each copy, so a
+ * library that did not change is one request; elsewhere each card is its own request, a 304 when it did not
+ * change. A card that can't be read stays shallow, as ST leaves out a card it can't process.
+ * - `all`: every card (getCharacters: any may have changed)
+ * - `kept`: the cards this browser keeps: cheap, so alongside the extensions at startup
+ * - `rest`: the entries still shallow, after the extensions as ST reads its cards, at low priority, pausing
+ *   while the page reads a card it needs now (a chat being opened): a browser's first visit downloads every
+ *   card, MB each
+ */
+export async function readCharacters(which: 'all' | 'kept' | 'rest' = 'all'): Promise<void> {
+  if (st.boot?.lazyLoadCharacters) return;
+  let avatars = st.characters.filter(c => which !== 'rest' || c.shallow).map(c => c.avatar);
+  const background = which === 'rest';
+  if (await cardCache()) {
+    const kept = await keptCards(avatars);
+    if (which === 'kept') avatars = avatars.filter(avatar => kept.has(avatar));
+    await readInBatches(avatars, kept, background);
+  } else if (which !== 'kept') {
+    // without a cache of its own the page can't tell which cards it keeps: the browser's HTTP cache answers
+    await readOneByOne(avatars, background);
+  }
+  charactersChanged();
 }
 
 /** ST unshallowCharacter: load a shallow entry of `characters` in full. */
@@ -397,6 +528,7 @@ export async function saveCharacter(character: Character): Promise<Character> {
   } else {
     const idx = st.characters.findIndex(c => c.avatar === character.avatar);
     if (idx !== -1) st.characters[idx] = Object.assign(fullCharacter(saved), { date_added: st.characters[idx].date_added, date_last_chat: st.characters[idx].date_last_chat, chat_size: st.characters[idx].chat_size, data_size: st.characters[idx].data_size });
+    charactersChanged();
   }
   await eventSource.emit(event_types.CHARACTER_EDITED, { detail: { id: String(st.characters.findIndex(c => c.avatar === character.avatar)), character: st.characters.find(c => c.avatar === character.avatar) } });
   st.session?.notify();

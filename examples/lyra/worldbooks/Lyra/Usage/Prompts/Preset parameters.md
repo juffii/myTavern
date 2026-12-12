@@ -28,4 +28,4 @@ Besides the prompt list, a preset holds the request parameters, set in AI Respon
 
 ## Other settings
 
-Interleaved Thinking decides which earlier thinking is sent back (Usage/Connections/Reasoning and thinking.md). Prompt cache lifetime applies to connections that take it in the request (Extensions/Context Manager.md). Logit Bias keeps presets of words to ban or encourage, given as text or token ids.
+Which earlier thinking is sent back is decided per API (Usage/Connections/Reasoning and thinking.md). Prompt cache lifetime applies to connections that take it in the request (Extensions/Context Manager.md). Logit Bias keeps presets of words to ban or encourage, given as text or token ids.

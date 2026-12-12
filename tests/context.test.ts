@@ -10,7 +10,7 @@ import {
   NO_TOOLS_NOTE, SUMMARY_MESSAGE_ID, STATE_KEY, type ChatContextState, type Summary,
 } from '../src/core/context/compress';
 import { inlineProfile } from '../src/core/llm/connections';
-import { analyzePrefix, diffExcerpt, hitRate } from '../src/core/context/cache';
+import { analyzePrefix, diffExcerpt, hitRate, renewalMessages } from '../src/core/context/cache';
 import { UsageCollector, bucketUnit, bucketize, groupUsage, toCSV, totals, type UsageRecord } from '../src/core/context/usage';
 import {
   billedModel, costOf, defaultPricing, findModelPrice, flattenCatalog, lookupCatalog, matchModel, modelKey, normalizePricing, syncPricing, type PricingFile,
@@ -349,6 +349,17 @@ describe('cache diagnostics', () => {
     expect(diffExcerpt('same prefix A tail', 'same prefix B tail', 4)).toEqual({ offset: 12, before: '…fix A tai…', after: '…fix B tai…' });
     expect(hitRate(1000, 250)).toBe(0.25);
     expect(hitRate(0, 0)).toBeNull();
+  });
+
+  it('renews only the hour-long prefix, without the five-minute tail', () => {
+    const turn: LLMMessage[] = [
+      { role: 'system', content: 'Rules', cache: true }, m('Hi'), { role: 'assistant', content: 'Hello' }, m('Next', true),
+      { role: 'system', content: 'Kept lore', cache: true }, { role: 'system', content: 'Turn lore', cache: true, cacheShort: true }, m('Tail', true),
+    ];
+    expect(renewalMessages(turn).map(x => x.content)).toEqual(['Rules', 'Hi', 'Hello', 'Next', 'Kept lore']);
+    // nothing short, or a cut that would end on a reply: sent whole
+    expect(renewalMessages(turn.map(({ cacheShort, ...x }) => x))).toHaveLength(7);
+    expect(renewalMessages([m('Hi'), { role: 'assistant', content: 'Hello', cache: true }, { role: 'user', content: 'x', cache: true, cacheShort: true }])).toHaveLength(3);
   });
 });
 

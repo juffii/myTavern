@@ -9,6 +9,7 @@ import type { LLMRequest, LLMStreamEvent } from '../src/core/llm/types';
 import type { Character, ChatMessage, Preset } from '../src/core/st/types';
 import { branchMessages } from '../src/core/st/history';
 import { changesOf, recordChange, valueHash } from '../src/core/agent/changes';
+import type { ReplyStep } from '../src/core/generation-job';
 
 const preset: Preset = {
   prompts: [
@@ -154,6 +155,52 @@ describe('ChatSession.generate', () => {
     expect(reply.mes).toContain('You rolled well.');
     expect(reply.mes).not.toContain('<tool_call>');
     expect(session.messages.find(m => m.extra?.tool_invocations)?.extra?.tool_invocations?.[0].name).toBe('roll_dice');
+  });
+
+  it('receives a step\'s text before its tools run, and keeps what listeners made of it (ST finalizeIntermediaryMessage)', async () => {
+    const { stream } = scriptedStream([
+      [{ type: 'text', delta: 'Which way?' }, { type: 'tool_call', index: 0, id: 'a', name: 'ask', argsDelta: '{}' }, { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'text', delta: 'Left it is.' }, { type: 'done' }],
+    ]);
+    const seen: string[] = [];
+    const { session, events } = makeSession(stream, { extraTools: () => [
+      { name: 'ask', description: 'Waits for the user', parameters: {}, run: async () => { seen.push('tool'); return 'left'; } },
+    ] });
+    const inherited: unknown[] = [];
+    events.on(tavern_events.MESSAGE_RECEIVED, (id: number) => {
+      const m = session.messages[id];
+      seen.push(`received ${m.mes}`);
+      inherited.push(getMessageVariables(m)?.stat_data);
+      // what a variable framework does on receipt: edit the text and the message's variables
+      m.mes += ' <StatusPlaceHolderImpl/>';
+      m.variables = [{ stat_data: { turn: seen.length } }];
+    });
+    await session.send('go');
+    expect(seen).toEqual(['received Which way?', 'tool', 'received Left it is.']);
+    // the tool phase does not write the streamed text back over the received message
+    expect(session.messages.find(m => m.mes.startsWith('Which way?'))!.mes).toBe('Which way? <StatusPlaceHolderImpl/>');
+    // the next message starts from the variables the step got on receipt
+    expect(inherited).toEqual([undefined, { turn: 1 }]);
+  });
+});
+
+describe('a chat longer than the context window', () => {
+  it('still sends a request when tools are on: the history makes room for their definitions', async () => {
+    const { stream, requests } = scriptedStream([[{ type: 'text', delta: 'On we go.' }, { type: 'done', finishReason: 'stop' }]]);
+    const big = { name: 'archive', description: 'Searches the royal archive for a record. '.repeat(200), parameters: { type: 'object', properties: { query: { type: 'string' } } }, run: async () => 'nothing' };
+    const { session } = makeSession(stream, { extraTools: () => [big] });
+    session.config.maxContext = 6000;
+    for (let i = 0; i < 60; i++) session.messages.push({ name: i % 2 ? 'Knight' : 'Alice', is_user: i % 2 === 0, mes: `Turn ${i}. `.repeat(80) });
+    await session.send('And then?');
+    expect(session.lastError).toBeFalsy();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].tools?.map(t => t.name)).toContain('archive');
+    // the oldest turns are left out, the newest and the input are sent
+    const sent = requests[0].messages.map(m => m.content).join('\n');
+    expect(sent).not.toContain('Turn 0. ');
+    expect(sent).toContain('Turn 59. ');
+    expect(sent).toContain('And then?');
+    expect(session.messages.at(-1)?.mes).toBe('On we go.');
   });
 });
 
@@ -543,20 +590,20 @@ describe('shared in-chat lifecycles', () => {
     expect(session.header.chat_metadata.variables).toMatchObject({ builds: 2, loreBuilds: 2 });
   });
 
-  it('persistent entries add one snapshot each turn, retain old values and stay when disabled', async () => {
+  it('persistent preset prompts add one snapshot each turn, a world entry one while the history holds it; old values stay when disabled', async () => {
     const { stream, requests } = scriptedStream([answer]);
     const { session } = makeSession(stream);
     configure(session, 'persistent');
     await session.send('first');
     await session.send('second');
-    expect(snapshots(requests[1]).map(m => m.content)).toEqual(['1LORE first', '1PRESET first', '2LORE second', '2PRESET second']);
+    expect(snapshots(requests[1]).map(m => m.content)).toEqual(['1LORE first', '1PRESET first', '2PRESET second']);
     const list = requests[1].messages.map(m => m.content);
     expect(list.indexOf('1PRESET first')).toBeLessThan(list.indexOf('Answer'));
     session.config.preset.prompt_order[0].order.find(p => p.identifier === 'snapshot')!.enabled = false;
     session.books.find(b => b.name === 'Lifecycle')!.entries[0].disable = true;
     await session.send('third');
     expect(snapshots(requests[2]).map(m => m.content)).toEqual(snapshots(requests[1]).map(m => m.content));
-    expect(session.header.chat_metadata.variables).toMatchObject({ builds: 2, loreBuilds: 2 });
+    expect(session.header.chat_metadata.variables).toMatchObject({ builds: 2, loreBuilds: 1 });
   });
 
   it('counts individual messages for both depths and freezes the insertion boundary within the turn', async () => {
@@ -641,13 +688,15 @@ describe('shared in-chat lifecycles', () => {
     expect(green(requests[1]).map(m => m.content)).toEqual(['1GREEN activate first rendered']);
     expect(green(requests[1]).every(m => m.frozen)).toBe(true);
     await session.send('activate second');
-    const expected = lifecycle === 'persistent' ? ['1GREEN activate first rendered', '2GREEN activate second rendered'] : ['2GREEN activate second rendered'];
+    // a persistent entry the history still holds is not added (or rendered) again
+    const expected = lifecycle === 'persistent' ? ['1GREEN activate first rendered'] : ['2GREEN activate second rendered'];
+    const builds = lifecycle === 'persistent' ? 1 : 2;
     expect(green(requests.at(-1)!).map(m => m.content)).toEqual(expected);
-    expect(session.header.chat_metadata.variables?.greenBuilds).toBe(2);
-    expect(session.messages.filter(m => m.is_user).flatMap(m => m.extra?.mytavern?.lore ?? []).map(l => l.lifecycle)).toEqual([lifecycle, lifecycle]);
+    expect(session.header.chat_metadata.variables?.greenBuilds).toBe(builds);
+    expect(session.messages.filter(m => m.is_user).flatMap(m => m.extra?.mytavern?.lore ?? []).map(l => l.lifecycle)).toEqual(lifecycle === 'persistent' ? [lifecycle] : [lifecycle, lifecycle]);
     await session.send('different');
     expect(green(requests.at(-1)!).map(m => m.content)).toEqual(lifecycle === 'persistent' ? expected : []);
-    expect(session.header.chat_metadata.variables?.greenBuilds).toBe(2);
+    expect(session.header.chat_metadata.variables?.greenBuilds).toBe(builds);
   });
 
   it('does not persist previews and retains rendered snapshots after a failed API request', async () => {
@@ -798,3 +847,44 @@ describe('generation interceptors', () => {
   });
 });
 
+describe('a reply taken up at a step its page left (core/generation-job.ts)', () => {
+  const steps: LLMStreamEvent[][] = [
+    [
+      { type: 'tool_call', index: 0, id: 'c1', name: 'lore_read', argsDelta: '{"ids":["W#2"]}' },
+      { type: 'done', finishReason: 'tool_calls' },
+    ],
+    [
+      { type: 'text', delta: 'The dragon flees ' },
+      { type: 'text', delta: 'from silver.' },
+      { type: 'usage', input: 100, output: 20, cached: 60 },
+      { type: 'done', finishReason: 'stop' },
+    ],
+  ];
+  const strip = (messages: ChatMessage[]) => JSON.parse(JSON.stringify(messages, (k, v) => (/^(id|responseId|operationId|send_date|gen_started|gen_finished)$/.test(k) ? undefined : v)));
+
+  it('comes out as the reply of a page that stayed, and sends no request for that step', async () => {
+    const whole = scriptedStream(steps);
+    const { session: stayed } = makeSession(whole.stream);
+    await stayed.generate('normal', { userInput: 'Hi' });
+
+    // a page that went while its first step's answer came: the chat it had saved, and what the step's request said
+    let left: { messages: ChatMessage[]; reply: ReplyStep } | undefined;
+    const { session: gone } = makeSession(async function* (_req: LLMRequest, _signal?: AbortSignal, meta?: { reply?: ReplyStep }) {
+      left ??= { messages: structuredClone(gone.messages), reply: meta!.reply! };
+      throw new Error('the page closed');
+    });
+    await gone.generate('normal', { userInput: 'Hi' }).catch(() => {});
+    expect(left!.reply).toMatchObject({ type: 'normal', step: 0, index: 2, swipe: 0, tools: ['lore_read', 'roll_dice'] });
+    expect(left!.messages[2].extra?.mytavern?.id).toBe(left!.reply.message);
+
+    const rest = scriptedStream([steps[1]]);
+    const { session: next, events } = makeSession(rest.stream);
+    next.messages = left!.messages;
+    const seen: string[] = [];
+    for (const name of [tavern_events.GENERATION_STARTED, tavern_events.MESSAGE_RECEIVED, tavern_events.GENERATION_ENDED]) events.on(name, () => void seen.push(name));
+    await next.generate(left!.reply.type, { resume: { reply: left!.reply, events: async function* () { for (const ev of steps[0]) yield ev; } } });
+    expect(rest.requests).toHaveLength(1);
+    expect(strip(next.messages)).toEqual(strip(stayed.messages));
+    expect(seen).toEqual([tavern_events.GENERATION_STARTED, tavern_events.MESSAGE_RECEIVED, tavern_events.GENERATION_ENDED]);
+  });
+});

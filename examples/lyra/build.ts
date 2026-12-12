@@ -8,8 +8,8 @@
  * built from those lines and `worldbooks/Lyra/_index.txt` (the `<entry-list/>` line is replaced by the list).
  * Output: dist/Lyra.json (card with its worldbook and the tool script) and dist/Lyra-preset.json.
  * With --builtin (run by npm run build), also writes dist/builtin/Lyra.json, which the server installs on
- * start (src/server/builtin.ts). With --install, writes the card, book and preset into myTavern's library
- * (data/library) now; reload the page afterwards.
+ * start (src/server/builtin.ts). With --install, writes the card, book and preset into the default user's
+ * folder (data/default-user) now; reload the page afterwards.
  *
  *   npx tsx examples/lyra/build.ts [--builtin] [--install]
  */
@@ -191,13 +191,17 @@ export async function buildCard(): Promise<{ card: Record<string, any>; world: W
   return { card, world, preset: readPreset(path.join(root, 'presets', NAME)) };
 }
 
-/** Write the card, its book and the preset into myTavern's library, replacing earlier builds. */
+/** Write the card, its book and the preset into the default user's folder, replacing earlier builds. */
 async function install(bundle: BuiltinBundle): Promise<void> {
   const { STData } = await import('../../src/server/stdata');
+  const { DEFAULT_USER_HANDLE, moveToUserFolder } = await import('../../src/server/user-migration');
   const config = exists(path.join(repo, 'config.json')) ? JSON.parse(read(path.join(repo, 'config.json'))) : {};
   const dataDir = path.resolve(repo, config.dataDir ?? 'data');
-  await installBundle(new STData(path.join(dataDir, 'library'), path.join(dataDir, 'backups')), bundle);
-  console.log(`Installed into ${path.join(dataDir, 'library')}: the card ${NAME}.png, the worldbook ${bundle.card.data.extensions.world}${bundle.preset ? `, the preset ${NAME}` : ''}. Reload the page to use them`);
+  // a data folder from before user folders is moved first, as the server does when it starts
+  moveToUserFolder(dataDir);
+  const userRoot = path.join(dataDir, DEFAULT_USER_HANDLE);
+  await installBundle(new STData(userRoot, path.join(userRoot, 'backups')), bundle);
+  console.log(`Installed into ${userRoot}: the card ${NAME}.png, the worldbook ${bundle.card.data.extensions.world}${bundle.preset ? `, the preset ${NAME}` : ''}. Reload the page to use them`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

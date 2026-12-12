@@ -1,5 +1,8 @@
 @echo off
 cd /d "%~dp0"
+rem a release package brings its own Node.js in the node folder
+if exist "%~dp0node\node.exe" set "PATH=%~dp0node;%PATH%"
+where node >nul 2>nul || (echo Node.js is not installed. myTavern needs Node.js 20.11 or later: https://nodejs.org/ & pause & goto :eof)
 rem an empty PATH entry plus this variable stops cmd from finding npm
 set NoDefaultCurrentDirectoryInExePath=
 rem installs dependencies and rebuilds when the code changed since the last start

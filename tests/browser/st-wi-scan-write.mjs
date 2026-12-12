@@ -37,7 +37,7 @@ const HOOK = `(() => {
   });
 })();`;
 // the hook runs as a third-party extension, as it would in SillyTavern
-const hookDir = path.join(appDir, 'extensions', 'HookExt');
+const hookDir = path.join(appDir, 'default-user', 'extensions', 'HookExt');
 fs.mkdirSync(hookDir, { recursive: true });
 fs.writeFileSync(path.join(hookDir, 'manifest.json'), JSON.stringify({ display_name: 'Test hook', js: 'index.js' }));
 fs.writeFileSync(path.join(hookDir, 'index.js'), HOOK);

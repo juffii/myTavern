@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { planExtensions, versionAtLeast, type ExtensionEntry } from '../src/core/st/extensions';
+import { extensionsToAutoUpdate, planExtensions, versionAtLeast, type ExtensionEntry } from '../src/core/st/extensions';
+import { loadConfig } from '../src/server/config';
 import { deleteExtension, discoverExtensions, extensionFolderFromUrl, extensionVersion, installExtension, moduleExports, shimSource, stModuleShim, updateExtension } from '../src/server/extensions';
 
 const builtins = [
@@ -18,6 +19,42 @@ const builtins = [
 const ext = (folder: string, manifest: Record<string, unknown> = {}): ExtensionEntry => ({ name: `third-party/${folder}`, folder, manifest: { display_name: folder, ...manifest } });
 const plan = (entries: ExtensionEntry[], opts: Partial<Parameters<typeof planExtensions>[1]> = {}) =>
   planExtensions(entries, { builtins, disabled: [], clientVersion: '1.19.0', ...opts }).map(p => [p.folder, p.state, p.replacedBy ?? p.reason ?? ''] as const);
+
+describe('auto-update at startup (ST extensions.autoUpdate)', () => {
+  const items = [
+    { folder: 'On', status: 'loading', manifest: { auto_update: true } },
+    { folder: 'Off', status: 'disabled', manifest: { auto_update: true } },
+    { folder: 'Ported', status: 'replaced', manifest: { auto_update: true } },
+    { folder: 'Blocked', status: 'blocked', manifest: { auto_update: true } },
+    { folder: 'Manual', status: 'loading', manifest: {} },
+  ];
+  it('updates the extensions not disabled that ask for it, once the client version changed', () => {
+    expect(extensionsToAutoUpdate(items, { enabled: true, lastVersion: '1.18.0', version: '1.19.0' }).map(i => i.folder)).toEqual(['On', 'Blocked']);
+    // a first start has no version yet: as in ST, that counts as a change
+    expect(extensionsToAutoUpdate(items, { enabled: true, version: '1.19.0' }).map(i => i.folder)).toEqual(['On', 'Blocked']);
+  });
+  it('does nothing on the same version or with the switch off', () => {
+    expect(extensionsToAutoUpdate(items, { enabled: true, lastVersion: '1.19.0', version: '1.19.0' })).toEqual([]);
+    expect(extensionsToAutoUpdate(items, { enabled: false, lastVersion: '1.18.0', version: '1.19.0' })).toEqual([]);
+  });
+  it('reads extensions.autoUpdate from config.json, on unless set to false', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mytavern-config-'));
+    const saved = process.env.MYTAVERN_DATA_DIR;
+    try {
+      process.env.MYTAVERN_DATA_DIR = path.join(dir, 'data');
+      const read = (json: object) => {
+        fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(json));
+        return loadConfig(path.join(dir, 'config.json')).extensions.autoUpdate;
+      };
+      expect(read({})).toBe(true);
+      expect(read({ extensions: { autoUpdate: false } })).toBe(false);
+      expect(read({ extensions: { autoUpdate: true } })).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.MYTAVERN_DATA_DIR; else process.env.MYTAVERN_DATA_DIR = saved;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('planExtensions', () => {
   it('orders by loading_order then name and leaves installed copies of built-in ports alone', () => {
@@ -212,7 +249,8 @@ describe('installed extensions', () => {
     await deleteExtension(root, 'GitExt');
     expect(fs.existsSync(path.join(root, 'GitExt'))).toBe(false);
     await expect(deleteExtension(root, 'GitExt')).rejects.toMatchObject({ status: 404 });
-  });
+    // some twenty git processes, slow to start on Windows (about 2 s alone, more in a full run)
+  }, 30000);
 
   it.skipIf(!hasGit)('treats a copied folder as not updatable, even inside another repository', async () => {
     const outer = path.join(tmp, 'outer');

@@ -1,8 +1,7 @@
 /**
  * myTavern-specific agent options, separate from SillyTavern's formatting settings: how tools are
- * offered to the model (for every connection), what tool calls may do without asking (and what the
- * open chat allows them), whether the process is shown in chat, and the tools scripts and
- * extensions have registered.
+ * offered to the model (for every connection), what each app's tools may do without asking, whether the
+ * process is shown in chat, and the tools scripts and extensions have registered.
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { postProcessingAllowsTools, type PostProcessing } from '@core/prompt/postprocess';
@@ -11,21 +10,17 @@ import { functionTools } from '../st/context';
 import { st } from '../st/state';
 import { chatRenderer, TOOL_CALL_RENDERS } from '../st/chat-dom';
 import { ROLLBACK_MODES } from '../st/changes';
-import { accessLabel, chatGrants, setChatGrants } from '../st/permissions';
 import { activeProfile, saveSettings } from '../store';
 import { t } from '../i18n';
 import { InlineDrawer, Range, useExternal, useVersion } from './kit';
+import { FolderSection } from './folders';
+import { AppPermissionsSection } from './app-permissions';
+import { appName } from '../st/apps';
 
 const TOOL_MODES: Array<[AppSettings['toolMode'], string]> = [
   ['native', 'Native tool calling'],
   ['text', 'Text protocol (for APIs without tool calling)'],
   ['off', 'Off'],
-];
-
-const PERMISSION_MODES: Array<[NonNullable<AppSettings['permissionMode']>, string]> = [
-  ['ask', 'Ask unless allowed in this chat'],
-  ['allow', 'Accept automatically (commands on this computer still ask)'],
-  ['bypass', 'Bypass permissions (commands on this computer included)'],
 ];
 
 const json = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2) ?? '');
@@ -49,13 +44,6 @@ export function StepLimit({ label, title }: { label: ReactNode; title: string })
   );
 }
 
-/** "TH-script--name--id" → "name", "TH-message--3--0" → "Message #3, frame #0" */
-function sourceName(owner: string): string {
-  const m = owner.match(/^TH-(script|message)--(.*)--(.*)$/);
-  if (!m) return owner;
-  return m[1] === 'script' ? m[2] || t('Untitled script') : t`Message #${m[2]}, frame #${m[3]}`;
-}
-
 function ToolRow({ tool }: { tool: (typeof functionTools.tools)[number] }) {
   const owner = functionTools.ownerOf(tool.name);
   const params = Object.keys(tool.parameters?.properties ?? {});
@@ -72,7 +60,7 @@ function ToolRow({ tool }: { tool: (typeof functionTools.tools)[number] }) {
         />
         <code>{tool.name}</code>
         {tool.stealth ? <span className="mt-agent-badge" title={t('After the call the model is not asked to continue, and the result is not shown in chat')}>{t('Stealth')}</span> : null}
-        <span className="mt-agent-badge" title={owner ? t`Registered by: ${owner}` : undefined}>{owner ? sourceName(owner) : t('Extension / STscript')}</span>
+        <span className="mt-agent-badge" title={owner ? t`Registered by: ${owner.id}` : undefined}>{owner ? appName(owner) : t('Extension / STscript')}</span>
       </summary>
       {tool.description ? <div className="mt-agent-desc">{tool.description}</div> : null}
       <small className="mt-faint">{t('Parameters:')} {params.length ? params.join(t(', ')) : t('None')}</small>
@@ -142,7 +130,6 @@ export function AgentPanel() {
   const mode = s.toolMode ?? 'native';
   const ui = s.ui;
   const post = (activeProfile(s)?.postProcessing || 'none') as PostProcessing;
-  const grants = chatGrants();
   return (
     <div className="flex-container flexFlowColumn mt-agent-panel">
       <h3 className="margin0">{t('Agent')}</h3>
@@ -160,26 +147,8 @@ export function AgentPanel() {
           <span>{t`Prompt post-processing "${post}" removes tools; in the API connection, change it to "None" or an option "with tools".`}</span>
         </div>
       ) : null}
-      <label className="flex-container flexFlowColumn flexNoGap">
-        <small>{t('Permissions of tool calls')}</small>
-        <select className="text_pole" aria-label={t('Permissions of tool calls')} value={s.permissionMode ?? 'ask'} onChange={e => void saveSettings({ permissionMode: e.target.value as AppSettings['permissionMode'] })}>
-          {PERMISSION_MODES.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
-        </select>
-      </label>
-      <small className="mt-hint">{t('Reading or changing lorebooks, presets and character cards, running slash commands, changing or deleting messages: when a tool call does what the chat does not allow yet, you are asked above the message box (allow for this reply, always allow in this chat, or deny and tell the AI why).')} {t('A tool that runs commands on this computer (allowShell in config.json) asks in every mode but bypass: a command can do anything you can.')}</small>
-      {st.session ? (
-        <div className="mt-agent-rules">
-          <small>{t('Always allowed in this chat:')}</small>
-          {grants.length ? grants.map(g => (
-            <span key={`${g.access}:${g.kind}:${g.name}`} className="mt-agent-badge">
-              {accessLabel(g, g.access)}
-              <i className="fa-solid fa-xmark interactable" role="button" tabIndex={0} title={t('Withdraw')} aria-label={t('Withdraw')}
-                onClick={() => setChatGrants(grants.filter(x => x !== g))}
-                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') setChatGrants(grants.filter(x => x !== g)); }} />
-            </span>
-          )) : <small className="mt-faint">{t('Nothing yet')}</small>}
-        </div>
-      ) : null}
+      <AppPermissionsSection />
+      <FolderSection />
       <WebSearch />
       <StepLimit
         label={t('Tool Call Recurse Limit')}

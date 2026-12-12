@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+dist
+data
+docker
+config.json
+.env
+docs
+tests
+scratch
+.bin
+*.log

@@ -19,7 +19,9 @@ installUpstream(appDir, UPSTREAM.tavernHelper, UPSTREAM.promptTemplate);
 
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: appDir, MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off', MYTAVERN_LOG: 'off' },
+  // cards in full, ST's default, whatever config.json says: Tavern Helper's replaceCharacter builds the saved card
+  // from the list entry (with lazy loading, an unopened card's entry has no description to keep)
+  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: appDir, MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off', MYTAVERN_LOG: 'off', MYTAVERN_LAZY_CHARACTERS: '0' },
 });
 let browser;
 try {
@@ -28,10 +30,10 @@ try {
     child.once('exit', code => reject(Error('server exited ' + code)));
     child.stdout.on('data', b => { const m = String(b).match(/server on (http:\/\/[^\s]+)/); if (m) { clearTimeout(timer); resolve(m[1]); } });
   });
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default' }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', presetName: 'Default' }) });
   // a card never opened and a preset not in use: what Tavern Helper changes in ST's lists in place
   const send = (method, path, body) => fetch(`${url}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => { assert(r.ok, `${method} ${path}: ${r.status}`); return r.json(); });
-  await send('POST', '/api/characters', { name: 'Second', data: { name: 'Second', description: 'Second card.', first_mes: 'Hi', extensions: { world: 'TestWorld', depth_prompt: { prompt: 'NOTE', depth: 2, role: 'system' } } } });
+  await send('POST', '/api/characters', { name: 'Second', data: { name: 'Second', description: 'Second card.', first_mes: 'Hi', alternate_greetings: ['Hi again'], extensions: { world: 'TestWorld', depth_prompt: { prompt: 'NOTE', depth: 2, role: 'system' } } } });
   const defaultPreset = await (await fetch(`${url}/api/presets/Default`)).json();
   await send('PUT', '/api/presets/Other', { ...defaultPreset, temperature: 0.9 });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
@@ -94,6 +96,59 @@ try {
   assert.equal(made.temperature, 0.3, 'createPreset');
   assert.notEqual(lists.currentTemperature, 0.3, 'the preset in use is not touched');
 
+  // Tavern Helper binds the open card's main book through ST's character form (#form_create posted to
+  // /api/characters/edit); ST's select_selected_character puts another card in it without changing the chat,
+  // and charUpdatePrimaryWorld binds that one (LittleWhiteBox's way)
+  const binding = await page.evaluate(async () => {
+    const th = window.TavernHelper, ctx = window.SillyTavern.getContext();
+    await th.createWorldbook('BoundBook');
+    await th.rebindCharWorldbooks('current', { primary: 'BoundBook', additional: [] });
+    const r = { current: th.getCharWorldbookNames('current').primary };
+    const script = await import('/script.js'), wi = await import('/scripts/world-info.js');
+    script.select_selected_character(ctx.characters.findIndex(c => c.avatar === 'Second.png'), { switchMenu: false });
+    await wi.charUpdatePrimaryWorld('BoundBook');
+    r.open = window.SillyTavern.getContext().characters[window.SillyTavern.getContext().characterId]?.avatar;
+    return r;
+  });
+  assert.equal(binding.current, 'BoundBook', 'rebindCharWorldbooks on the open card');
+  assert.equal(binding.open, 'RefactorTest.png', 'select_selected_character keeps the chat');
+  const boundOpen = await (await fetch(`${url}/api/characters/RefactorTest.png`)).json();
+  assert.deepEqual([boundOpen.data.extensions.world, boundOpen.data.description, boundOpen.data.first_mes], ['BoundBook', 'Test character.', 'Hello.'], 'the open card keeps what the form did not change');
+  const boundSecond = await (await fetch(`${url}/api/characters/Second.png`)).json();
+  assert.deepEqual([boundSecond.data.extensions.world, boundSecond.data.creator, boundSecond.data.alternate_greetings, boundSecond.data.extensions.depth_prompt?.prompt], ['BoundBook', 'someone', ['Hi again'], 'NOTE'], 'charUpdatePrimaryWorld on the card in the form');
+
+  // ST's world info settings controls (setLorebookSettings), the preset in use (replacePreset('in_use'): into
+  // its file, streaming kept across a request Tavern Helper sends without it), the chat's note in its generate
+  const controls = await page.evaluate(async () => {
+    const th = window.TavernHelper, ctx = window.SillyTavern.getContext();
+    // Tavern Helper's "force recommended world info settings" (on by default) applies them at the first settings save
+    await ctx.saveSettings();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const before = th.getLorebookSettings();
+    th.setLorebookSettings({ scan_depth: 7, recursive: !before.recursive, insertion_strategy: 'global_first', overflow_alert: !before.overflow_alert });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const r = { before, after: th.getLorebookSettings() };
+    await th.updatePresetWith('in_use', p => { p.settings.temperature = 0.42; return p; });
+    r.inUse = ctx.chatCompletionSettings.temp_openai;
+    await th.generate({ user_input: 'ping', should_stream: false });
+    ctx.chatMetadata.note_prompt = 'NOTE_PROBE';
+    r.noteControl = $('#extension_floating_prompt').val();
+    await th.generate({ user_input: 'ping', should_stream: false });
+    r.noteInPrompt = ctx.extensionPrompts['2_floating_prompt']?.value;
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    return r;
+  });
+  assert.deepEqual([controls.before.context_percentage, controls.before.include_names], [100, false], "Tavern Helper's recommended world info settings");
+  assert.deepEqual([controls.after.scan_depth, controls.after.recursive, controls.after.insertion_strategy, controls.after.overflow_alert], [7, !controls.before.recursive, 'global_first', !controls.before.overflow_alert], 'setLorebookSettings');
+  const savedWorldInfo = (await (await fetch(`${url}/api/settings`)).json()).worldInfo;
+  assert.equal(savedWorldInfo.depth, 7, 'world info settings saved');
+  assert.equal(controls.inUse, 0.42, 'replacePreset in_use');
+  const inUseFile = await (await fetch(`${url}/api/presets/Default`)).json();
+  assert.equal(inUseFile.temperature, 0.42, 'the preset in use saved to its file');
+  assert.notEqual(inUseFile.stream_openai, false, 'streaming stays on after a request sent without it');
+  assert.equal(controls.noteControl, 'NOTE_PROBE', "#extension_floating_prompt holds the chat's note");
+  assert.equal(controls.noteInPrompt, 'NOTE_PROBE', "Tavern Helper's generate keeps the chat's note");
+
   assert.deepEqual(state.messages, ['Hello.']);
   assert.deepEqual(state.variables, { probe: 1 });
   assert.equal(state.macros, 'RefactorTest/User');
@@ -130,7 +185,7 @@ try {
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors, []);
   assert.deepEqual(stubs, [], 'no stub of ST was called');
-  console.log(JSON.stringify({ 'upstream-extensions': 'Tavern Helper API, generate / stream / generateRaw, Prompt Template in a chat turn, regex list, prompt itemization', fixture }));
+  console.log(JSON.stringify({ 'upstream-extensions': 'Tavern Helper API, generate / stream / generateRaw, world book binding through the ST character form, lorebook settings, the preset in use, the chat note, Prompt Template in a chat turn, regex list, prompt itemization', fixture }));
 } finally {
   try { if (browser) await browser.close(); }
   finally {

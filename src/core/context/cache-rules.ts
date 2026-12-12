@@ -63,16 +63,32 @@ export const CACHE_RULES: readonly CacheRule[] = T.rules.map(row => {
 // ---- the user's rules --------------------------------------------------------------------------------
 
 const BUNDLED_IDS: ReadonlySet<string> = new Set(T.rules.map(r => r.id));
-let USER: UserCacheRules = compileUserCacheRules([], BUNDLED_IDS);
+export type { UserCacheRules } from './cache-user-rules';
 
-/** Apply the user's rules (`AppSettings.cacheRules`); rules that cannot be used are left out and reported. */
+/** The user's rules (`AppSettings.cacheRules`) ready to use; rules that cannot be used are left out and reported. */
+export function compileCacheRules(rules: unknown): UserCacheRules {
+  return compileUserCacheRules(normalizeUserCacheRules(rules), BUNDLED_IDS);
+}
+/** the page's rules: a page belongs to one user */
+let USER: UserCacheRules = compileCacheRules([]);
+/**
+ * Where the functions below take the user's rules from: the page's own set, or on the server, which answers
+ * several users, the rules of the user whose request it is (useUserCacheRules).
+ */
+let userRules = (): UserCacheRules => USER;
+
+/** Apply the user's rules (`AppSettings.cacheRules`) for the page. */
 export function setUserCacheRules(rules: unknown): void {
-  USER = compileUserCacheRules(normalizeUserCacheRules(rules), BUNDLED_IDS);
+  USER = compileCacheRules(rules);
+}
+/** Take the user's rules from `source` instead of the page's set (the server: the requesting user's). */
+export function useUserCacheRules(source: () => UserCacheRules): void {
+  userRules = source;
 }
 /** Why a stored user rule is not used, by its id. */
-export const userCacheRuleErrors = (): Readonly<Record<string, string>> => USER.errors;
+export const userCacheRuleErrors = (): Readonly<Record<string, string>> => userRules().errors;
 /** Bundled rules the user overrides (enabled overrides only). */
-export const overriddenCacheRules = (): ReadonlySet<string> => new Set(USER.overrides.keys());
+export const overriddenCacheRules = (): ReadonlySet<string> => new Set(userRules().overrides.keys());
 
 function addedRule(rule: CompiledUserRule, svc: CompiledService | undefined, c: ConnectionIdentity): CacheRule {
   return {
@@ -140,7 +156,8 @@ export function recognizeCacheRule(profile: CacheConnection, model = profile.mod
   const svc = CONNECTION_SERVICES[c.service] as CompiledService | undefined;
   const base = { connection: c, service: c.service, matchedBy: c.matchedBy, model, normalizedModel: c.canonicalModel, route: c.routeName, upstream: c.upstream, upstreamFixed: c.upstreamFixed };
   // the user's rules come first and may name endpoints no service is recognized for
-  const added = USER.added.find(r => userRuleMatches(r, c.route, profile.baseUrl, c.canonicalModel));
+  const user = userRules();
+  const added = user.added.find(r => userRuleMatches(r, c.route, profile.baseUrl, c.canonicalModel));
   if (added) return { ...base, confidence: 'high', rule: addedRule(added, svc, c) };
   if (!svc) return { ...base, confidence: 'unknown', rule: unknownRule('A relay API\'s caching can\'t be inferred from the model name alone; you can fill in a lifetime for estimates.') };
   // A native protocol adapter cannot send another protocol's cache markers or routing fields.
@@ -151,7 +168,7 @@ export function recognizeCacheRule(profile: CacheConnection, model = profile.mod
     return { ...base, confidence: 'unknown', rule: unknownRule('This service has no cache rule registered for the model; it can\'t be inferred from the model name alone, but you can fill in a lifetime for estimates.', c, own ? [own] : []) };
   }
   let rule = ruleFor(row, svc, c);
-  const override = USER.overrides.get(row.id);
+  const override = user.overrides.get(row.id);
   if (override) {
     rule = { ...rule, ...userCapabilities(override), note: override.note || rule.note, custom: 'override', supportedModes: override.mode === 'implicit' || override.mode === 'explicit' ? [override.mode] : [] };
     return { ...base, rule, confidence: rule.mode === 'unknown' ? 'unknown' : 'high' };

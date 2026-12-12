@@ -8,8 +8,14 @@ import { errorText, readSSE } from './sse';
 
 export const GEMINI_URL = 'https://generativelanguage.googleapis.com';
 
-/** ST GEMINI_SAFETY: every filter off */
-const SAFETY = ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT', 'HARM_CATEGORY_CIVIC_INTEGRITY']
+/**
+ * ST GEMINI_SAFETY: every adjustable filter off.
+ * v1beta.SafetySetting is `category` + `threshold` here (the Interactions API's `type` value is rejected
+ * by :generateContent with "Unknown name \"type\""). HARM_CATEGORY_JAILBREAK is newer than ST's list and
+ * covers "prompts attempting to bypass the safety guidelines", so it has to be off as well. The built-in
+ * core-harm protection (child safety) is not one of these and is not adjustable.
+ */
+const SAFETY = ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT', 'HARM_CATEGORY_CIVIC_INTEGRITY', 'HARM_CATEGORY_JAILBREAK']
   .map(category => ({ category, threshold: 'OFF' }));
 
 /** ST's image generation models (responseModalities text + image) */

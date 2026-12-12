@@ -3,7 +3,7 @@
  * period, top characters / sources / connections, charts by model, token kind and cache, a request
  * log, and settings: record retention and cost pricing (context-pricing.tsx). Data: the server's ledger and pricing file.
  */
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { notify } from '../store';
 import { confirmPopup } from '../st/popup';
@@ -41,19 +41,38 @@ function periodStart(range: RangeId, now: number): number {
   return d.getTime();
 }
 
+/**
+ * The server's last answer: the window opened again, or a range within it, shows from it at once, and the
+ * server's new answer replaces it (0 = from the beginning).
+ */
+let ledgerSeen: { from: number; records: UsageRecord[] } | null = null;
+const seenSince = (from: number): UsageRecord[] | null => {
+  if (!ledgerSeen || (ledgerSeen.from && (!from || ledgerSeen.from > from))) return null;
+  return ledgerSeen.from === from ? ledgerSeen.records : ledgerSeen.records.filter(r => r.t >= from);
+};
+
 function useLedger(from: number, reloadKey: number) {
   useContextManager();
   const finished = live.finished;
-  const [state, setState] = useState<{ records: UsageRecord[]; loading: boolean; error: string }>({ records: [], loading: true, error: '' });
+  const [state, setState] = useState<{ records: UsageRecord[]; loading: boolean; error: string }>(() => ({ records: seenSince(from) ?? [], loading: true, error: '' }));
+  const asked = useRef(false);
   useEffect(() => {
     let cancelled = false;
+    // a range inside what is in hand shows before the server answers
+    const seen = asked.current ? seenSince(from) : null;
+    if (seen) setState(s => ({ ...s, records: seen }));
+    // later requests wait a moment: generations that finish together, a range picked in passing
     const timer = setTimeout(() => {
       setState(s => ({ ...s, loading: true }));
       api.usage(from || undefined).then(
-        records => { if (!cancelled) setState({ records, loading: false, error: '' }); },
+        records => {
+          ledgerSeen = { from, records };
+          if (!cancelled) setState({ records, loading: false, error: '' });
+        },
         err => { if (!cancelled) setState(s => ({ ...s, loading: false, error: (err as Error).message })); },
       );
-    }, 250);
+    }, asked.current ? 250 : 0);
+    asked.current = true;
     return () => { cancelled = true; clearTimeout(timer); };
   }, [from, finished, reloadKey]);
   return state;

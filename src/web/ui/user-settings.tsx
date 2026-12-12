@@ -12,9 +12,10 @@ import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { download, escapeHtml, getFileText, pickFile } from '../st/util';
 import { api } from '../api';
 import { LANGUAGES, currentLanguage, t } from '../i18n';
-import { notify, saveSettings, reloadChat, useApp } from '../store';
+import { notify, persistSettings, saveSettings, reloadChat, useApp } from '../store';
 import { useVersion } from './kit';
 import { ScriptSettings } from './script-settings';
+import { accountsOn, isAdminUser, onAccountChange } from '../account';
 
 /** ST power-user.js saveTheme fields. */
 const THEME_KEYS = [
@@ -257,6 +258,76 @@ function LanguageSelect() {
   );
 }
 
+/**
+ * ST's account buttons (index.html #account_controls), with accounts on only: the Account popup, the Admin
+ * Panel (admins) and logging out, which ./st/user.ts runs.
+ */
+function AccountControls() {
+  const [, redraw] = useState(0);
+  // a promotion or demotion shows from the next read of the account (st/user.ts getCurrentUser)
+  useEffect(() => onAccountChange(() => redraw(n => n + 1)), []);
+  if (!accountsOn()) return null;
+  return (
+    <div id="account_controls" className="flex-container" data-require-accounts>
+      <div id="account_button" className="margin0 menu_button_icon menu_button">
+        <i className="fa-fw fa-solid fa-user-shield"></i>
+        <span>{t('Account')}</span>
+      </div>
+      {isAdminUser() ? (
+        <div id="admin_button" className="margin0 menu_button_icon menu_button">
+          <i className="fa-fw fa-solid fa-user-tie"></i>
+          <span>{t('Admin Panel')}</span>
+        </div>
+      ) : null}
+      <div id="logout_button" className="margin0 menu_button_icon menu_button">
+        <i className="fa-fw fa-solid fa-right-from-bracket"></i>
+        <span>{t('Logout')}</span>
+      </div>
+    </div>
+  );
+}
+
+/** What /api/st-import says the import adds and overwrites (server/st-import.ts STImportPreview). */
+interface STImportPreview {
+  profiles: Array<{ name: string; source: string; model: string }>;
+  skipped: Array<{ name: string; reason: string }>;
+  overwrite: { globalLorebooks: string[]; personas: string[]; persona: string; presetName: string };
+}
+
+/**
+ * Re-import from SillyTavern: connection profiles with their API keys are added under ST's names; the world
+ * info settings, global lorebooks, personas and selected preset are overwritten. The dialog lists each, and the
+ * server reads ST's files again when the user confirms. The page reloads to take the new settings.
+ */
+async function reimportFromST(): Promise<void> {
+  const res = await fetch('/api/st-import', { cache: 'no-cache' });
+  if (!res.ok) return notify('error', (await res.json().catch(() => null))?.error ?? res.statusText);
+  const preview = (await res.json()) as STImportPreview;
+  const list = (items: string[]) => (items.length ? `<ul>${items.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>` : `<p>${escapeHtml(t('None'))}</p>`);
+  const o = preview.overwrite;
+  const html = `<h3>${escapeHtml(t('Re-import from SillyTavern'))}</h3>
+<div class="justifyLeft">
+<h4>${escapeHtml(t('Added'))}</h4>
+<p>${escapeHtml(t("Connection profiles, each with the API keys of its source from SillyTavern's secrets.json:"))}</p>
+${list(preview.profiles.map(p => [p.name, p.model].filter(Boolean).join(' · ')))}
+${preview.skipped.length ? `<p>${escapeHtml(t('Left out:'))}</p>${list(preview.skipped.map(x => `${x.name} (${x.reason})`))}` : ''}
+<h4>${escapeHtml(t('Overwritten'))}</h4>
+<ul>
+<li>${escapeHtml(t('World Info settings'))}</li>
+<li>${escapeHtml(t`Global lorebooks: ${o.globalLorebooks.length ? o.globalLorebooks.join(', ') : t('None')}`)}</li>
+<li>${escapeHtml(t`Personas: ${o.personas.length ? o.personas.join(', ') : t('None')}`)}${o.persona ? ` (${escapeHtml(t`selected: ${o.persona}`)})` : ''}</li>
+${o.presetName ? `<li>${escapeHtml(t`Selected preset: ${o.presetName}`)}</li>` : ''}
+</ul>
+<small>${escapeHtml(t('Nothing else changes. The page reloads after the import.'))}</small>
+</div>`;
+  if (!(await callGenericPopup(html, POPUP_TYPE.CONFIRM, '', { okButton: t('popup-button-import', 'Import'), allowVerticalScrolling: true, wider: true }))) return;
+  // this page's unsaved changes first, so the import is not saved over afterwards
+  await persistSettings();
+  const done = await fetch('/api/st-import', { method: 'POST' });
+  if (!done.ok) return notify('error', (await done.json().catch(() => null))?.error ?? done.statusText);
+  location.reload();
+}
+
 export function UserSettingsPanel() {
   useVersion();
   const [query, setQuery] = useState('');
@@ -308,6 +379,7 @@ export function UserSettingsPanel() {
           <small id="version_display">MyTavern 0.0.1</small>
         </div>
         <div className="flex-container flexFlowRow">
+          <AccountControls />
           <textarea id="settingsSearch" className="textarea_compact flex1" rows={1} placeholder={t('Search Settings')} value={query} onChange={e => setQuery(e.target.value)}></textarea>
         </div>
       </div>
@@ -398,6 +470,12 @@ export function UserSettingsPanel() {
               <div className="menu_button whitespacenowrap" title={t('Reload and redraw the currently open chat.')} onClick={() => void reloadChat()}>
                 <small>{t('Reload Chat')}</small>
               </div>
+              {/* the SillyTavern folder is the machine owner's: the server names it to admins only */}
+              {st.boot?.st.available && isAdminUser() ? (
+                <div id="mt_st_reimport" className="menu_button whitespacenowrap" data-mt-search title={t("Import connection profiles with their API keys, personas, World Info settings and the selected preset from SillyTavern's settings.json and secrets.json")} onClick={() => void reimportFromST()}>
+                  <small>{t('Re-import from SillyTavern')}</small>
+                </div>
+              ) : null}
             </div>
             <Check k="world_import_dialog" def label="Lorebook Import Dialog" title="Ask to import the World Info/Lorebook for every new character with embedded lorebook. If unchecked, a brief message will be shown instead." />
             <div id="CustomCSS-block" className="flex-container flexFlowColumn">

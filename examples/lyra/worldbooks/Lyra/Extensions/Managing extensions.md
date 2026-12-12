@@ -21,9 +21,11 @@ Their settings, script libraries and updates are their own and follow the upstre
 
 ## Installing, updating and removing
 
-Install extension takes a Git address over http or https, optionally with a branch or tag. The repository is cloned into data/extensions/<repository>/ and loaded right away; this needs Git on the computer. A repository without a manifest.json at its root is refused, and nothing is left behind. An extension can also be installed by copying its folder into data/extensions/ by hand, but then it cannot be updated from the panel.
+Install extension takes a Git address over http or https, optionally with a branch or tag. The repository is cloned into data/default-user/extensions/<repository>/ and loaded right away; this needs Git on the computer. A repository without a manifest.json at its root is refused, and nothing is left behind. An extension can also be installed by copying its folder into data/default-user/extensions/ by hand, but then it cannot be updated from the panel.
 
-Check for updates fetches every extension installed from Git and shows how many commits each is behind, and Update brings an extension up to date with its remote branch. Delete removes the extension's folder. After a running extension is enabled, disabled, updated or deleted, closing the window reloads the page.
+With user accounts on (Administration/User accounts.md), an extension is installed into the current user's own data/<handle>/extensions/ and only that user has it. The extensions in data/_extensions/ are shared: every user has them, and a user's own extension of the same name wins. Admins get Install for all users next to Install, which clones into data/_extensions/. Installing, updating and deleting shared extensions is for admins only: other users see no Install for all users and no update or delete buttons on shared extensions, and the automatic update skips shared extensions for them.
+
+Check for updates fetches every extension installed from Git and shows how many commits each is behind, and Update brings an extension up to date with its remote branch. As in SillyTavern, the enabled extensions whose manifest.json has "auto_update": true are also updated by themselves on the first page load after an update of myTavern changes the SillyTavern version it follows, before they load; config.json's extensions.autoUpdate set to false turns this off. Delete removes the extension's folder. After a running extension is enabled, disabled, updated or deleted, closing the window reloads the page.
 
 myTavern's extensions are separate from SillyTavern's: SillyTavern's extensions folder is not read, and nothing done here changes it.
 

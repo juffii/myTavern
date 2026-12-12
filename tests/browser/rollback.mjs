@@ -33,7 +33,7 @@ try {
   });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium', '/usr/bin/google-chrome'].find(p => fs.existsSync(p));
   if (!executablePath) throw new Error('Set BROWSER_EXECUTABLE to an installed Chromium browser');
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', maxSteps: 4, toolMode: 'native', rollback: 'ask' }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', presetName: 'Default', maxSteps: 4, toolMode: 'native', rollback: 'ask', appPermissions: { page: { name: 'This page', grants: [{ kind: '*', name: '*', access: '*' }] } } }) });
   const lore = async () => (await fetch(`${url}/api/worlds/TestWorld`).then(r => r.json())).entries['0'].content;
   assert.equal(await lore(), 'BLUE_BEFORE');
 

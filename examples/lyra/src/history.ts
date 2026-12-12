@@ -1,23 +1,24 @@
 /**
  * File history: every change the file tools make (Write, Edit, Delete, Move, Import) first keeps the file's
  * text as it was, so a change can be looked at and taken back without a snapshot made beforehand. Each
- * version is a plain file under workspace/.lyra/history/, at the file's tree path: the folder
- * .lyra/history/worldbooks/<book>/<entry>.md/ holds that entry's versions, named by time and the tool whose
- * change came after (2026-11-26T14-05-33-120 Edit.txt). A file that did not exist before the change is kept
- * as an empty "… (absent).txt". Glob and Read find them; restoring is writing one back. index.json lists the
- * versions for pruning.
+ * version is a plain file in Lyra's home (data/default-user/storage/lyra/history/): a file of the tree under its tree
+ * path (history/worldbooks/<book>/<entry>.md/), a file on disk under its absolute path
+ * (history/files/D/games/snake/main.js/), named by time and the tool whose change came after
+ * (2026-11-26T14-05-33-120 Edit.txt). A file that did not exist before the change is kept as an empty
+ * "… (absent).txt". Glob and Read find them; restoring is writing one back. index.json lists the versions
+ * for pruning.
  */
-import { ctx } from './env';
-import { hashText, pool, safeName, STATE_DIR } from './copies';
+import { disk, home, isAbsolute, normalize } from './disk';
+import { hashText, pool, safeName } from './copies';
 
-export const HISTORY_DIR = `${STATE_DIR}/history`;
+const HISTORY_DIR = 'history';
 const INDEX = `${HISTORY_DIR}/index.json`;
 /** versions kept per file, and in all (by size) */
 const PER_FILE = 20;
 const TOTAL_BYTES = 200_000_000;
 
 export interface Version {
-  /** where it is kept, from the workspace root */
+  /** where it is kept, from Lyra's home */
   file: string;
   /** ms since epoch */
   at: number;
@@ -30,8 +31,14 @@ export interface Version {
 }
 type Index = Record<string, Version[]>;
 
-/** The folder a tree path's versions are kept in, from the workspace root. */
-export const historyDirOf = (path: string): string => [HISTORY_DIR, ...path.split('/').filter(Boolean).map(safeName)].join('/');
+/** The folder a tree path's or an absolute path's versions are kept in, from Lyra's home. */
+export function historyDirOf(path: string): string {
+  if (!isAbsolute(path)) return [HISTORY_DIR, ...path.split('/').filter(Boolean).map(safeName)].join('/');
+  const p = normalize(path);
+  const drive = p.match(/^([A-Z]):/)?.[1];
+  const rest = p.replace(/^([A-Z]:)?\//, '').split('/').filter(Boolean);
+  return [HISTORY_DIR, 'files', ...(drive ? [drive] : []), ...rest.map(safeName)].join('/');
+}
 
 let lastAt = 0;
 /** a time no earlier version has, so two versions never share a name */
@@ -39,15 +46,14 @@ const stampOf = (): number => (lastAt = Math.max(Date.now(), lastAt + 1));
 const nameOf = (at: number, tool: string, absent: boolean) =>
   `${new Date(at).toISOString().replace(/:/g, '-').replace('.', '-').replace('Z', '')} ${tool}${absent ? ' (absent)' : ''}.txt`;
 
-async function loadIndex(): Promise<Index> {
-  const ws = ctx().workspace;
-  if (!ws) return {};
+async function loadIndex(h: string): Promise<Index> {
   try {
-    const parsed = JSON.parse((await ws.read(INDEX)) ?? '{}');
+    const parsed = JSON.parse((await disk().read(`${h}/${INDEX}`)) ?? '{}');
     if (!parsed || typeof parsed !== 'object') return {};
-    // versions kept before they were named by path (an id under .lyra/history/) are dropped from the index
     for (const [p, list] of Object.entries(parsed as Index)) {
-      const kept = Array.isArray(list) ? list.filter(v => v && typeof v.file === 'string') : [];
+      // versions kept before they were named by path are dropped; those kept in the old workspace moved home
+      const kept = (Array.isArray(list) ? list.filter(v => v && typeof v.file === 'string') : [])
+        .map(v => ({ ...v, file: v.file.replace(/^\.lyra\/history\//, `${HISTORY_DIR}/`) }));
       if (kept.length) (parsed as Index)[p] = kept;
       else delete (parsed as Index)[p];
     }
@@ -70,11 +76,12 @@ const serial = <T>(job: () => Promise<T>): Promise<T> => {
  * version kept is not kept again. Fails quietly: history must never stop a change.
  */
 export function remember(files: Array<{ path: string; text: string | null }>, tool: string): Promise<void> {
-  const ws = ctx().workspace;
-  if (!ws || !files.length) return Promise.resolve();
+  const f = (() => { try { return disk(); } catch { return null; } })();
+  if (!f || !files.length) return Promise.resolve();
   return serial(async () => {
     try {
-      const index = await loadIndex();
+      const h = await home();
+      const index = await loadIndex(h);
       const fresh: Array<{ file: string; text: string }> = [];
       for (const { path, text } of files) {
         const list = (index[path] ??= []);
@@ -86,7 +93,7 @@ export function remember(files: Array<{ path: string; text: string | null }>, to
         list.push({ file, at, tool, size: text?.length ?? 0, hash, ...(text === null ? { absent: true } : {}) });
         fresh.push({ file, text: text ?? '' });
       }
-      await pool(fresh, 8, async v => ws.write(v.file, v.text));
+      await pool(fresh, 8, async v => void (await f.write(`${h}/${v.file}`, v.text)));
       // the oldest go: past PER_FILE for a file, then past TOTAL_BYTES in all
       const drop: Version[] = [];
       for (const list of Object.values(index)) if (list.length > PER_FILE) drop.push(...list.splice(0, list.length - PER_FILE));
@@ -100,11 +107,11 @@ export function remember(files: Array<{ path: string; text: string | null }>, to
         }
       }
       for (const [p, list] of Object.entries(index)) if (!list.length) delete index[p];
-      await ws.write(INDEX, JSON.stringify(index));
-      await pool(drop, 8, async v => void (await ws.remove(v.file).catch(() => false)));
+      await f.write(`${h}/${INDEX}`, JSON.stringify(index));
+      await pool(drop, 8, async v => void (await f.remove(`${h}/${v.file}`).catch(() => false)));
     } catch { /* history is best effort */ }
   });
 }
 
 /** The versions kept of `path`, oldest first. */
-export const versionsOf = (path: string): Promise<Version[]> => serial(async () => (await loadIndex())[path] ?? []);
+export const versionsOf = (path: string): Promise<Version[]> => serial(async () => (await loadIndex(await home()))[path] ?? []);

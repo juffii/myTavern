@@ -1,15 +1,23 @@
 /** Compile the preset around history, with shared in-chat lifecycle snapshots. */
 import type { LLMMessage, LLMRole } from '../llm/types';
-import { countMessagesTokens } from '../tokens';
+import { countMessagesTokens, countTokens } from '../tokens';
 import type { PlanInjection, PlanMessage, PromptPlan, RenderedBlock, SectionKind } from './plan';
 import type { HistoryEntry, InjectedLore, Role } from '../st/types';
 import { WIPosition } from '../st/types';
 import type { ScannedEntry } from '../worldinfo/scan';
-import { lifecycleOf, roleFromNumber } from './lifecycle';
+import { lifecycleOf, roleFromNumber, type Lifecycle } from './lifecycle';
 
 /** Old values remain readable; both now use the same ST-compatible non-WI layout. */
 export type LayoutMode = 'tail' | 'classic' | 'conversation';
-export interface LayoutOptions { mode?: LayoutMode; sendIfEmpty?: string; continuePrefill?: boolean; toolGuide?: string }
+export interface LayoutOptions {
+  mode?: LayoutMode; sendIfEmpty?: string; continuePrefill?: boolean; toolGuide?: string;
+  /**
+   * The tool definitions the request carries beside its messages, as the JSON they are counted as: their tokens
+   * come off what the history may fill. Left out, a long chat fills the whole budget and the request, tools
+   * added, is over it.
+   */
+  toolDefinitions?: string;
+}
 export interface LoreDecision {
   id: string; title: string; blue: boolean; position: number;
   status: 'prompt' | 'history' | 'new';
@@ -23,7 +31,7 @@ export interface LayoutResult {
   newHistoryEntries: HistoryEntry[];
 }
 /** `entry`: an in-chat prompt order or world info entry, its own message (never squashed) like a saved one. */
-interface Msg extends LLMMessage { identifier: string; label: string; kind: SectionKind; injected?: boolean; lore?: InjectedLore[]; entry?: boolean }
+interface Msg extends LLMMessage { identifier: string; label: string; kind: SectionKind; injected?: boolean; lore?: InjectedLore[]; entry?: boolean; lifecycle?: Lifecycle }
 export const loreId = (e: { world: string; uid: number }) => `${e.world}#${e.uid}`;
 export const loreTitle = (e: ScannedEntry) => e.comment || e.key?.[0] || `#${e.uid}`;
 export const isBlue = (e: ScannedEntry) => !!e.constant;
@@ -92,8 +100,8 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     injectedLore: (h.injectedLore ?? []).filter(l => retained(l, h.index)),
   }));
   const hasHistory = plan.sections.some(s => s.marker && s.kind === 'history');
-  const previous = new Map(history.flatMap(h => [...(h.injectedLore ?? []), ...(h.attachedLore ?? [])]
-    .filter(l => h.index === latestInput?.index || l.via === 'tool' || !l.lifecycle)).map(l => [l.id, l]));
+  // an entry the history still holds (this turn's, a tool's, or a persistent one of an earlier turn) is not added again
+  const previous = new Map(history.flatMap(h => [...(h.injectedLore ?? []), ...(h.attachedLore ?? [])]).map(l => [l.id, l]));
   const newLore: InjectedLore[] = [];
   const pending: InjectedLore[] = [];
   const latest = history.findLast(h => h.isUser);
@@ -137,7 +145,7 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
     const boundary = at * 2 + (entry.target.side === 'after' ? 1 : 0);
     const image = entry.key.startsWith('lore:') ? plan.loreImages[entry.key.slice(5)] : undefined;
     const rendered = entry.messages.map((m, i): Msg => ({ ...structuredClone(m), frozen: !fresh, ...(image && !i ? { role: 'user' as const, images: [image] } : {}),
-      identifier: m.sourceId ?? `history-entry:${owner}:${entry.key}:${i}`, label: entry.label, kind: entry.kind, injected: true }));
+      identifier: m.sourceId ?? `history-entry:${owner}:${entry.key}:${i}`, label: entry.label, kind: entry.kind, injected: true, lifecycle: entry.lifecycle }));
     if (owner === latest?.index) for (const m of rendered) required.add(m);
     boundaries.set(boundary, [...(boundaries.get(boundary) ?? []), ...rendered]);
   }
@@ -172,7 +180,7 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
   });
   const guide = opts.toolGuide ? [msg('system', opts.toolGuide, 'toolGuide', 'tools')] : [];
   const separator = plan.newChatPrompt ? [msg('system', plan.newChatPrompt, 'newChat', 'control')] : [];
-  const limit = Math.max(0, plan.budget.maxContext - plan.budget.maxTokens);
+  const limit = Math.max(0, plan.budget.maxContext - plan.budget.maxTokens - (opts.toolDefinitions ? countTokens(opts.toolDefinitions, plan.tokenizerModel) : 0));
   let used = 3 + cost(sections.flat()) + cost(controls) + cost(guide) + (hasHistory ? cost([...after, ...separator]) : 0);
   if (used > limit) throw new Error('Preset and required context exceed the context budget');
   const selected = new Set<number>();
@@ -215,7 +223,10 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
   // swipes, continues and tool steps), the end of history (extended by each tool step, while the
   // request-scoped sections after it change), plus the request end. Providers keep the last few;
   // Gemini via OpenRouter honours only the last and bills even a cache write at about the cached rate.
-  for (const m of flat) delete m.cache;
+  for (const m of flat) {
+    delete m.cache;
+    delete m.cacheShort;
+  }
   if (flat.length) flat[flat.length - 1].cache = true;
   if (hasHistory) {
     const historyStart = flat.findIndex(m => included.includes(m));
@@ -229,7 +240,16 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
       const isAttached = (m: Msg) => unit.has(m) && (!!m.sourceId?.startsWith('history-entry:') || m.kind === 'lore');
       const input = flat.findLastIndex(m => unit.has(m) && !isAttached(m));
       const attachments = flat.findLastIndex(isAttached);
-      for (const i of [input, attachments]) if (i >= 0) flat[i].cache = true;
+      // the attachments the next turn still sends, up to the first that expires with this turn: what they
+      // end is the longest prefix of the next turn (an explicit cache reads only up to a breakpoint)
+      const staysNextTurn = (m: Msg) => (m.lore ? m.lore.every(l => l.via === 'tool' || l.lifecycle !== 'turn') : m.lifecycle === 'persistent');
+      let kept = -1;
+      for (let i = input + 1; i < flat.length && isAttached(flat[i]) && staysNextTurn(flat[i]); i++) kept = i;
+      for (const i of [input, kept, attachments]) if (i >= 0) flat[i].cache = true;
+      // the next turn reads up to the input or the kept attachments; the breakpoints after them serve only
+      // this turn's swipes and tool steps, which a short-lived cache covers at a lower write price
+      const persistEnd = Math.max(input, kept);
+      if (persistEnd >= 0) for (let i = persistEnd + 1; i < flat.length; i++) if (flat[i].cache) flat[i].cacheShort = true;
     }
   }
   if (plan.squashSystem) {
@@ -241,12 +261,13 @@ export function layoutPrompt(plan: PromptPlan, opts: LayoutOptions = {}): Layout
       if (squashable(m) && last && !last.cache && squashable(last)) {
         last.content += '\n' + m.content;
         last.cache ||= m.cache;
+        last.cacheShort ||= m.cacheShort;
       } else merged.push({ ...m });
     }
     flat = merged;
   }
   const present = new Set(flat.flatMap(m => m.lore?.map(l => l.id) ?? []));
-  const messages = flat.map(({ identifier, label, kind, injected, lore, entry, ...m }) => m);
+  const messages = flat.map(({ identifier, label, kind, injected, lore, entry, lifecycle, ...m }) => m);
   for (const m of messages) if (newLore.some(l => m.sourceId === l.sourceId)) m.frozen = false;
   return { messages, tokens: countMessagesTokens(messages, plan.tokenizerModel),
     newHistoryEntries: hasHistory ? plan.historyEntries.filter(e => e.fresh).map(e => e.entry) : [],

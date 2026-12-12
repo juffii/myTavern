@@ -68,7 +68,7 @@ try {
   try {
     const bootstrap = await fetch(`${url}/api/bootstrap`).then(r => r.json());
     assert.equal(path.resolve(bootstrap.st.dir), path.join(DIR, 'st'), 'Refusing to modify non-fixture data');
-    await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow' }) });
+    await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock' }) });
     await page.goto(url);
     await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
     await page.evaluate(async embedUrl => {

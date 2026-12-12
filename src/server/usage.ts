@@ -1,5 +1,5 @@
 /**
- * Usage ledger: one JSON line per proxied LLM request in `data/usage/usage-YYYY-MM.jsonl`. Every
+ * Usage ledger: one JSON line per proxied LLM request in `data/default-user/usage/usage-YYYY-MM.jsonl`. Every
  * request through the proxy is recorded, whichever script or extension made it; the browser tags
  * its requests with a source, chat and character.
  */

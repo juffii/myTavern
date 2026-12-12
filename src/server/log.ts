@@ -4,6 +4,7 @@
  * in `full` mode).
  */
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { LLMStreamEvent } from '../core/llm/types';
 
@@ -73,6 +74,11 @@ function responseBlock(p: Paint, r: Result): string {
 
 export class GenerationLog {
   private seq = 0;
+  /**
+   * The detail files' writes and prunes, one after another: off the request's way (a full prompt is often
+   * hundreds of KB), yet in order, so a prune never runs between a file's name and its write.
+   */
+  private writes: Promise<void> = Promise.resolve();
 
   /** `dir` receives one text file per request; null = no files. */
   constructor(private mode: Exclude<LogMode, 'off'>, private dir: string | null) {
@@ -119,7 +125,7 @@ export class GenerationLog {
             summary(plain),
             '',
           ].filter(Boolean).join('\n');
-          try { fs.writeFileSync(file, text); } catch (err) { console.error(`[log] ${(err as Error).message}`); }
+          this.queue(() => fsp.writeFile(file, text).catch(err => console.error(`[log] ${(err as Error).message}`)));
         }
         const where = file && !full ? ` ${c('dim')(`→ ${path.relative(process.cwd(), file)}`)}` : '';
         console.log(`${c('dim')(`[${time()}]`)} ${error ? c('red')('✗') : c('green')('←')} ${summary(color)}${where}`);
@@ -132,16 +138,25 @@ export class GenerationLog {
     const pad = (n: number, w = 2) => String(n).padStart(w, '0');
     const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
     const name = `${stamp}-${pad(++this.seq % 1000, 3)}-${source.replace(/[^\w-]+/g, '_').slice(0, 30)}.txt`;
-    if (this.seq % 20 === 1) this.prune();
+    if (this.seq % 20 === 1) this.queue(() => this.prune());
     return path.join(this.dir, name);
   }
 
+  private queue(task: () => Promise<void>): void {
+    this.writes = this.writes.then(task, task);
+  }
+
+  /** Resolves once every detail file queued so far is written. */
+  flush(): Promise<void> {
+    return this.writes;
+  }
+
   /** Keeps the newest KEEP_FILES detail files (names sort by time). */
-  private prune() {
+  private async prune() {
     try {
-      const files = fs.readdirSync(this.dir!).filter(f => f.endsWith('.txt')).sort();
-      // unlinkSync, not rmSync: see backups.ts
-      for (const f of files.slice(0, Math.max(0, files.length - KEEP_FILES))) try { fs.unlinkSync(path.join(this.dir!, f)); } catch { /* best effort */ }
+      const files = (await fsp.readdir(this.dir!)).filter(f => f.endsWith('.txt')).sort();
+      // unlink, not rm: see backups.ts
+      for (const f of files.slice(0, Math.max(0, files.length - KEEP_FILES))) try { await fsp.unlink(path.join(this.dir!, f)); } catch { /* best effort */ }
     } catch { /* best effort */ }
   }
 }

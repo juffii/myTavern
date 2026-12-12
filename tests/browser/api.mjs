@@ -28,8 +28,8 @@ const upstream = http.createServer(async (req, res) => {
 await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${upstream.address().port}`;
 // myTavern imports no connections from SillyTavern: start from an unsaved custom connection of its own
-fs.mkdirSync(path.join(root, 'app'), { recursive: true });
-fs.writeFileSync(path.join(root, 'app', 'settings.json'), JSON.stringify({ version: 2, connectionUiVersion: 2, activeProfile: 'fixture', profiles: [
+fs.mkdirSync(path.join(root, 'app', 'default-user'), { recursive: true });
+fs.writeFileSync(path.join(root, 'app', 'default-user', 'settings.json'), JSON.stringify({ version: 2, connectionUiVersion: 2, activeProfile: 'fixture', profiles: [
   { id: 'fixture', name: 'Fixture', provider: 'openai', source: 'custom', baseUrl: `${base}/good`, model: 'model-b', toolMode: 'native', postProcessing: 'none' },
   { id: 'mock', name: 'Mock (offline test)', provider: 'mock', source: 'mock', baseUrl: '', model: 'mock', toolMode: 'native', postProcessing: 'none' },
 ] }));
@@ -86,20 +86,22 @@ try {
   const originalId = await page.locator('#connection_profiles').inputValue();
   await page.locator('#custom_model_id').fill('unsaved-model');
   assert((await page.locator('#connection_profiles option:checked').innerText()).endsWith('*'));
-  await page.route('**/api/settings', async route => {
-    const body = route.request().method() === 'PATCH' ? route.request().postDataJSON() : null;
-    if (body?.profiles?.some(p => p.model === 'slow-first')) {
+  // a settings save: whole (/api/settings) or as changes (/api/settings/changes), each with a query
+  const SETTINGS_SAVE = /\/api\/settings(\/changes)?(\?|$)/;
+  const isSettingsSave = r => SETTINGS_SAVE.test(r.url()) && r.method() === 'PATCH';
+  await page.route(SETTINGS_SAVE, async route => {
+    if (isSettingsSave(route.request()) && route.request().postData()?.includes('slow-first')) {
       const response = await route.fetch(); await new Promise(resolve => setTimeout(resolve, 700));
       await route.fulfill({ response });
     } else await route.continue();
   });
-  const firstWrite = page.waitForRequest(r => r.url().endsWith('/api/settings') && r.method() === 'PATCH' && r.postData()?.includes('slow-first'));
+  const firstWrite = page.waitForRequest(r => isSettingsSave(r) && r.postData()?.includes('slow-first'));
   await page.locator('#custom_model_id').fill('slow-first'); await firstWrite;
   await page.locator('#custom_model_id').fill('rapid-last');
   await page.locator('#api_button_openai').click(); await connected();
   assert.equal(await page.locator('#custom_model_id').inputValue(), 'rapid-last', 'A delayed save response cannot replace a newer edit');
   assert.equal((await settings()).profiles.find(p => p.id === originalId).model, 'rapid-last');
-  await page.unroute('**/api/settings');
+  await page.unroute(SETTINGS_SAVE);
   await page.locator('#reload_connection_profile').click(); await idle(); await connected();
   assert.equal(await page.locator('#custom_model_id').inputValue(), 'model-a');
   const copyId = await create('Alpha');
@@ -199,7 +201,7 @@ try {
   await page.locator('#reload_connection_profile').click(); await idle(); await connected();
   assert.equal(requests.at(-1).authorization, 'Bearer fixture-key-one', 'Reload restores the credential recorded in the profile');
   await page.locator('#auto-connect-checkbox').check();
-  await page.waitForResponse(r => r.url().endsWith('/api/settings') && r.request().method() === 'PATCH');
+  await page.waitForResponse(r => isSettingsSave(r.request()));
   await page.reload(); await connected();
   if (!(await page.locator('#rm_api_block').getAttribute('class')).includes('openDrawer')) await page.locator('#API-status-top').click();
   const settled = () => page.waitForFunction(() => {

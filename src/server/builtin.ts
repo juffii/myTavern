@@ -1,7 +1,7 @@
 /**
  * Built-in content, like SillyTavern's Seraphina: `npm run build` writes Lyra (examples/lyra) to
- * dist/builtin/Lyra.json, and the server installs it into the library on start. dataDir/builtin.json
- * records the installed version of each item: a newer build replaces the card, its worldbook and its
+ * dist/builtin/Lyra.json, and the server installs it into each user's library when it first opens that
+ * user's folder. The user's builtin.json records the installed version of each item: a newer build replaces the card, its worldbook and its
  * preset (edits to them are lost; copy them to keep changes), and an item the user deleted stays deleted.
  * A built-in card's scripts and regexes run without the trust prompt, unless the user already decided.
  */
@@ -43,19 +43,22 @@ export interface InstalledBuiltin {
   regex: boolean;
 }
 
-/** Install the built-in items that are new or changed since the last start; the cards it wrote. */
-export async function installBuiltins(lib: STData, dataDir: string): Promise<InstalledBuiltin[]> {
+/**
+ * Install the built-in items that are new or changed since the last start into a user's library, the state
+ * kept in `userRoot/builtin.json`; the cards it wrote. `bundles`: where the built bundles are.
+ */
+export async function installBuiltins(lib: STData, userRoot: string, bundles = builtinDir): Promise<InstalledBuiltin[]> {
   const written: InstalledBuiltin[] = [];
-  if (!fs.existsSync(builtinDir)) return written;
-  const stateFile = path.join(dataDir, 'builtin.json');
+  if (!fs.existsSync(bundles)) return written;
+  const stateFile = path.join(userRoot, 'builtin.json');
   let state: Record<string, string> = {};
   try {
     state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   } catch { /* first start */ }
   let changed = false;
-  for (const file of fs.readdirSync(builtinDir).filter(f => f.endsWith('.json'))) {
+  for (const file of fs.readdirSync(bundles).filter(f => f.endsWith('.json'))) {
     try {
-      const bundle = JSON.parse(fs.readFileSync(path.join(builtinDir, file), 'utf8')) as BuiltinBundle;
+      const bundle = JSON.parse(fs.readFileSync(path.join(bundles, file), 'utf8')) as BuiltinBundle;
       const version = bundleVersion(bundle);
       if (state[bundle.name] === version) continue;
       const installed = bundle.name in state;

@@ -10,8 +10,31 @@
       // the last startup made begin, all at once, and answer the app's own calls.
       // A play-test's sandbox goes through its own fetch guard instead.
       if (!new URLSearchParams(location.search).has('mytavern-sandbox')) (function () {
-        var KEY = 'mytavern:startupRequests', nativeFetch = window.fetch, early = new Map(), seen = new Set(), recording = true;
-        var list = ['/api/bootstrap'];
+        var nativeFetch = window.fetch, early = new Map(), seen = new Set(), recording = true;
+        // with accounts, each user's lists are its own (account.ts userKey); the page has not asked the server who
+        // is signed in yet, so it starts with the lists of the user this browser had last, and the app tells it
+        // the real one (account below) before anything is recorded
+        var keys = function (handle) {
+          var own = handle && handle !== 'default-user' ? '@' + handle : '';
+          return ['mytavern:startupRequests' + own, 'mytavern:startupModules' + own];
+        };
+        var started = null;
+        try { started = localStorage.getItem('mytavern:user'); } catch (e) {}
+        var KEY = keys(started)[0], MODULES = keys(started)[1];
+        // the extensions' scripts and stylesheets and the ST modules they import, as the last startup loaded them:
+        // asked for now, together, instead of one round trip after another as each import is reached. A preload
+        // only downloads; the extensions still run in their order, when the app loads them
+        try { performance.setResourceTimingBufferSize(1000); } catch (e) {}
+        try {
+          JSON.parse(localStorage.getItem(MODULES) || '[]').forEach(function (href) {
+            var link = document.createElement('link');
+            if (/\.css$/.test(href)) { link.rel = 'preload'; link.as = 'style'; } else link.rel = 'modulepreload';
+            link.href = href;
+            document.head.appendChild(link);
+          });
+        } catch (e) {}
+        // the presets download alongside the bootstrap; the first screen waits only for the bootstrap
+        var list = ['/api/bootstrap', '/api/preset-data'];
         try { list = list.concat(JSON.parse(localStorage.getItem(KEY) || '[]')); } catch (e) {}
         new Set(list).forEach(function (key) {
           early.set(key, nativeFetch.call(window, key, { cache: 'no-cache' }).catch(function () { return null; }));
@@ -20,21 +43,51 @@
           var self = this, args = arguments, isRequest = input instanceof Request, url;
           try { url = new URL(isRequest ? input.url : String(input), location.href); } catch (e) { return nativeFetch.apply(self, args); }
           if (!recording || url.origin !== location.origin || (url.pathname.indexOf('/api/') !== 0 && url.pathname !== '/version')) return nativeFetch.apply(self, args);
-          // something changes on the server: what was fetched before it may be out of date
-          if (String((init && init.method) || (isRequest ? input.method : 'GET')).toUpperCase() !== 'GET') { early.clear(); return nativeFetch.apply(self, args); }
+          if (String((init && init.method) || (isRequest ? input.method : 'GET')).toUpperCase() !== 'GET') {
+            // something changes on the server: what was fetched before it may be out of date. Not so the cards'
+            // batch, a read that is a POST only to name many cards (st/data.ts readCharacters)
+            if (url.pathname !== '/api/characters/batch') early.clear();
+            return nativeFetch.apply(self, args);
+          }
           var key = url.pathname + url.search, hit = early.get(key);
           early.delete(key);
           return (hit ? hit.then(function (r) { return r && r.ok ? r : nativeFetch.apply(self, args); }) : nativeFetch.apply(self, args)).then(function (r) {
-            if (r.ok && /json/i.test(r.headers.get('content-type') || '') && key.indexOf('/api/tokenizers/') !== 0) seen.add(key);
+            // not the cards: the app reads them after the first screen and the extensions (a changed one can be MB)
+            if (r.ok && /json/i.test(r.headers.get('content-type') || '') && key.indexOf('/api/tokenizers/') !== 0 && key.indexOf('/api/characters/') !== 0) seen.add(key);
             return r;
           });
         };
         window.__mtEarly = {
+          // the bootstrap names the user: another than the lists were for drops what was started for the other
+          // (its requests went out with this page's session, but for the other user's chats and extensions)
+          account: function (handle, enabled) {
+            var mine = enabled ? handle : null;
+            if (mine === started || (!mine && !started)) return;
+            early.forEach(function (_, key) { if (key !== '/api/bootstrap' && key !== '/api/preset-data') early.delete(key); });
+            KEY = keys(mine)[0];
+            MODULES = keys(mine)[1];
+            started = mine;
+          },
           done: function () {
             if (!recording) return;
             recording = false;
             early.clear();
             try { localStorage.setItem(KEY, JSON.stringify(Array.from(seen).slice(0, 40))); } catch (e) {}
+            try {
+              var modules = new Set();
+              performance.getEntriesByType('resource').forEach(function (entry) {
+                // a file an extension's update removed (its old list preloaded it): listed again, it would never leave
+                if (entry.responseStatus >= 400) return;
+                var url = new URL(entry.name);
+                if (url.origin === location.origin && !url.search && /^\/(lib\.js|script\.js|scripts\/.+\.(m?js|css))$/.test(url.pathname)) modules.add(url.pathname);
+              });
+              var listed = JSON.stringify(Array.from(modules).sort().slice(0, 300));
+              // and for a browser that opens the app for the first time (the bootstrap hands it the server's list)
+              if (modules.size && listed !== localStorage.getItem(MODULES)) {
+                nativeFetch.call(window, '/api/startup-modules', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: listed }).catch(function () {});
+              }
+              localStorage.setItem(MODULES, listed);
+            } catch (e) {}
           },
         };
       })();
@@ -68,13 +121,13 @@
       </div>
       <div id="advanced-formatting-button" class="drawer">
         <div class="drawer-toggle">
-          <div class="drawer-icon fa-solid fa-font fa-fw closedIcon" title="高级格式化设置" aria-label="高级格式化设置"></div>
+          <div class="drawer-icon fa-solid fa-font fa-fw closedIcon" title="Advanced Formatting" data-i18n="[title]Advanced Formatting;[aria-label]Advanced Formatting" aria-label="Advanced Formatting"></div>
         </div>
         <div id="AdvancedFormatting" class="drawer-content closedDrawer"><div id="mt-formatting"></div></div>
       </div>
       <div id="agent-settings-button" class="drawer">
         <div class="drawer-toggle">
-          <div class="drawer-icon fa-solid fa-screwdriver-wrench fa-fw closedIcon" title="智能体" aria-label="智能体"></div>
+          <div class="drawer-icon fa-solid fa-screwdriver-wrench fa-fw closedIcon" title="Agent" data-i18n="[title]Agent;[aria-label]Agent" aria-label="Agent"></div>
         </div>
         <div id="AgentSettings" class="drawer-content closedDrawer"><div id="mt-agent"></div></div>
       </div>
@@ -139,6 +192,9 @@
           <div id="mt-characters" class="flex-container flexFlowColumn height100p"></div>
         </nav>
       </div>
+      <div id="mt-workbench-button" class="drawer">
+        <div class="drawer-icon fa-solid fa-code fa-fw closedIcon interactable" title="Workbench" role="button" tabindex="0"></div>
+      </div>
     </div>
 
     <div id="movingDivs"></div>
@@ -177,7 +233,7 @@
         <a id="option_new_bookmark"><i class="fa-lg fa-solid fa-flag"></i><span data-i18n="Save checkpoint">Save checkpoint</span></a>
         <hr />
         <a id="option_start_new_chat"><i class="fa-lg fa-solid fa-comments"></i><span data-i18n="Start new chat">Start new chat</span></a>
-        <a id="option_temp_chat"><i class="fa-lg fa-solid fa-comment-dots"></i><span>临时聊天</span></a>
+        <a id="option_temp_chat"><i class="fa-lg fa-solid fa-comment-dots"></i><span data-i18n="Temporary Chat">Temporary Chat</span></a>
         <a id="option_close_chat"><i class="fa-lg fa-solid fa-times"></i><span data-i18n="Close chat">Close chat</span></a>
         <a id="option_select_chat"><i class="fa-lg fa-solid fa-address-book"></i><span data-i18n="Manage chat files">Manage chat files</span></a>
         <hr />
@@ -204,6 +260,72 @@
       <div id="dice_wand_container" class="extension_container"></div>
       <div id="objective_wand_container" class="extension_container"></div>
       <div id="translate_wand_container" class="extension_container"></div>
+    </div>
+
+    <!--
+      ST's character form (index.html #form_create): extensions fill it and post it to /api/characters/edit
+      (Tavern Helper binds a card's world book that way). It holds the card ST's select_selected_character
+      last put in it, the open one unless an extension chose another; ./st/character-form.ts fills it.
+      The editor myTavern shows is its own form.
+    -->
+    <form id="form_create" action="javascript:void(null);" method="post" enctype="multipart/form-data" actiontype="editcharacter" hidden>
+      <input name="ch_name" type="hidden" />
+      <input hidden type="file" id="add_avatar_button" name="avatar" accept="image/*" />
+      <input type="hidden" id="fav_checkbox" name="fav" />
+      <input type="submit" id="create_button" name="create_button" value="Save" />
+      <textarea name="description"></textarea>
+      <textarea name="first_mes"></textarea>
+      <input id="character_json_data" name="json_data" type="hidden" />
+      <input id="avatar_url_pole" name="avatar_url" type="hidden" />
+      <input id="selected_chat_pole" name="chat" type="hidden" />
+      <input id="create_date_pole" name="create_date" type="hidden" />
+      <input id="last_mes_pole" name="last_mes" type="hidden" />
+      <input id="character_world" name="world" type="hidden" />
+      <textarea name="system_prompt"></textarea>
+      <textarea name="post_history_instructions"></textarea>
+      <textarea name="creator"></textarea>
+      <textarea name="character_version"></textarea>
+      <textarea name="creator_notes"></textarea>
+      <textarea name="tags"></textarea>
+      <textarea name="personality"></textarea>
+      <textarea name="scenario"></textarea>
+      <textarea name="depth_prompt_prompt"></textarea>
+      <input name="depth_prompt_depth" type="number" />
+      <select name="depth_prompt_role">
+        <option value="system">system</option>
+        <option value="user">user</option>
+        <option value="assistant">assistant</option>
+      </select>
+      <input name="talkativeness" type="range" min="0" max="1" step="0.05" value="0.5" />
+      <textarea name="mes_example"></textarea>
+      <div class="open_alternate_greetings"></div>
+      <select><option id="set_character_world"></option></select>
+    </form>
+
+    <!--
+      ST's world info settings and Author's Note controls, which extensions set and then trigger (Tavern Helper's
+      setLorebookSettings, its generate reading the chat's note). ./st/st-controls.ts keeps them on myTavern's
+      settings and the chat's note; the panels myTavern shows are its own.
+    -->
+    <div id="mt_st_controls" hidden>
+      <input type="range" id="world_info_depth" name="world_info_depth" min="0" max="1000" step="1" />
+      <input type="range" id="world_info_budget" name="world_info_budget" min="1" max="100" step="1" />
+      <input type="range" id="world_info_budget_cap" name="world_info_budget_cap" min="0" max="65536" step="1" />
+      <input type="range" id="world_info_min_activations" name="world_info_min_activations" min="0" max="100" step="1" />
+      <input type="range" id="world_info_min_activations_depth_max" name="volume" min="0" max="100" step="1" />
+      <input type="range" id="world_info_max_recursion_steps" name="world_info_max_recursion_steps" min="0" max="10" step="1" />
+      <select id="world_info_character_strategy">
+        <option value="0">Sorted Evenly</option>
+        <option value="1">Character Lore First</option>
+        <option value="2">Global Lore First</option>
+      </select>
+      <input id="world_info_include_names" type="checkbox" />
+      <input id="world_info_recursive" type="checkbox" />
+      <input id="world_info_case_sensitive" type="checkbox" />
+      <input id="world_info_match_whole_words" type="checkbox" />
+      <input id="world_info_use_group_scoring" type="checkbox" />
+      <input id="world_info_overflow_alert" type="checkbox" />
+      <textarea id="extension_floating_prompt"></textarea>
     </div>
 
     <div id="mt-react"></div>

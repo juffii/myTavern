@@ -47,7 +47,6 @@ function tabSettings(s: Record<string, any>): Record<string, any> {
     presetName: TAB!.preset || s.presetName,
     activeProfile: TAB!.connection || s.activeProfile,
     globalLorebooks: TAB!.worldbooks,
-    permissionMode: 'allow',
     allowedRegex: [...new Set([...(s.allowedRegex ?? []), avatar])],
     extensionSettings: ext,
     powerUser: { ...(s.powerUser ?? {}), auto_load_chat: false },

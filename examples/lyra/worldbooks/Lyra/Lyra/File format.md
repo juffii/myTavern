@@ -20,13 +20,13 @@ worldbooks/<book>/[<folder>/…/]<entry>.<type>
 presets/<preset>/
   parameters.yaml
   <prompt>.txt              in the preset's order
-workspace/…                 plain files (Lyra/Shell and workspace.md)
+D:/…, /home/…               files on disk, by absolute path; relative paths from the working directory (Lyra/Files and commands.md)
 ```
 - A new character: write characters/<name>/character.yaml. worldbook names the bound book; a name that does not exist creates an empty book.
 - A new worldbook: write an entry into worldbooks/<new book>/. A folder exists while it holds entries; Move moves entries and whole folders.
 - A new preset: write presets/<new>/parameters.yaml; with copy_from: <preset> it starts as a copy of that preset, else with only the markers.
 - Whole character cards, worldbooks and presets cannot be deleted with the tools; parameters.yaml and markers cannot be deleted either.
-- An entry's extension is its type: .txt (plain, left off the title), .md, .json, .yaml, .html, .xml; .png, .jpg, .webp, .gif are picture entries (Usage/World Info/Folders, entry types and images.md). A picture entry's file is its caption and settings; writing it keeps the picture. Move from workspace/ to worldbooks/<book>/<name>.png makes a picture entry.
+- An entry's extension is its type: .txt (plain, left off the title), .md, .json, .yaml, .html, .xml; .png, .jpg, .webp, .gif are picture entries (Usage/World Info/Folders, entry types and images.md). A picture entry's file is its caption and settings; writing it keeps the picture. Move of a picture on disk to worldbooks/<book>/<name>.png makes a picture entry.
 
 ## Settings blocks
 Entries, regexes, scripts and preset prompts are a settings block between two --- lines, then the body. Only the first block counts, so a body may start with ---. The block is required, empty or not.

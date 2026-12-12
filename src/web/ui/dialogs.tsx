@@ -1,13 +1,14 @@
 /** Modal dialogs opened from the options menu: chat file manager and the chat's author's note. */
 import { useEffect, useState } from 'react';
 import { parseChatJsonl, serializeChatJsonl, newChatFileName } from '@core/st/chat';
-import { st, chatMetadata } from '../st/state';
+import { st, chatMetadata, name1 } from '../st/state';
 import { download } from '../st/util';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from '../st/popup';
 import { api } from '../api';
 import { useApp, openChat, openGroupChat, openTemporaryChat, isTemporaryChat, newChat, deleteChat, renameChat, notify } from '../store';
 import { Modal, Range, Select } from './kit';
 import { AuthorNoteDefaults } from './author-note-defaults';
+import { openFolder, pickFolder } from './folders';
 import { t } from '../i18n';
 
 function TemporaryChatManager({ onClose }: { onClose: () => void }) {
@@ -43,6 +44,8 @@ function ChatManager({ onClose }: { onClose: () => void }) {
   const chats = useApp(s => s.chats);
   const session = useApp(s => s.session);
   const [query, setQuery] = useState('');
+  // '' every chat, '-' those without a folder, else one working directory
+  const [folder, setFolder] = useState('');
   const avatar = st.character?.avatar;
   const groupId = st.groupId;
   useEffect(() => {
@@ -56,7 +59,16 @@ function ChatManager({ onClose }: { onClose: () => void }) {
       </Modal>
     );
   }
-  const shown = [...chats].sort((a, b) => b.lastDate - a.lastDate).filter(c => !query || c.file.toLowerCase().includes(query.toLowerCase()) || c.lastMessage?.toLowerCase().includes(query.toLowerCase()));
+  const folders = [...new Set(chats.map(c => c.cwd).filter((d): d is string => !!d))].sort();
+  const shown = [...chats].sort((a, b) => b.lastDate - a.lastDate)
+    .filter(c => !folder || (folder === '-' ? !c.cwd : c.cwd === folder))
+    .filter(c => !query || c.file.toLowerCase().includes(query.toLowerCase()) || c.lastMessage?.toLowerCase().includes(query.toLowerCase()));
+  const newInFolder = async () => {
+    const dir = await pickFolder({ title: t('New chat in a folder'), action: t('Open this folder') });
+    if (!dir) return;
+    await openFolder(dir);
+    onClose();
+  };
   const rename = async (file: string) => {
     const name = await callGenericPopup(t('New chat file name:'), POPUP_TYPE.INPUT, file);
     if (!name || typeof name !== 'string' || name === file) return;
@@ -70,6 +82,44 @@ function ChatManager({ onClose }: { onClose: () => void }) {
     if ((await callGenericPopup(t`Delete the chat "${file}"? This cannot be undone.`, POPUP_TYPE.CONFIRM)) !== POPUP_RESULT.AFFIRMATIVE) return;
     await deleteChat(file);
   };
+  // ST's #chat_import_file: SillyTavern's .jsonl chats (Chub's too) and other frontends' .json ones, as new chats
+  const importChats = async (files: File[]) => {
+    const imported: string[] = [];
+    for (const file of files) {
+      const format = file.name.match(/\.(\w+)$/)?.[1]?.toLowerCase() ?? '';
+      if (!['json', 'jsonl'].includes(format)) {
+        notify('warning', t('Only JSON and JSONL files are supported for chat imports.'));
+        continue;
+      }
+      if (groupId && format === 'json') {
+        notify('warning', t("Only SillyTavern's own format is supported for group chat imports. Sorry!"));
+        continue;
+      }
+      const form = new FormData();
+      form.set('file_type', format);
+      form.set('avatar', file);
+      form.set('user_name', name1());
+      try {
+        if (groupId) {
+          const { res } = await api.importGroupChat(form);
+          const group = st.groups.find(g => g.id === groupId);
+          if (res && group) {
+            group.chats.push(res);
+            await api.saveGroup(group);
+            imported.push(res);
+          }
+        } else {
+          form.set('avatar_url', avatar!);
+          form.set('character_name', st.character?.name ?? '');
+          imported.push(...((await api.importChat(form)).fileNames ?? []));
+        }
+      } catch (err) {
+        notify('error', `${file.name}: ${(err as Error).message}`);
+      }
+    }
+    if (imported.length) notify('success', t`Successfully imported ${imported.length} chat(s).`);
+    useApp.setState({ chats: groupId ? await api.groupChats(groupId) : await api.chats(avatar!) });
+  };
   const exportChat = (file: string, format: 'jsonl' | 'txt') => {
     const a = document.createElement('a');
     a.href = groupId ? api.groupChatExportUrl(groupId, file, format) : api.chatExportUrl(avatar!, file, format);
@@ -81,10 +131,28 @@ function ChatManager({ onClose }: { onClose: () => void }) {
       <div className="flex-container flexFlowColumn">
         <div className="flex-container alignItemsCenter">
           <input className="text_pole flex1" type="search" placeholder={t('Search…')} value={query} onChange={e => setQuery(e.target.value)} />
+          {folders.length ? (
+            <select className="text_pole mt-chat-folder-filter" aria-label={t('Working directory')} title={t('Working directory')} value={folder} onChange={e => setFolder(e.target.value)}>
+              <option value="">{t('All folders')}</option>
+              <option value="-">{t('No folder')}</option>
+              {folders.map(d => <option key={d} value={d}>{d}</option>)}
+            </select>
+          ) : null}
           <div className="menu_button menu_button_icon" onClick={() => void newChat().then(onClose)}>
             <i className="fa-solid fa-plus"></i>
             <span>{t('New Chat')}</span>
           </div>
+          {!groupId ? (
+            <div className="menu_button menu_button_icon" title={t('A new chat whose AI tools work in a folder of this computer')} onClick={() => void newInFolder()}>
+              <i className="fa-solid fa-folder-open"></i>
+              <span>{t('New chat in folder…')}</span>
+            </div>
+          ) : null}
+          <label id="chat_import_button" className="menu_button menu_button_icon">
+            <i className="fa-solid fa-file-import"></i>
+            <span>{t('Import Chat')}</span>
+            <input type="file" id="chat_import_file" accept=".json, .jsonl" multiple hidden onChange={e => { const files = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ''; void importChats(files); }} />
+          </label>
         </div>
         <div id="select_chat_div">
           {shown.map(c => (
@@ -100,6 +168,7 @@ function ChatManager({ onClose }: { onClose: () => void }) {
                   <small className="chat_messages_num">
                     {t`${c.messageCount} messages`} · {c.lastDate ? new Date(c.lastDate).toLocaleString() : ''} · {(c.size / 1024).toFixed(1)} KB
                   </small>
+                  {c.cwd ? <small className="mt-chat-folder mt-ellipsis" title={c.cwd}><i className="fa-solid fa-folder"></i> {c.cwd}</small> : null}
                   <div className="select_chat_block_mes">{(c.lastMessage ?? '').slice(0, 160)}</div>
                 </div>
               </div>

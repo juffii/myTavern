@@ -66,7 +66,7 @@ function SourceOptions({ s, set }: { s: VectorSettings; set: (c: Partial<VectorS
   return (
     <>
       {s.source === 'transformers' ? (
-        <small className="mt-hint">{t('Computes embeddings on the server with transformers.js from the local SillyTavern install; the model comes from ST\'s config.yaml (extensions.models.embedding) and is downloaded on first use.')}</small>
+        <small className="mt-hint">{t('Computes embeddings on the server with transformers.js. The model is Xenova/all-mpnet-base-v2, downloaded on first use.')}</small>
       ) : null}
       {s.source === 'custom' ? (
         <Field label={t('API URL')} hint={t('An OpenAI-compatible /v1 URL; requests go to {URL}/embeddings')}>

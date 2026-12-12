@@ -13,6 +13,7 @@ import { DEFAULT_BILLING, findModelPrice, type BillingDefault, type BillingMode,
 import { shownModel, type UsageRecord } from '@core/context/usage';
 import { NumberInput, Section, Switch, fmtPrice, fmtTime, useContextManager } from './context-kit';
 import { t } from '../i18n';
+import { isAdminUser } from '../account';
 
 const MODES: Array<{ value: BillingMode; label: string; hint: string }> = [
   { value: 'response', label: 'Returned model', hint: 'Priced by the model the provider says it used (more accurate with routing and aliases)' },
@@ -54,7 +55,8 @@ async function persist(change: (p: PricingFile) => PricingFile, done?: string): 
 
 // ---- billing defaults ---------------------------------------------------------------------------------
 
-function BillingDefaults({ pricing }: { pricing: PricingFile }) {
+/** `readOnly`: the price file is the server's, which only an admin may write (the others see it as it is). */
+function BillingDefaults({ pricing, readOnly }: { pricing: PricingFile; readOnly: boolean }) {
   const profiles = (st.settings?.profiles ?? []).filter(p => !p.draft);
   const initial = () => ({ currency: pricing.currency, rate: pricing.rate, defaults: Object.fromEntries(profiles.map(p => [p.id, pricing.defaults[p.id] ?? DEFAULT_BILLING])) as Record<string, BillingDefault> });
   const [draft, setDraft] = useState(initial);
@@ -71,10 +73,10 @@ function BillingDefaults({ pricing }: { pricing: PricingFile }) {
     return { ...p, currency: draft.currency || '$', rate: draft.rate || 1, defaults };
   }, t('Billing defaults saved'));
   return (
-    <Section title={t('Billing defaults')} sub={t('The default multiplier and billing mode for each connection. The multiplier is for relays and the like that bill the official price times a factor.')} actions={
+    <Section title={t('Billing defaults')} sub={t('The default multiplier and billing mode for each connection. The multiplier is for relays and the like that bill the official price times a factor.')} actions={readOnly ? undefined :
       <button type="button" className={`menu_button mt-ctx-primary ${dirty ? '' : 'disabled'}`} disabled={!dirty} onClick={save}>{t('Save')}</button>
     }>
-      <div className="mt-ctx-table-wrap">
+      <fieldset className="mt-ctx-table-wrap mt-ctx-fieldset" disabled={readOnly}>
         <table className="mt-ctx-table mt-ctx-form-table">
           <thead><tr><th>{t('Connection')}</th><th>{t('Default multiplier')}</th><th>{t('Billing mode')}</th></tr></thead>
           <tbody>
@@ -96,14 +98,14 @@ function BillingDefaults({ pricing }: { pricing: PricingFile }) {
             </tr>
           </tbody>
         </table>
-      </div>
+      </fieldset>
     </Section>
   );
 }
 
 // ---- models.dev sync -------------------------------------------------------------------------------------
 
-function SyncCard({ pricing, onPick }: { pricing: PricingFile; onPick: () => void }) {
+function SyncCard({ pricing, onPick, readOnly }: { pricing: PricingFile; onPick: () => void; readOnly: boolean }) {
   const [busy, setBusy] = useState('');
   const run = async (label: string, action: () => Promise<void>) => {
     setBusy(label);
@@ -121,23 +123,25 @@ function SyncCard({ pricing, onPick }: { pricing: PricingFile; onPick: () => voi
   });
   return (
     <Section title={t('Sync models.dev pricing automatically')} sub={t('When on, myTavern fetches the latest prices of the selected models at startup and every day, and saves them to the local pricing file.')} className="mt-ctx-sync" actions={
-      <Switch label={pricing.sync.auto ? t('On') : t('Off')} checked={pricing.sync.auto} onChange={v => void persist(p => ({ ...p, sync: { ...p.sync, auto: v } }))} />
+      <Switch label={pricing.sync.auto ? t('On') : t('Off')} checked={pricing.sync.auto} disabled={readOnly} onChange={v => void persist(p => ({ ...p, sync: { ...p.sync, auto: v } }))} />
     }>
       <div className="mt-ctx-sync-info">
         <small className="mt-faint">{t`Last sync: ${pricing.sync.lastSync ? fmtTime(pricing.sync.lastSync, true) : t('never synced')}`}</small>
-        <span className="mt-ctx-inline"><small className="mt-faint">{t('Common models:')}</small><Switch label={pricing.sync.common ? t('On') : t('Off')} checked={pricing.sync.common} title={t('When syncing, add models.dev prices for models used in the last 30 days that have no pricing yet')} onChange={v => void persist(p => ({ ...p, sync: { ...p.sync, common: v } }))} /></span>
+        <span className="mt-ctx-inline"><small className="mt-faint">{t('Common models:')}</small><Switch label={pricing.sync.common ? t('On') : t('Off')} checked={pricing.sync.common} disabled={readOnly} title={t('When syncing, add models.dev prices for models used in the last 30 days that have no pricing yet')} onChange={v => void persist(p => ({ ...p, sync: { ...p.sync, common: v } }))} /></span>
       </div>
       {pricing.sync.lastError ? <small className="mt-err">{t`Last sync failed: ${pricing.sync.lastError}`}</small> : null}
-      <div className="mt-ctx-filepath">
-        <small className="mt-faint">{t('Local pricing file')}</small>
-        <code>{pricingStore.path}</code>
-      </div>
-      <div className="mt-ctx-sync-actions">
+      {pricingStore.path ? (
+        <div className="mt-ctx-filepath">
+          <small className="mt-faint">{t('Local pricing file')}</small>
+          <code>{pricingStore.path}</code>
+        </div>
+      ) : null}
+      {readOnly ? null : <div className="mt-ctx-sync-actions">
         <button type="button" className="menu_button menu_button_icon" onClick={() => void api.openPricingFolder().catch(err => notify('error', (err as Error).message))}><i className="fa-regular fa-folder-open"></i><span>{t('Open folder')}</span></button>
         <button type="button" className={`menu_button menu_button_icon ${busy ? 'disabled' : ''}`} onClick={() => !busy && void reload()}><i className={`fa-solid fa-rotate ${busy === 'reload' ? 'fa-spin' : ''}`}></i><span>{t('Reload file')}</span></button>
         <button type="button" className="menu_button menu_button_icon" onClick={onPick}><i className="fa-solid fa-sliders"></i><span>{t('Select models')}</span></button>
         <button type="button" className={`menu_button menu_button_icon mt-ctx-primary ${busy ? 'disabled' : ''}`} onClick={() => !busy && void sync()}><i className={`fa-solid fa-arrows-rotate ${busy === 'sync' ? 'fa-spin' : ''}`}></i><span>{t('Sync now')}</span></button>
-      </div>
+      </div>}
     </Section>
   );
 }
@@ -294,14 +298,16 @@ export function PricingTab({ records }: { records: UsageRecord[] }) {
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / size) - 1));
   const visible = filtered.slice(currentPage * size, (currentPage + 1) * size);
   const providers = [...new Set(pricing.models.map(priceProvider))];
+  const readOnly = !isAdminUser();
   const remove = async (row: ModelPrice) => {
     if (await confirmPopup(t`Delete the price of "${row.name || row.id}"?`)) void persist(p => ({ ...p, models: p.models.filter(m => m.id !== row.id) }));
   };
   return (
     <>
-      <BillingDefaults pricing={pricing} />
-      <SyncCard pricing={pricing} onPick={() => setPicking('')} />
-      <Section title={t('Token cost per model (per million)')} sub={t`${pricing.models.length} models · USD`} actions={
+      {readOnly ? <div className="info-block info" id="mt-pricing-admins-only">{t('The model prices are the server\'s, the same for every user: only an admin may change them.')}</div> : null}
+      <BillingDefaults pricing={pricing} readOnly={readOnly} />
+      <SyncCard pricing={pricing} onPick={() => setPicking('')} readOnly={readOnly} />
+      <Section title={t('Token cost per model (per million)')} sub={t`${pricing.models.length} models · USD`} actions={readOnly ? undefined :
         <>
           <button type="button" className="menu_button menu_button_icon" onClick={() => setPicking('')}><i className="fa-solid fa-list-check"></i><span>{t('Add from catalog')}</span></button>
           <button type="button" className="menu_button menu_button_icon mt-ctx-primary" onClick={() => setEditing(null)}><i className="fa-solid fa-plus"></i><span>{t('Add manually')}</span></button>
@@ -310,7 +316,7 @@ export function PricingTab({ records }: { records: UsageRecord[] }) {
         {unpriced.length ? (
           <div className="info-block warning mt-ctx-unpriced">
             <span>{t('Models used without pricing:')}</span>
-            {unpriced.slice(0, 8).map(m => <button key={m} type="button" className="mt-ctx-chip" title={t('Look up on models.dev')} onClick={() => setPicking(m.replace(/^.*\//, ''))}>{m}</button>)}
+            {unpriced.slice(0, 8).map(m => <button key={m} type="button" className="mt-ctx-chip" title={readOnly ? undefined : t('Look up on models.dev')} disabled={readOnly} onClick={() => setPicking(m.replace(/^.*\//, ''))}>{m}</button>)}
           </div>
         ) : null}
         <div className="mt-ctx-filters">
@@ -333,8 +339,10 @@ export function PricingTab({ records }: { records: UsageRecord[] }) {
                   <td className="mt-ctx-num">{fmtPrice(m.cacheRead)}</td>
                   <td className="mt-ctx-num">{fmtPrice(m.cacheWrite)}</td>
                   <td className="mt-ctx-num mt-ctx-nowrap">
-                    <button type="button" className="mt-ctx-icon" title={t('Edit')} aria-label={t`Edit ${m.id}`} onClick={() => setEditing(m)}><i className="fa-solid fa-pen"></i></button>
-                    <button type="button" className="mt-ctx-icon mt-err" title={t('Delete')} aria-label={t`Delete ${m.id}`} onClick={() => void remove(m)}><i className="fa-regular fa-trash-can"></i></button>
+                    {readOnly ? null : <>
+                      <button type="button" className="mt-ctx-icon" title={t('Edit')} aria-label={t`Edit ${m.id}`} onClick={() => setEditing(m)}><i className="fa-solid fa-pen"></i></button>
+                      <button type="button" className="mt-ctx-icon mt-err" title={t('Delete')} aria-label={t`Delete ${m.id}`} onClick={() => void remove(m)}><i className="fa-regular fa-trash-can"></i></button>
+                    </>}
                   </td>
                 </tr>
               ))}

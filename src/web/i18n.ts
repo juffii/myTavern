@@ -11,8 +11,11 @@ let lang = 'en';
 /** the languages besides English: those myTavern has its own strings for */
 export const LANGUAGES: Array<{ lang: string; display: string }> = languages;
 const stLocales = import.meta.glob<Record<string, string>>('./locales/*-*.json', { import: 'default' });
-/** myTavern's own strings (src/web/strings/<lang>.json) for UI that ST has no locale key for; ST's text wins. */
-const own = import.meta.glob<Record<string, string>>('./strings/*.json', { eager: true, import: 'default' });
+/**
+ * myTavern's own strings (src/web/strings/<lang>.json) for UI that ST has no locale key for; ST's text wins.
+ * Loaded with the language's ST file: only the chosen language is downloaded, and English downloads neither.
+ */
+const own = import.meta.glob<Record<string, string>>('./strings/*.json', { import: 'default' });
 
 export async function loadLocale(): Promise<void> {
   let wanted = 'en';
@@ -24,9 +27,10 @@ export async function loadLocale(): Promise<void> {
   try {
     const match = LANGUAGES.find(l => l.lang === wanted) ?? LANGUAGES.find(l => l.lang.split('-')[0] === wanted.split('-')[0]);
     if (!match) return;
-    dict = { ...(await stLocales[`./locales/${match.lang}.json`]()) };
+    const [stStrings, ownStrings] = await Promise.all([stLocales[`./locales/${match.lang}.json`](), own[`./strings/${match.lang}.json`]?.() ?? {}]);
+    dict = { ...stStrings };
     lang = match.lang;
-    for (const [key, value] of Object.entries(own[`./strings/${match.lang}.json`] ?? {})) if (!(key in dict)) dict[key] = value;
+    for (const [key, value] of Object.entries(ownStrings)) if (!(key in dict)) dict[key] = value;
   } catch {
     dict = {};
   }

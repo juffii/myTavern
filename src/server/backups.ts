@@ -1,5 +1,5 @@
 /**
- * Retention for `<dataDir>/backups`: copies older than KEEP_DAYS go, deleted items' included. Files not
+ * Retention for a user's `backups` folder: copies older than KEEP_DAYS go, deleted items' included. Files not
  * named `<name>.<YYYY-MM-DD-HH><ext>` (`before-key-migration` and anything put there by hand) are never touched.
  */
 import fs from 'node:fs';
@@ -40,9 +40,15 @@ export function pruneBackups(root: string, now = Date.now()): string[] {
   return removed;
 }
 
-/** Prune now and once a day. */
-export function startBackupPruning(root: string): void {
-  const run = () => void pruneBackups(root);
+/** Prune now and once a day: `roots` names the backup folders (each user's) at every run. */
+export function startBackupPruning(roots: string | (() => string[] | Promise<string[]>)): void {
+  const run = async () => {
+    try {
+      for (const root of typeof roots === 'string' ? [roots] : await roots()) pruneBackups(root);
+    } catch (err) {
+      console.warn('[backups]', (err as Error).message);
+    }
+  };
   setTimeout(run, 5000).unref?.();
   setInterval(run, DAY).unref?.();
 }

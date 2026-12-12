@@ -28,7 +28,7 @@ const POSITIONS: Array<{ value: string; key: string; label: string }> = [
   { value: '7', key: 'Outlet', label: '➡️ Outlet' },
 ];
 const POSITION_TITLE = '↑Char/↓Char: before/after character definitions\n↑EM/↓EM: before/after example messages\n↑AN/↓AN: before/after the author\'s note\nChat history @D: inserted at a message depth, with a choice of role and lifetime\n➡️ Outlet: only output through the {{outlet::name}} macro';
-const LIFETIME_TITLE = 'Lifetime\nSingle turn (default): added once per turn, kept only until the next user input.\nPersistent: a new copy is added each turn, and every turn\'s copy stays in the chat history.\nTool calls, continues and regenerations in the same turn reuse what was added.\nEntries fetched by tool calls don\'t use the lifetime setting.';
+const LIFETIME_TITLE = 'Lifetime\nSingle turn (default): added once per turn, kept only until the next user input.\nPersistent: added once and kept in the chat history where it was added; not added again while it is still there.\nTool calls, continues and regenerations in the same turn reuse what was added.\nEntries fetched by tool calls don\'t use the lifetime setting.';
 const DEPTH_TITLE = 'The insertion depth counts messages, not turns. 0 = after the last message, 1 = before the last one. The position is fixed when first inserted in a turn, and doesn\'t move with new messages.';
 
 function lifecyclePatch(entry: WorldEntry, value: string): Pick<WorldEntry, 'mytavern'> {

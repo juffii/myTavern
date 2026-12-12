@@ -5,7 +5,7 @@
  */
 import { toSTMessage } from '@core/llm/content';
 import type { PreparedOpenAIMessages } from '@core/session';
-import { promptState as st, powerUser, name1, name2 } from './state';
+import { promptState as st, st as liveState, powerUser, name1, name2 } from './state';
 import { eventSource, event_types } from './bus';
 import { chatCompletionSettings } from './context';
 import { ChatCompletionService } from './chat-completion-service';
@@ -18,14 +18,74 @@ const character_names_behavior = { NONE: -1, DEFAULT: 0, COMPLETION: 1, CONTENT:
 // ---- oai_settings ------------------------------------------------------------------------------------
 
 /**
- * ST's `oai_settings`: one object, whose values follow the selected preset and connection. What a script
- * assigns is kept (Tavern Helper turns `stream_openai` off around a request) until the preset or the
- * connection changes.
+ * The keys of ST's `oai_settings` that a Chat Completion preset file holds, under the file's name where it
+ * differs (ST openai.js settingsToUpdate). The connection ones are myTavern's connection profiles instead.
+ * `stream_openai` is left out: Tavern Helper turns it off around a request and puts back what ST's streaming
+ * checkbox shows, which in myTavern shows the preset, so writing it there would leave streaming off.
+ */
+const PRESET_KEYS: Record<string, string> = {
+  temp_openai: 'temperature', freq_pen_openai: 'frequency_penalty', pres_pen_openai: 'presence_penalty', top_p_openai: 'top_p',
+  top_k_openai: 'top_k', top_a_openai: 'top_a', min_p_openai: 'min_p', repetition_penalty_openai: 'repetition_penalty',
+  ...Object.fromEntries([
+    'max_context_unlocked', 'openai_max_context', 'openai_max_tokens', 'names_behavior', 'send_if_empty', 'impersonation_prompt',
+    'new_chat_prompt', 'new_group_chat_prompt', 'new_example_chat_prompt', 'continue_nudge_prompt', 'bias_preset_selected',
+    'wi_format', 'scenario_format', 'personality_format', 'group_nudge_prompt', 'prompts', 'prompt_order',
+    'assistant_prefill', 'assistant_impersonation', 'use_sysprompt', 'squash_system_messages', 'media_inlining', 'inline_image_quality',
+    'continue_prefill', 'continue_postfix', 'function_calling', 'tool_call_recurse_limit', 'tool_reasoning_mode', 'show_thoughts',
+    'reasoning_effort', 'verbosity', 'enable_web_search', 'seed', 'n', 'request_images', 'request_image_aspect_ratio',
+    'request_image_resolution', 'extensions',
+  ].map(k => [k, k])),
+};
+
+/** The preset in use as last saved, and the save waiting for more changes (after the preset panel's way). */
+let pendingSave: { name: string; preset: any; before: string; timer: ReturnType<typeof setTimeout> } | null = null;
+function flushPresetSave(): void {
+  const pending = pendingSave;
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pendingSave = null;
+  // a value a script set and put back (Tavern Helper turns streaming off around a request) leaves the file as it is
+  if (JSON.stringify(pending.preset) === pending.before) return;
+  void import('./data').then(m => m.savePresetKeepingSettings(pending.name, pending.preset)).catch(err => {
+    console.error('[myTavern] Could not save the preset', err);
+    (window as any).toastr?.error(String((err as Error)?.message ?? err), 'Could not save the preset');
+  });
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', flushPresetSave);
+
+/** A preset value a script set on `oai_settings`: into the preset in use, the open chat, and its file. */
+function editPresetInUse(key: string, value: unknown): void {
+  const preset: any = liveState.preset;
+  if (pendingSave && (pendingSave.preset !== preset || pendingSave.name !== liveState.presetName)) flushPresetSave();
+  const before = pendingSave?.before ?? JSON.stringify(preset);
+  preset[key] = value;
+  if (pendingSave) clearTimeout(pendingSave.timer);
+  pendingSave = { name: liveState.presetName, preset, before, timer: setTimeout(flushPresetSave, 1000) };
+  void import('../store').then(m => m.applyLiveEdits());
+}
+
+/**
+ * ST's `oai_settings`: one object, whose values follow the selected preset and connection. A preset value a
+ * script assigns (Tavern Helper's replacePreset('in_use')) changes the preset in use and is saved to its
+ * file; anything else assigned is kept (a connection setting) until the preset or the connection changes.
+ * In a background chat's prompt hooks every assignment is kept that way, as the preset there is a copy.
  */
 const assigned: Record<string, unknown> = {};
 export const oaiSettings: Record<string, any> = new Proxy({}, {
   get: (_t, key) => (typeof key === 'string' && key in assigned ? assigned[key] : (chatCompletionSettings() as any)[key]),
-  set: (_t, key, value) => { assigned[String(key)] = value; return true; },
+  set: (_t, key, value) => {
+    const presetKey = PRESET_KEYS[String(key)];
+    if (presetKey && liveState.preset && st.preset === liveState.preset) {
+      delete assigned[String(key)];
+      editPresetInUse(presetKey, value);
+    } else if (key === 'stream_openai' && value === (chatCompletionSettings() as any).stream_openai) {
+      // streaming put back as the preset has it
+      delete assigned[key];
+    } else {
+      assigned[String(key)] = value;
+    }
+    return true;
+  },
   deleteProperty: (_t, key) => { delete assigned[String(key)]; return true; },
   has: (_t, key) => (typeof key === 'string' && key in assigned) || key in chatCompletionSettings(),
   ownKeys: () => [...new Set([...Object.keys(chatCompletionSettings()), ...Object.keys(assigned)])],

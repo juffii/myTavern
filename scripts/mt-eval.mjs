@@ -7,6 +7,7 @@
  * character scripts, EJS and the prompt assembly only exist in the page; Lyra uses her Eval tool instead.
  *
  *   mt-eval [options] <file.js>          mt-eval [options] -e '<code>'
+ *   mt-eval --url <folder|file|port|URL> [options] -e '<code>'
  *
  * The code is the body of an async function with
  *   ctx      SillyTavern.getContext()          TH       the Tavern Helper functions (when it is installed)
@@ -14,6 +15,11 @@
  *            request); start opens a new chat; variables are merged in by scope: { global, chat, message }
  *   print    print(...values): a line of output
  * and `return` prints its value (JSON for objects). Page globals (EjsTemplate, document…) are there too.
+ *
+ * With --url, the page is a preview instead (src/server/preview.ts): a folder or HTML file of this computer
+ * (relative to where mt-eval runs), a port of this computer (5173) or a URL of it (http://localhost:5173/),
+ * served by myTavern under /preview/. The code then has `preview` (the preview agent's run, click, key,
+ * type, wait, waitFor) and print; what the page logged, threw and failed to load is printed to stderr.
  *
  * Options:
  *   --session <name>       keep the page open between runs: the first run with a name opens it, later runs
@@ -30,8 +36,8 @@
  *   --shot <file.png>      screenshot after the code runs: the page, or --selector's first element
  *   --selector <css>       e.g. '#chat .mes:last-child iframe'
  *   --timeout <seconds>    for the whole run (default 120)
- * Needs MYTAVERN_URL (and MYTAVERN_AUTH when myTavern has a password), set for shell commands, and
- * Chrome or Edge (MYTAVERN_BROWSER to name another Chromium).
+ * Needs MYTAVERN_URL (and MYTAVERN_TOKEN with user accounts, MYTAVERN_AUTH when myTavern has a password),
+ * set for shell commands, and Chrome or Edge (MYTAVERN_BROWSER to name another Chromium).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,7 +48,7 @@ import { fileURLToPath } from 'node:url';
 
 const IDLE_MS = 15 * 60_000;
 const SELF = fileURLToPath(import.meta.url);
-const sessionDir = path.join(process.env.MYTAVERN_WORKSPACE || path.join(os.tmpdir(), 'mytavern'), '.lyra', 'mt-eval');
+const sessionDir = path.join(process.env.MYTAVERN_DATA || path.join(os.tmpdir(), 'mytavern'), 'mt-eval');
 const sessionFile = name => path.join(sessionDir, `${name.replace(/[^\w.-]/g, '_')}.json`);
 const readSession = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -89,7 +95,7 @@ if (process.argv[2] === '--watchdog') {
 }
 
 async function main() {
-  const usage = () => { console.error('usage: mt-eval [--session <name> [--close]] [--character <name>] [--preset <name>] [--connection <name>] [--worldbook <name>]... [--start] [--greeting <n>] [--shot <png> [--selector <css>]] (<file.js> | -e <code>)'); process.exit(2); };
+  const usage = () => { console.error('usage: mt-eval [--session <name> [--close]] [--url <folder|file|port|URL>] [--character <name>] [--preset <name>] [--connection <name>] [--worldbook <name>]... [--start] [--greeting <n>] [--shot <png> [--selector <css>]] (<file.js> | -e <code>)'); process.exit(2); };
   const args = process.argv.slice(2);
   const opt = {};
   let code;
@@ -114,7 +120,22 @@ async function main() {
   const base = (process.env.MYTAVERN_URL || 'http://127.0.0.1:8100').replace(/\/$/, '');
   const [user, ...pass] = (process.env.MYTAVERN_AUTH || '').split(':');
   const auth = user ? { username: user, password: pass.join(':') } : undefined;
-  const headers = auth ? { Authorization: `Basic ${Buffer.from(`${auth.username}:${auth.password}`).toString('base64')}` } : {};
+  // the user's internal token (MYTAVERN_TOKEN, from myTavern's shell): this computer's requests with it are the user's
+  const token = process.env.MYTAVERN_TOKEN || '';
+  const authHeaders = auth ? { Authorization: `Basic ${Buffer.from(`${auth.username}:${auth.password}`).toString('base64')}` } : {};
+  const headers = { ...authHeaders, ...(token ? { 'X-MyTavern-Token': token } : {}) };
+  /** The page's (or context's) requests to myTavern carry the token; requests to other sites never see it. */
+  const sendToken = async target => {
+    if (!token) return;
+    const origin = new URL(base).origin;
+    await target.route(url => url.origin === origin, route => route.continue({ headers: { ...route.request().headers(), 'x-mytavern-token': token } }));
+  };
+  const postJson = async (p, body) => {
+    const res = await fetch(`${base}${p}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`${p}: ${json.error || `${res.status} ${res.statusText}`}`);
+    return json;
+  };
   const getJson = async p => {
     const res = await fetch(`${base}${p}`, { headers });
     if (!res.ok) throw new Error(`${p}: ${res.status} ${res.statusText}`);
@@ -152,6 +173,24 @@ async function main() {
     const params = new URLSearchParams({ 'mytavern-tab': 'mt-eval', avatar, preset, connection, safemode: '1' });
     for (const name of opt.worldbook ?? []) params.append('worldbook', name);
     return { url: `${base}/?${params}`, avatar, preset };
+  }
+
+  /** The address of --url's preview. */
+  async function previewUrl() {
+    const t = String(opt.url).trim();
+    if (t.startsWith('/preview/')) return `${base}${t}`;
+    if (/^\d{1,5}$/.test(t)) return `${base}/preview/port/${t}/`;
+    if (/^https?:\/\//i.test(t)) {
+      const u = new URL(t);
+      if (u.origin === new URL(base).origin) return t;
+      return `${base}/preview/port/${u.port || (u.protocol === 'https:' ? '443' : '80')}${u.pathname}${u.search}${u.hash}`;
+    }
+    const full = path.resolve(t);
+    const stat = fs.statSync(full, { throwIfNoEntry: false });
+    if (!stat) throw new Error(`no such file or folder: ${full}`);
+    const dir = stat.isDirectory() ? full : path.dirname(full);
+    const { url } = await postJson('/api/preview', { dir: dir.replaceAll('\\', '/') });
+    return `${base}${url}${stat.isDirectory() ? '' : encodeURIComponent(path.basename(full))}`;
   }
 
   /** Open the page and wait until it is ready (or myTavern's start-up error). */
@@ -204,9 +243,20 @@ async function main() {
       if (!session) session = await startSession(file);
       browser = await pw.connectOverCDP(`http://127.0.0.1:${session.port}`);
       const context = browser.contexts()[0];
-      page = context.pages().find(p => p.url().includes('mytavern-tab')) ?? context.pages()[0] ?? await context.newPage();
-      if (fresh) {
-        if (auth) await page.setExtraHTTPHeaders(headers);
+      page = context.pages().find(p => p.url().includes(opt.url ? '/preview/' : 'mytavern-tab')) ?? context.pages()[0] ?? await context.newPage();
+      // set at every run: what a run sets goes when it disconnects
+      await sendToken(page);
+      if (opt.url) {
+        if (fresh) {
+          if (auth) await page.setExtraHTTPHeaders(authHeaders);
+          await page.setViewportSize({ width: Number(opt.width) || 1280, height: Number(opt.height) || 900 });
+        }
+        page.on('pageerror', e => console.error(`[page error] ${e.message}`));
+        const url = await previewUrl();
+        if (fresh || page.url() !== url) await page.goto(url, { timeout });
+        fs.writeFileSync(file, JSON.stringify({ ...session, url, ready: true, last: Date.now() }));
+      } else if (fresh) {
+        if (auth) await page.setExtraHTTPHeaders(authHeaders);
         await page.setViewportSize({ width: Number(opt.width) || 1280, height: Number(opt.height) || 900 });
         const { url, avatar } = await playUrl();
         page.on('pageerror', e => console.error(`[page error] ${e.message}`));
@@ -222,12 +272,21 @@ async function main() {
     } else {
       browser = await pw.launch({ executablePath, headless: true });
       const context = await browser.newContext({ viewport: { width: Number(opt.width) || 1280, height: Number(opt.height) || 900 }, ...(auth ? { httpCredentials: auth } : {}) });
+      await sendToken(context);
       page = await context.newPage();
       page.on('pageerror', e => console.error(`[page error] ${e.message}`));
-      const { url, avatar } = await playUrl();
-      await openTabPage(page, url, avatar);
+      if (opt.url) await page.goto(await previewUrl(), { timeout });
+      else {
+        const { url, avatar } = await playUrl();
+        await openTabPage(page, url, avatar);
+      }
     }
-    const result = await page.evaluate(async src => {
+    // a preview: the agent runs the code and keeps the page's logs
+    const result = opt.url ? await page.evaluate(async ([src, ms]) => {
+      if (!window.__mtPreview) return { out: [], error: 'the page has no preview agent (it is not an HTML page of the preview)' };
+      const r = await window.__mtPreview.run(src, ms);
+      return { out: r.printed, value: r.value, error: r.error };
+    }, [code, timeout]) : await page.evaluate(async src => {
       const out = [];
       const show = v => (typeof v === 'string' ? v : (() => { try { return JSON.stringify(v, null, 2); } catch { return String(v); } })());
       const print = (...values) => { out.push(values.map(show).join(' ')); };
@@ -242,6 +301,10 @@ async function main() {
     if (result.out.length) console.log(result.out.join('\n'));
     if (result.value !== undefined) console.log(result.value);
     if (result.error) { console.error(result.error); failed = true; }
+    if (opt.url) {
+      const logs = await page.evaluate(() => window.__mtPreview?.take() ?? []).catch(() => []);
+      for (const l of logs) console.error(`[${l.kind}] ${l.text}`);
+    }
     if (opt.shot) {
       const shot = path.resolve(opt.shot);
       if (opt.selector) await page.locator(opt.selector).first().screenshot({ path: shot });

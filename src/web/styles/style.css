@@ -2634,7 +2634,7 @@ textarea::placeholder {
 }
 
 @media screen and (max-width: 1000px) {
-    #form_create textarea {
+    #mt_form_create textarea {
         flex-grow: 1;
         min-height: 20dvh;
     }
@@ -3412,7 +3412,7 @@ input[type=search]:focus::-webkit-search-cancel-button {
 }
 
 
-#form_create {
+#mt_form_create {
     display: flex;
     flex-direction: column;
     height: 100%;

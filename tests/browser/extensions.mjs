@@ -12,8 +12,8 @@ import { cleanupFixture } from './cleanup.mjs';
 fs.mkdirSync(path.resolve('data'), { recursive: true });
 const fixture = fs.mkdtempSync(path.resolve('data/browser-extensions-'));
 const stDir = path.join(fixture, 'st');
-// myTavern's own extension folder; SillyTavern's is never read
-const extensionsDir = path.join(fixture, 'app', 'extensions');
+// the default user's extension folder; SillyTavern's is never read
+const extensionsDir = path.join(fixture, 'app', 'default-user', 'extensions');
 const data = new STData(stDir);
 await data.createCharacter(normalizeCard({ name: 'ExtensionsTest', first_mes: 'Hello.', extensions: { world: 'Templates' } }, 'ExtensionsTest.png'));
 await data.savePreset('Default', { prompts: [{ identifier: 'chatHistory', marker: true }], prompt_order: [{ character_id: 100001, order: [{ identifier: 'chatHistory', enabled: true }] }], openai_max_context: 16000, openai_max_tokens: 1000 });
@@ -43,6 +43,7 @@ const thirdParty = {
     'i18n/strings.json': JSON.stringify({ 'Hello ${0}': 'Hi ${0} (translated)' }),
     'settings.html': '<div id="modern_settings" class="inline-drawer"><b>{{title}}</b></div>',
     'style.css': '#modern_settings { color: rgb(1, 2, 3); }',
+    'standalone.html': '<!doctype html><script type="module">import libs, { lodash, Popper, Readability, hljs } from "/lib.js"; window.__standalone = [typeof lodash.debounce, typeof Popper.createPopper, typeof Readability, !!hljs.getLanguage("gml"), typeof libs.moment];</script>',
     'index.js': String.raw`
       import { eventSource, event_types, saveSettingsDebounced, chat, this_chid, name2, CLIENT_VERSION, sendSystemMessage } from '../../../../script.js';
       import { extension_settings, getContext, renderExtensionTemplateAsync, extensionNames } from '../../../extensions.js';
@@ -53,7 +54,15 @@ const thirdParty = {
       import { power_user } from '../../../power-user.js';
       import { getRegexedString, regex_placement } from '../../regex/engine.js';
       import { t } from '../../../i18n.js';
-      import { lodash } from '../../../../lib.js';
+      import libs, { lodash, DOMPurify, hljs, Handlebars, Popper, Readability, moment, yaml, chevrotain, sha256, initLibraryShims } from '../../../../lib.js';
+      // lib.js hands out the page's own copy of a library the page has, and bundles the ones it lacks
+      window.__modernLibs = {
+        shared: [lodash === window._, DOMPurify === window.DOMPurify, hljs === window.hljs, Handlebars === window.Handlebars, moment === window.moment, yaml === window.YAML, libs.lodash === lodash, libs.showdown === window.showdown],
+        popper: [typeof Popper.createPopper, Popper.createPopper === window.Popper.createPopper],
+        types: [typeof Readability, typeof libs.isProbablyReaderable, typeof chevrotain.CstParser, sha256('a').length, typeof initLibraryShims, typeof libs.Fuse, typeof libs.localforage.getItem, typeof libs.droll.roll, typeof libs.SVGInject, typeof libs.DiffMatchPatch],
+        // a language outside highlight.js's common set, which the page alone does not have
+        languages: [!!hljs.getLanguage('javascript'), !!hljs.getLanguage('gml'), hljs.listLanguages().length > 150],
+      };
       $('#extensions_settings2').append(await renderExtensionTemplateAsync('third-party/ModernExt', 'settings', { title: 'Modern settings' }));
       extension_settings.modernExt ??= { count: 0 };
       extension_settings.modernExt.count++;
@@ -114,7 +123,7 @@ try {
   assert.equal(missing.status, 404);
   assert(!(missing.headers.get('content-type') || '').includes('text/html'));
   await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-    activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', extensionSettings: { variables: { global: {} }, disabledExtensions: ['third-party/OffExt'] },
+    activeProfile: 'mock', presetName: 'Default', extensionSettings: { variables: { global: {} }, disabledExtensions: ['third-party/OffExt'] },
   }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE to an installed Chromium browser');
@@ -135,6 +144,19 @@ try {
   assert.equal(modern.same, true);
   assert.deepEqual(modern.types, ['function', 1, 'function', 36, true, 'object', 'function', 2, 'function', 'function']);
   assert.equal(modern.hello, 'Hi World (translated)');
+  const libs = await page.evaluate(() => window.__modernLibs);
+  assert.deepEqual(libs.shared, Array(8).fill(true), 'lib.js gives the page\'s instances');
+  assert.deepEqual(libs.popper, ['function', true]);
+  assert.deepEqual(libs.types, ['function', 'function', 'function', 64, 'function', 'function', 'function', 'function', 'function', 'function']);
+  assert.deepEqual(libs.languages, [true, true, true]);
+  // a document that is not the app's page gets every library from the complete bundle (with the app page's
+  // cookies: with user accounts, an extension's files are a signed-in user's)
+  const otherContext = await browser.newContext({ storageState: await page.context().storageState() });
+  const other = await otherContext.newPage();
+  await other.goto(`${url}/scripts/extensions/third-party/ModernExt/standalone.html`);
+  await other.waitForFunction(() => window.__standalone, null, { timeout: 30000 });
+  assert.deepEqual(await other.evaluate(() => window.__standalone), ['function', 'function', 'function', true, 'function']);
+  await otherContext.close();
   assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('modern_settings')).color), 'rgb(1, 2, 3)');
   assert.equal(await page.locator('#extensions_settings2 #modern_settings b').textContent(), 'Modern settings');
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().extensionSettings.modernExt.count), 1);
@@ -187,7 +209,7 @@ try {
   ]);
   assert.equal(await page.evaluate(() => window.SillyTavern.getContext().chat.length), 2);
   assert.equal((await page.evaluate(() => window.__modern.intercepted)).type, 'normal');
-  assert(streamRequest.postDataJSON().mytavern.request.messages.some(m => m.content === 'INTERCEPTED_NOTE'), 'Interceptor note must reach the prompt');
+  assert(streamRequest.postDataJSON().messages.some(m => m.content === 'INTERCEPTED_NOTE'), 'Interceptor note must reach the prompt');
   assert(!(await page.evaluate(() => window.SillyTavern.getContext().chat.some(m => m.mes === 'INTERCEPTED_NOTE'))), 'Interceptor must not change the saved chat');
   await page.evaluate(() => window.SillyTavern.getContext().deleteLastMessage());
   // ST semantics extensions such as RUBY rely on: the chat book's name, entry fields set from STscript, raw generation.
@@ -216,7 +238,7 @@ try {
     }),
   ]);
   assert.deepEqual({ ...raw, text: raw.text.startsWith('（模拟回复）') }, { commands: 0, sameObjects: true, text: true, substituted: 'RAW ExtensionsTest' });
-  const rawBody = rawRequest.postDataJSON().mytavern.request;
+  const rawPosted = rawRequest.postDataJSON(), rawBody = { ...rawPosted.mytavern.request, messages: rawPosted.messages };
   assert.deepEqual({ messages: rawBody.messages.map(m => [m.role, m.content]), temperature: rawBody.temperature, max_tokens: rawBody.max_tokens }, { messages: [['system', 'RAW SYSTEM'], ['user', 'RAW ExtensionsTest']], temperature: 0.42, max_tokens: 77 });
   const settled = () => page.waitForFunction(() => !window.jQuery('#rm_extensions_block').find('*').addBack().is(':animated'));
   // The in-chat fields and lifecycle sit with the entry's other header fields, and persist independently.

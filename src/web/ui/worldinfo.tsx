@@ -78,7 +78,7 @@ function GlobalSettings() {
                 />
                 <div className="alignitemscenter flex-container flexFlowColumn flexGrow flexShrink flexBasis48p">
                   <small>{t('Insertion Strategy')}</small>
-                  <select id="world_info_character_strategy" className="flexGrow margin0" value={wi.characterStrategy} onChange={e => set({ characterStrategy: Number(e.target.value) })}>
+                  <select className="flexGrow margin0" value={wi.characterStrategy} onChange={e => set({ characterStrategy: Number(e.target.value) })}>
                     <option value={0}>{t('Sorted Evenly')}</option>
                     <option value={1}>{t('Character Lore First')}</option>
                     <option value={2}>{t('Global Lore First')}</option>

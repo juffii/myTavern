@@ -1,12 +1,12 @@
 /**
- * myTavern's own settings (data/settings.json) and locally stored API keys (data/secrets.json).
+ * myTavern's own settings (data/default-user/settings.json) and locally stored API keys (data/default-user/secrets.json).
  *
- * On first run the relevant parts of SillyTavern's settings.json are imported (connection, preset,
- * personas, world info settings, global regex, extension settings such as Tavern Helper / MVU /
- * Prompt Template, theme). From then on myTavern owns its copy; "re-import" refreshes it.
- * ST's settings.json is never written, because a running ST would overwrite it anyway.
+ * A fresh install starts from defaults: SillyTavern's settings.json and secrets.json are not read,
+ * except to copy the keys earlier versions referred to there (migrateSTSecrets). ST's files are
+ * never written, because a running ST would overwrite them anyway.
  */
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { normalizeEndpoint, sourceOf, usesProxy } from '../core/llm/connections';
@@ -63,8 +63,10 @@ export interface AppSettings {
   toolMode: 'native' | 'text' | 'off';
   /** undo what tool calls changed when their messages are regenerated, swiped away, deleted or left out of a branch */
   rollback: 'ask' | 'always' | 'never';
-  /** ask before tool calls read or change books, presets and cards, run commands or change messages the chat does not allow yet; or allow it all */
-  permissionMode: 'ask' | 'allow';
+  /** what each app (a card's scripts, an extension) is always allowed, by app id (web/st/permissions.ts) */
+  appPermissions?: Record<string, { name: string; grants: Array<{ kind: string; name: string; access: string }> }>;
+  /** folders opened for chats, the latest first */
+  recentFolders?: string[];
   /** where AI tools search the web (server/search.ts); keys are secrets under ST's names, such as api_key_tavily */
   webSearch?: { provider?: string; searxngUrl?: string };
   /** character avatars whose embedded scripts may run */
@@ -83,6 +85,8 @@ export interface AppSettings {
   extensionSettings: Record<string, any>;
   /** SillyTavern `power_user` subset: theme colors and chat display options */
   powerUser: Record<string, any>;
+  /** ST's settings.json `currentVersion`: the SillyTavern version the page last started with (extensions auto-update when it changes) */
+  currentVersion?: string;
   /** SillyTavern's AccountStorage: per-account string values (welcome assistant, list page sizes, …) */
   accountStorage?: Record<string, string>;
   personas: Persona[];
@@ -170,7 +174,6 @@ export class SettingsStore {
       maxSteps: 6,
       toolMode: 'native',
       rollback: 'ask',
-      permissionMode: 'ask',
       trustedScripts: [],
       trustedPresetScripts: [],
       allowedRegex: [],
@@ -219,7 +222,7 @@ export class SettingsStore {
   }
 
   /**
-   * Keys are myTavern's own (data/secrets.json). Earlier versions referred to SillyTavern's secrets
+   * Keys are myTavern's own (data/default-user/secrets.json). Earlier versions referred to SillyTavern's secrets
    * and proxy passwords instead; the ones still referred to are copied once, then never read again.
    */
   private migrateSTSecrets(st: STData) {
@@ -271,15 +274,17 @@ export class SettingsStore {
 
   /** Settings as sent to the browser: profiles carry `hasKey` instead of key references. */
   async publicView(): Promise<AppSettings> {
+    // read once for every profile and proxy (each asks about two keys), and without blocking the server
+    const secrets = await this.readSecretsAsync();
     const profiles = await Promise.all(
       this.data.profiles.map(async p => {
         const { keyRef, sourceKeyRefs: _refs, keyChoices: _choices, proxyKeyRefs: _proxyRefs, ...rest } = p;
-        return { ...rest, keyId: this.keyList(p).find(k => k.ref === p.keyRef)?.id, hasKey: !!(await this.resolveKey({ id: p.id, keyRef })), hasProxyPassword: !!(await this.resolveKey({ id: p.id, keyRef: this.proxyKeyRef(p) })) };
+        return { ...rest, keyId: this.keyList(p).find(k => k.ref === p.keyRef)?.id, hasKey: !!(await this.resolveKey({ id: p.id, keyRef }, secrets)), hasProxyPassword: !!(await this.resolveKey({ id: p.id, keyRef: this.proxyKeyRef(p) }, secrets)) };
       }),
     );
     const proxyPresets = await Promise.all((this.data.proxyPresets ?? []).map(async proxy => {
       const { keyRef, ...rest } = proxy;
-      return { ...rest, hasPassword: !!(await this.resolveKey({ id: proxy.id, keyRef })) };
+      return { ...rest, hasPassword: !!(await this.resolveKey({ id: proxy.id, keyRef }, secrets)) };
     }));
     const { vectorKeyRefs: _vectorKeys, ...data } = this.data;
     return { ...data, profiles, proxyPresets };
@@ -289,6 +294,14 @@ export class SettingsStore {
     if (!fs.existsSync(this.secretsFile)) return {};
     try {
       return JSON.parse(fs.readFileSync(this.secretsFile, 'utf8'));
+    } catch {
+      return {};
+    }
+  }
+
+  private async readSecretsAsync(): Promise<Record<string, string>> {
+    try {
+      return JSON.parse(await fsp.readFile(this.secretsFile, 'utf8'));
     } catch {
       return {};
     }
@@ -481,6 +494,12 @@ export class SettingsStore {
     return result;
   }
 
+  /** Store key values under the ids given (references `local:<id>`), as an import's new keys. */
+  addSecrets(values: Record<string, string>): void {
+    if (!Object.keys(values).length) return;
+    fs.writeFileSync(this.secretsFile, JSON.stringify({ ...this.readSecrets(), ...values }, null, 2));
+  }
+
   /** Vector Storage: save (or with an empty key, forget) the key of an embedding source. */
   setVectorKey(source: string, key: string): void {
     const refs = this.data.vectorKeyRefs ??= {};
@@ -549,21 +568,23 @@ export class SettingsStore {
     return null;
   }
 
-  async resolveKey(profile: { id: string; keyRef?: string }): Promise<string | null> {
+  /** `secrets`: secrets.json as the caller read it already (one read for many keys). */
+  async resolveKey(profile: { id: string; keyRef?: string }, secrets?: Record<string, string>): Promise<string | null> {
     if ('provider' in profile) {
       const proxyRef = this.proxyKeyRef(profile as StoredProfile);
-      if (proxyRef) return this.resolveKey({ id: profile.id, keyRef: proxyRef });
+      if (proxyRef) return this.resolveKey({ id: profile.id, keyRef: proxyRef }, secrets);
     }
     if (profile.keyRef?.startsWith('script:')) { const [, key, id] = profile.keyRef.split(':'); const { all } = await this.scriptSecrets(key); return all[key]?.find(s => s.id === id)?.value ?? null; }
     if (!profile.keyRef) return null;
-    if (profile.keyRef.startsWith('local:')) return this.readSecrets()[profile.keyRef.slice(6)] ?? null;
+    if (profile.keyRef.startsWith('local:')) return (secrets ?? this.readSecrets())[profile.keyRef.slice(6)] ?? null;
     return null;
   }
 }
 
 /** Settings written by earlier versions. */
 function migrate(s: AppSettings & Record<string, any>, defaults: AppSettings): AppSettings {
-  for (const key of ['layout', 'enabledTools', 'loreMode', 'lorePlacement', 'stateBlock', 'mvu']) delete s[key];
+  // the permission mode and rules are apps' own now (Lyra keeps hers), and grants are per app (appPermissions)
+  for (const key of ['layout', 'enabledTools', 'loreMode', 'lorePlacement', 'stateBlock', 'mvu', 'permissionMode', 'permissionRules', 'folderRules']) delete s[key];
   if (s.version !== 2) {
     // v1 kept globals separately and had no ST-derived copies
     const ext = s.extensionSettings && Object.keys(s.extensionSettings).length ? s.extensionSettings : defaults.extensionSettings;

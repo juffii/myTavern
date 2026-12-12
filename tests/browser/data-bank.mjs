@@ -10,8 +10,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
 const { prepareFixture } = await import('./prepare.ts');
-const { stDir, appDir } = await prepareFixture('data/browser-data-bank');
-fs.rmSync(path.join(appDir, 'settings.json'), { force: true });
+const { stDir, appDir, userDir } = await prepareFixture('data/browser-data-bank');
+fs.rmSync(path.join(userDir, 'settings.json'), { force: true });
 
 const letters = 'abcdefghijklmnopqrstuvwxyz';
 const embed = text => [...letters].map(ch => [...text.toLowerCase()].filter(c => c === ch).length + 0.01);
@@ -52,7 +52,7 @@ try {
   const verified = await (await post('/api/files/verify', { urls: [probeUrl, '/user/files/missing.txt'] })).json();
   assert.deepEqual(verified, { [probeUrl]: true, '/user/files/missing.txt': false });
 
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default' }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', presetName: 'Default' }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'A Chromium browser is required');
   browser = await chromium.launch({ executablePath, headless: true });

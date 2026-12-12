@@ -1,19 +1,20 @@
 /**
- * Working copies: a character card, worldbook or preset written out as real files under workspace/tree/, where
- * shell commands and scripts can read and change them (Export), and brought back through the
- * file tree's own saving and checks (Import). The manifest remembers each copy's file in the
- * tree and its text at export, which is how import tells what the copy changed from what myTavern
- * changed meanwhile.
+ * Working copies: a character card, worldbook or preset written out as real files in a folder on disk
+ * (the chat's scratch folder's tree/ unless another is given), where shell commands, scripts and an
+ * editor can read and change them (Export), and brought back through the file tree's own saving and
+ * checks (Import). The copy of worldbooks/<book>/x.md is <folder>/worldbooks/<book>/x.md. The manifest,
+ * kept in Lyra's home (copies/<the folder as one name>.json) so that the folder holds only the copies,
+ * remembers each copy's file in the tree and its text at export, which is how import tells what the copy
+ * changed from what myTavern changed meanwhile.
  */
 
-/** the copies' folder in the workspace */
+/** the copies' folder in the chat's scratch folder, when Export is given none */
 export const TREE_DIR = 'tree';
-/** Lyra's own bookkeeping in the workspace, left out of listings */
-export const STATE_DIR = '.lyra';
-export const MANIFEST_PATH = `${STATE_DIR}/tree.json`;
+/** the manifests' folder in Lyra's home */
+export const MANIFEST_DIR = 'copies';
 
 /**
- * copy path (from the workspace root) → its file in the tree, the hash of the text they shared last, and
+ * copy path (from the copies' folder) → its file in the tree, the hash of the text they shared last, and
  * the copy's modification time then (a copy with the same time is unchanged without reading it)
  */
 export type Manifest = Record<string, { path: string; hash: string; mtime?: number }>;
@@ -41,9 +42,9 @@ export function safeName(segment: string): string {
   return s || '_';
 }
 
-/** Where a tree path (worldbooks/<book>/…, with or without a file) is copied to, from the workspace root. */
+/** Where a tree path (worldbooks/<book>/…, with or without a file) is copied to, from the copies' folder. */
 export const copyPathOf = (treePath: string): string =>
-  [TREE_DIR, ...treePath.replaceAll('\\', '/').split('/').filter(Boolean).map(safeName)].join('/');
+  treePath.replaceAll('\\', '/').split('/').filter(Boolean).map(safeName).join('/');
 
 /**
  * The tree path of a copy the manifest does not know (a file made in the copy). Its folders are mapped
@@ -53,11 +54,11 @@ export const copyPathOf = (treePath: string): string =>
  */
 export function treePathOf(copyPath: string, folders: Map<string, string> = new Map()): string {
   const parts = copyPath.split('/');
-  for (let n = parts.length - 1; n > 1; n--) {
+  for (let n = parts.length - 1; n > 0; n--) {
     const known = folders.get(parts.slice(0, n).join('/'));
     if (known !== undefined) return [known, ...parts.slice(n)].join('/');
   }
-  return parts.slice(1).join('/');
+  return copyPath;
 }
 
 /** copy folder → tree folder, from every file the manifest knows */
@@ -65,9 +66,9 @@ export function folderMap(manifest: Manifest): Map<string, string> {
   const out = new Map<string, string>();
   for (const [copy, m] of Object.entries(manifest)) {
     const c = copy.split('/'), t = m.path.split('/');
-    // the copy has tree/ in front; folders match segment by segment (only a file's own name gets ~2)
-    if (c.length !== t.length + 1) continue;
-    for (let i = 2; i < c.length; i++) out.set(c.slice(0, i).join('/'), t.slice(0, i - 1).join('/'));
+    // folders match segment by segment (only a file's own name gets ~2)
+    if (c.length !== t.length) continue;
+    for (let i = 1; i < c.length; i++) out.set(c.slice(0, i).join('/'), t.slice(0, i).join('/'));
   }
   return out;
 }

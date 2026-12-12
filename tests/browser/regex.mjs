@@ -11,7 +11,7 @@ const fixture = path.resolve('data/browser-regex');
 const stDir = path.join(fixture, 'st');
 fs.mkdirSync(stDir, { recursive: true });
 // the server's view: myTavern's own data over SillyTavern's directory
-const data = new Library(path.join(fixture, 'app', 'library'), undefined, stDir);
+const data = new Library(path.join(fixture, 'app', 'default-user'), undefined, stDir);
 if (!(await data.listCharacters()).length) await data.createCharacter(normalizeCard({ name: 'RegexTest', first_mes: 'Hello.' }, 'RegexTest.png'));
 await data.savePreset('Default', { prompts: [], prompt_order: [], openai_max_context: 16000, openai_max_tokens: 1000 });
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
@@ -36,7 +36,7 @@ try {
   await fetch(`${url}/api/settings`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ regex: [script('display'), script('disabled', { disabled: true }), script('prompt', { markdownOnly: false, promptOnly: true })],
-      allowedRegex: [], allowedPresetRegex: ['Default'], presetName: 'Default', extensionSettings: { regex_presets: [], variables: { global: {} } }, activeProfile: 'mock', permissionMode: 'allow' }),
+      allowedRegex: [], allowedPresetRegex: ['Default'], presetName: 'Default', extensionSettings: { regex_presets: [], variables: { global: {} } }, activeProfile: 'mock' }),
   }).then(r => r.json());
   const character = await data.getCharacter(avatar);
   character.data.extensions.regex_scripts = [];

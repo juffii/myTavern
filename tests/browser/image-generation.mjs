@@ -11,9 +11,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
 const { prepareFixture } = await import('./prepare.ts');
-const { stDir, appDir } = await prepareFixture('data/browser-image-generation');
-fs.rmSync(path.join(appDir, 'settings.json'), { force: true });
-fs.rmSync(path.join(appDir, 'script-secrets.json'), { force: true });
+const { stDir, appDir, userDir } = await prepareFixture('data/browser-image-generation');
+fs.rmSync(path.join(userDir, 'settings.json'), { force: true });
+fs.rmSync(path.join(userDir, 'script-secrets.json'), { force: true });
 
 // a Stable Diffusion WebUI (AUTOMATIC1111) stand-in
 const PNG_PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -60,7 +60,7 @@ try {
     child.once('exit', code => reject(Error('server exited ' + code)));
     child.stdout.on('data', b => { const m = String(b).match(/server on (http:\/\/[^\s]+)/); if (m) { clearTimeout(timer); resolve(m[1]); } });
   });
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default' }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', presetName: 'Default' }) });
   // the ComfyUI workflows ST gives a new user
   const workflows = await (await fetch(`${url}/api/sd/comfy/workflows`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
   assert.deepEqual(workflows, ['Char_Avatar_Comfy_Workflow.json', 'Default_Comfy_Workflow.json']);
@@ -134,7 +134,7 @@ try {
   assert.equal(keys.state[0].label, 'Test key');
   assert.equal(keys.state[0].value, '*******789', 'the key is masked');
   assert.equal(keys.name, 'api_key_workers_ai', 'ST\'s full SECRET_KEYS');
-  const stored = JSON.parse(fs.readFileSync(path.join(appDir, 'script-secrets.json'), 'utf8'));
+  const stored = JSON.parse(fs.readFileSync(path.join(userDir, 'script-secrets.json'), 'utf8'));
   assert.equal(stored.api_key_stability[0].value, 'sk-test-0123456789');
 
   assert.deepEqual(errors, []);

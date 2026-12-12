@@ -84,7 +84,7 @@ const CONNECTION_ID = 'connection';
 export interface SecretState { id: string; value: string; label: string; active: boolean }
 
 export class STSecrets {
-  constructor(private settings: SettingsStore, private config: ServerConfig) {}
+  constructor(readonly settings: SettingsStore, private config: ServerConfig) {}
 
   /** the completion source a key name belongs to (`api_key_openai` → openai) */
   private sourceOf(key: string): string | null {
@@ -134,57 +134,63 @@ export class STSecrets {
     return Object.fromEntries(Object.entries(this.getSecretState()).map(([k, v]) => [k, Array.isArray(v) && v.length > 0]));
   }
 
+  /** The routes, answered with this object's secrets (one user's); mountSTSecrets for the requesting user's. */
   mount(app: Hono): void {
-    const body = async (c: any) => c.req.json().catch(() => ({}));
-
-    app.post('/api/secrets/write', async c => {
-      const { key, value, label } = await body(c);
-      if (!key || typeof value !== 'string') return c.text('Invalid key or value', 400);
-      const id = await this.settings.manageScriptSecret(String(key), 'write', value, '', String(label ?? ''), true);
-      return c.json({ id });
-    });
-
-    app.post('/api/secrets/read', c => c.json(this.getSecretState()));
-
-    app.post('/api/secrets/view', c => {
-      if (!this.config.allowKeysExposure) return c.body(null, 403);
-      const out: Record<string, string> = {};
-      for (const key of Object.keys(this.getSecretState())) {
-        const value = this.readSecret(key);
-        if (value) out[key] = value;
-      }
-      return c.json(out);
-    });
-
-    app.post('/api/secrets/find', async c => {
-      const { key, id } = await body(c);
-      if (!key) return c.text('Key is required', 400);
-      if (!this.config.allowKeysExposure && !EXPORTABLE_KEYS.includes(key)) return c.body(null, 403);
-      if (!this.getSecretState()[key]) return c.body(null, 404);
-      return c.json({ value: this.readSecret(String(key), id ? String(id) : null) });
-    });
-
-    app.post('/api/secrets/delete', async c => {
-      const { key, id } = await body(c);
-      if (!key) return c.text('Key and ID are required', 400);
-      if (id !== CONNECTION_ID) await this.settings.manageScriptSecret(String(key), 'delete', String(id ?? ''), '', '', false);
-      return c.body(null, 204);
-    });
-
-    app.post('/api/secrets/rotate', async c => {
-      const { key, id } = await body(c);
-      if (!key || !id) return c.text('Key and ID are required', 400);
-      if (id !== CONNECTION_ID) await this.settings.manageScriptSecret(String(key), 'id', String(id), '', '', false);
-      return c.body(null, 204);
-    });
-
-    app.post('/api/secrets/rename', async c => {
-      const { key, id, label } = await body(c);
-      if (!key || !id || !label) return c.text('Key, ID, and label are required', 400);
-      if (id !== CONNECTION_ID) await this.settings.manageScriptSecret(String(key), 'rename', String(label), String(id), '', false);
-      return c.body(null, 204);
-    });
-
-    app.post('/api/secrets/settings', c => c.json({ allowKeysExposure: !!this.config.allowKeysExposure }));
+    mountSTSecrets(app, () => this, this.config);
   }
+}
+
+/** ST's secrets routes (src/endpoints/secrets.js), each answered with the secrets `secrets()` gives (the requesting user's). */
+export function mountSTSecrets(app: Hono, secrets: () => STSecrets, config: ServerConfig): void {
+  const body = async (c: any) => c.req.json().catch(() => ({}));
+
+  app.post('/api/secrets/write', async c => {
+    const { key, value, label } = await body(c);
+    if (!key || typeof value !== 'string') return c.text('Invalid key or value', 400);
+    const id = await secrets().settings.manageScriptSecret(String(key), 'write', value, '', String(label ?? ''), true);
+    return c.json({ id });
+  });
+
+  app.post('/api/secrets/read', c => c.json(secrets().getSecretState()));
+
+  app.post('/api/secrets/view', c => {
+    if (!config.allowKeysExposure) return c.body(null, 403);
+    const out: Record<string, string> = {};
+    for (const key of Object.keys(secrets().getSecretState())) {
+      const value = secrets().readSecret(key);
+      if (value) out[key] = value;
+    }
+    return c.json(out);
+  });
+
+  app.post('/api/secrets/find', async c => {
+    const { key, id } = await body(c);
+    if (!key) return c.text('Key is required', 400);
+    if (!config.allowKeysExposure && !EXPORTABLE_KEYS.includes(key)) return c.body(null, 403);
+    if (!secrets().getSecretState()[key]) return c.body(null, 404);
+    return c.json({ value: secrets().readSecret(String(key), id ? String(id) : null) });
+  });
+
+  app.post('/api/secrets/delete', async c => {
+    const { key, id } = await body(c);
+    if (!key) return c.text('Key and ID are required', 400);
+    if (id !== CONNECTION_ID) await secrets().settings.manageScriptSecret(String(key), 'delete', String(id ?? ''), '', '', false);
+    return c.body(null, 204);
+  });
+
+  app.post('/api/secrets/rotate', async c => {
+    const { key, id } = await body(c);
+    if (!key || !id) return c.text('Key and ID are required', 400);
+    if (id !== CONNECTION_ID) await secrets().settings.manageScriptSecret(String(key), 'id', String(id), '', '', false);
+    return c.body(null, 204);
+  });
+
+  app.post('/api/secrets/rename', async c => {
+    const { key, id, label } = await body(c);
+    if (!key || !id || !label) return c.text('Key, ID, and label are required', 400);
+    if (id !== CONNECTION_ID) await secrets().settings.manageScriptSecret(String(key), 'rename', String(label), String(id), '', false);
+    return c.body(null, 204);
+  });
+
+  app.post('/api/secrets/settings', c => c.json({ allowKeysExposure: !!config.allowKeysExposure }));
 }

@@ -2,8 +2,8 @@
  * Vector Storage, as SillyTavern's /api/vector endpoints (src/endpoints/vectors.js) serve it:
  * collections of embedded texts keyed by a hash, queried by cosine similarity.
  *
- * Each collection is one index per embedding source and model, in myTavern's data folder
- * (`data/vectors/<source>/<collection>/<model>/index.json`), in vectra's file format, so an index
+ * Each collection is one index per embedding source and model, in the user's folder
+ * (`data/default-user/vectors/<source>/<collection>/<model>/index.json`), in vectra's file format, so an index
  * copied from ST's `vectors` folder reads the same. Embeddings come from the providers ST supports
  * through a URL and key, plus an OpenAI-compatible custom endpoint, and (with a local SillyTavern
  * install) ST's own transformers.js pipeline. API keys are kept on the server: the extension's own
@@ -313,8 +313,12 @@ export class VectorIndexes {
 
 // ---- routes (ST's /api/vector/*) ---------------------------------------------------------------------------
 
-export function registerVectorRoutes(app: Hono, settings: SettingsStore, config: ServerConfig): void {
-  const indexes = new VectorIndexes(path.join(config.dataDir, 'vectors'));
+/**
+ * `userIndexes`: the requesting user's indexes (its `vectors` folder); without it, one set in
+ * `config.dataDir/vectors`.
+ */
+export function registerVectorRoutes(app: Hono, settings: SettingsStore, config: ServerConfig, userIndexes?: () => VectorIndexes): void {
+  const fixed = userIndexes ? null : new VectorIndexes(path.join(config.dataDir, 'vectors'));
   const embedder = new Embedder(settings, config);
 
   const context = async (body: any) => {
@@ -322,7 +326,8 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
     if (!VECTOR_SOURCES.includes(source)) throw new VectorError(`myTavern doesn't support the vector source ${source}`, 'unknown_source');
     const s = sourceSettings(source, body);
     const model = await embedder.modelScope(source, s);
-    return { source, s, folder: (collection: string) => indexes.folder(source, collection, model) };
+    const indexes = fixed ?? userIndexes!();
+    return { source, s, indexes, folder: (collection: string) => indexes.folder(source, collection, model) };
   };
   const fail = (c: any, err: unknown) => {
     if (err instanceof VectorError) return c.json({ error: err.message, cause: err.reason }, err.status);
@@ -334,7 +339,7 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
     try {
       const body = await c.req.json();
       if (!body.collectionId) return c.json({ error: 'collectionId required' }, 400);
-      const { folder } = await context(body);
+      const { indexes, folder } = await context(body);
       return c.json(await indexes.hashes(folder(String(body.collectionId))));
     } catch (err) { return fail(c, err); }
   });
@@ -343,7 +348,7 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
     try {
       const body = await c.req.json();
       if (!Array.isArray(body.items) || !body.collectionId) return c.json({ error: 'items and collectionId required' }, 400);
-      const { source, s, folder } = await context(body);
+      const { source, s, indexes, folder } = await context(body);
       const items = body.items.map((x: any) => ({ hash: Number(x.hash), text: String(x.text ?? ''), index: Number(x.index ?? 0) }));
       const vectors = await embedder.embed(source, s, items.map((x: VectorMetadata) => x.text), false, c.req.raw.signal);
       await indexes.insert(folder(String(body.collectionId)), items.map((metadata: VectorMetadata, i: number) => ({ metadata, vector: vectors[i] })));
@@ -355,7 +360,7 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
     try {
       const body = await c.req.json();
       if (!Array.isArray(body.hashes) || !body.collectionId) return c.json({ error: 'hashes and collectionId required' }, 400);
-      const { folder } = await context(body);
+      const { indexes, folder } = await context(body);
       await indexes.delete(folder(String(body.collectionId)), body.hashes);
       return c.json({ ok: true });
     } catch (err) { return fail(c, err); }
@@ -365,7 +370,7 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
     try {
       const body = await c.req.json();
       if (!body.collectionId || !body.searchText) return c.json({ error: 'collectionId and searchText required' }, 400);
-      const { source, s, folder } = await context(body);
+      const { source, s, indexes, folder } = await context(body);
       const topK = Number(body.topK) || 10, threshold = Number(body.threshold) || 0;
       const [vector] = await embedder.embed(source, s, [String(body.searchText)], true, c.req.raw.signal);
       const result = await indexes.query(folder(String(body.collectionId)), vector, topK);
@@ -380,7 +385,7 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
     try {
       const body = await c.req.json();
       if (!Array.isArray(body.collectionIds) || !body.searchText) return c.json({ error: 'collectionIds and searchText required' }, 400);
-      const { source, s, folder } = await context(body);
+      const { source, s, indexes, folder } = await context(body);
       const topK = Number(body.topK) || 10, threshold = Number(body.threshold) || 0;
       const [vector] = await embedder.embed(source, s, [String(body.searchText)], true, c.req.raw.signal);
       const all: Array<{ collectionId: string; score: number; metadata: VectorMetadata }> = [];
@@ -398,11 +403,13 @@ export function registerVectorRoutes(app: Hono, settings: SettingsStore, config:
   app.post('/api/vector/purge', async c => {
     const body = await c.req.json();
     if (!body.collectionId) return c.json({ error: 'collectionId required' }, 400);
+    const indexes = fixed ?? userIndexes!();
     await indexes.remove(VECTOR_SOURCES.map(source => path.join(indexes.root, safe(source), safe(String(body.collectionId)))));
     return c.json({ ok: true });
   });
 
   app.post('/api/vector/purge-all', async c => {
+    const indexes = fixed ?? userIndexes!();
     await indexes.remove(VECTOR_SOURCES.map(source => path.join(indexes.root, safe(source))));
     return c.json({ ok: true });
   });

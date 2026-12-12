@@ -16,7 +16,7 @@ The Data Bank opens from the wand menu (Open Data Bank) or with /db. Its documen
 
 The Data Bank window uploads files, creates text notes, and fetches content from a web page, a YouTube transcript, Fandom or MediaWiki. Documents can be edited, renamed, moved to another scope, disabled and deleted, and the list can be searched, sorted and acted on in bulk.
 
-Plain text is stored as it is, while PDF, HTML (only its main text), Markdown and EPUB are converted to text first. Word, Excel and PowerPoint need SillyTavern's office server plugin (Scripting/Server plugins.md). Executable files and HTML uploads are refused. Files are stored in data/library/user/files/.
+Plain text is stored as it is, while PDF, HTML (only its main text), Markdown and EPUB are converted to text first. Word, Excel and PowerPoint need SillyTavern's office server plugin (Scripting/Server plugins.md). Executable files and HTML uploads are refused. Files are stored in data/default-user/user/files/.
 
 ## How documents reach the AI
 

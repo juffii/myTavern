@@ -59,6 +59,10 @@ await data.savePreset('Default', {
 });
 
 installUpstream(path.join(fixture, 'app'), UPSTREAM.tavernHelper, UPSTREAM.promptTemplate);
+// Lyra works without asking here (permissions have their own tests): myTavern allows her everything,
+// and her own mode is bypassPermissions
+fs.mkdirSync(path.join(fixture, 'app', 'default-user', 'storage', 'lyra'), { recursive: true });
+fs.writeFileSync(path.join(fixture, 'app', 'default-user', 'storage', 'lyra', 'settings.json'), JSON.stringify({ mode: 'bypassPermissions' }));
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off' } });
 let browser;
 try {
@@ -67,7 +71,7 @@ try {
     child.once('error', reject); child.once('exit', code => { clearTimeout(timeout); reject(new Error(`Server exited: ${code}`)); });
     child.stdout.on('data', buffer => { const match = String(buffer).match(/server on (http:\/\/[^\s]+)/); if (match) { clearTimeout(timeout); resolve(match[1]); } });
   });
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', maxSteps: 4, extensionSettings: { variables: { global: {} }, tavern_helper: { script: { enabled: { global: true, presets: [], characters: ['Lyra.png', '脚本卡.png'] }, popuped: { presets: [], characters: ['Lyra.png', '测试卡.png', '脚本卡.png'] } } } } }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', appPermissions: { 'character:Lyra.png': { name: 'Lyra', grants: [{ kind: '*', name: '*', access: '*' }] } }, presetName: 'Default', maxSteps: 4, extensionSettings: { variables: { global: {} }, tavern_helper: { script: { enabled: { global: true, presets: [], characters: ['Lyra.png', '脚本卡.png'] }, popuped: { presets: [], characters: ['Lyra.png', '测试卡.png', '脚本卡.png'] } } } } }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE'); browser = await chromium.launch({ executablePath, headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }); const errors = []; page.on('pageerror', e => errors.push(String(e)));
@@ -85,6 +89,15 @@ try {
   const has = (text, part, label) => assert(text.includes(part), `${label}: expected「${part}」in\n${text}`);
   // Read numbers each line as cat -n does; the file's own text without them
   const plain = text => text.replace(/^ *\d+\t/gm, '');
+  // Lyra's own folders, read and written without asking: her home and the chat's scratch folder
+  const folders = () => page.evaluate(async () => {
+    const f = window.SillyTavern.getContext().files;
+    return { ...(await f.folders()), home: await f.storage('lyra') };
+  });
+  const { scratch, home } = await folders();
+  const contextNow = () => page.evaluate(() => window.SillyTavern.getContext().extensionPrompts['lyra-context']?.value ?? '');
+  await page.waitForFunction(() => (window.SillyTavern.getContext().extensionPrompts['lyra-context']?.value ?? '').includes('<environment>'), null, { timeout: 15000 });
+  for (const part of ['Working directory: none', `Scratch folder of this chat: ${scratch}`, `Your home: ${home}`, "Today's date: "]) has(await contextNow(), part, 'the environment');
 
   // listing
   has(await call('Glob', {}), 'characters/ 4 character cards', 'root');
@@ -159,9 +172,10 @@ try {
   const parsed = await page.evaluate(async () => {
     const c = SillyTavern.getContext();
     await c.getCharacters();
-    const card = c.characters.find(x => x.name === '新卡');
-    await c.unshallowCharacter?.(c.characters.indexOf(card));
-    const scripts = c.characters[c.characters.indexOf(card)].data.extensions.tavern_helper.scripts.flatMap(s => (s.type === 'folder' ? s.scripts : [s]));
+    // unshallowCharacter puts a new entry in the card's place, as ST's does
+    const index = c.characters.findIndex(x => x.name === '新卡');
+    await c.unshallowCharacter?.(index);
+    const scripts = c.characters[index].data.extensions.tavern_helper.scripts.flatMap(s => (s.type === 'folder' ? s.scripts : [s]));
     const code = scripts.find(s => s.content.includes('registerMvuSchema')).content
       .replace(/import\s*\{[^}]*\}\s*from\s*["'][^"']*mvu_zod[^"']*["'];?/, 'const registerMvuSchema = () => {};');
     const url = URL.createObjectURL(new Blob([`${code}\nexport { Schema as __schema };`], { type: 'text/javascript' }));
@@ -175,11 +189,11 @@ try {
   const initvar = 'worldbooks/新卡书/[initvar]变量初始化勿开.txt';
   await call('Read', { file_path: initvar });
   await call('Edit', { file_path: initvar, old_string: '150', new_string: '"很高"' });
-  const versions = await call('Glob', { pattern: 'workspace/.lyra/history/worldbooks/新卡书/**' });
+  const versions = await call('Glob', { pattern: `${home}/history/worldbooks/新卡书/**` });
   has(versions, 'Edit.txt', 'the history keeps the text before the edit');
   has(versions, 'Write (absent).txt', 'and that the file did not exist before it was written');
   const editedFrom = versions.match(/(\d{4}-\d\d-\d\dT[\d-]+ Edit\.txt)/)[1];
-  const old = plain(await call('Read', { file_path: `workspace/.lyra/history/${initvar}/${editedFrom}` }));
+  const old = plain(await call('Read', { file_path: `${home}/history/${initvar}/${editedFrom}` }));
   has(old, '好感度: 150', 'a version is read like any file');
   has(await call('Write', { file_path: initvar, content: old }), 'Replaced', 'write a version back');
   has(await call('Read', { file_path: initvar }), '好感度: 150', 'restored text');
@@ -235,12 +249,11 @@ try {
   has(await call('Move', { file_path: 'worldbooks/测试书/结构.json', destination: 'worldbooks/测试书/结构.yaml' }), 'Moved to 结构.yaml', 'renaming changes the type');
   has(await call('Glob', { pattern: 'worldbooks/测试书' }), '结构.yaml constant', 'listed with its type');
   has(await call('Delete', { file_path: 'worldbooks/测试书/结构.yaml' }), 'Deleted', 'delete the typed entry');
-  // a picture of the workspace becomes an image entry: Read shows it, its content is the caption
+  // a picture on disk becomes an image entry: Read shows it, its content is the caption
   const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
-  fs.mkdirSync(path.join(fixture, 'app', 'workspace'), { recursive: true });
-  fs.writeFileSync(path.join(fixture, 'app', 'workspace', '地图.png'), pngBytes);
-  has(await call('Move', { file_path: 'workspace/地图.png', destination: 'worldbooks/测试书/地图.png' }), 'an image entry', 'a workspace picture into a book');
-  assert(!fs.existsSync(path.join(fixture, 'app', 'workspace', '地图.png')), 'the picture left the workspace');
+  fs.writeFileSync(path.join(scratch, '地图.png'), pngBytes);
+  has(await call('Move', { file_path: `${scratch}/地图.png`, destination: 'worldbooks/测试书/地图.png' }), 'an image entry', 'a picture on disk into a book');
+  assert(!fs.existsSync(path.join(scratch, '地图.png')), 'the picture left its folder');
   has(await call('Glob', { pattern: 'worldbooks/测试书' }), '地图.png image 0 KB', 'listed as an image');
   has(JSON.stringify(await call('Read', { file_path: 'worldbooks/测试书/地图.png' })), 'data:image/png;base64,', 'Read shows the picture');
   has(await call('Write', { file_path: 'worldbooks/测试书/地图.png', content: '---\nstrategy: { type: selective, keys: [地图] }\n---\n王国地图' }), 'Replaced', 'write the caption');
@@ -289,44 +302,58 @@ try {
   has(await call('SlashCommand', { command: '/pass 42' }), 'Done. Result:\n42', 'run a command');
   has(await call('SlashCommand', { command: 'pass 42' }), 'starting with /', 'not a command');
 
-  // the workspace: plain text files of Lyra's own; commands run only from a tool call of the model
-  has(await call('Write', { file_path: 'workspace/笔记/计划.md', content: '第一步' }), 'workspace/笔记/计划.md', 'write a workspace file');
-  has(await call('Glob', {}), 'workspace/ 1 files', 'root lists the workspace');
-  has(await call('Glob', { pattern: 'workspace' }), '笔记/ 1\n  计划.md 3 chars', 'workspace listing');
-  assert.equal(await call('Read', { file_path: 'workspace/笔记/计划.md' }), '1\t第一步');
-  has(await call('Edit', { file_path: 'workspace/笔记/计划.md', old_string: '第一步', new_string: '第一步，第二步' }), 'Edited', 'edit a workspace file');
-  has(await call('Move', { file_path: 'workspace/笔记/计划.md', destination: 'workspace/计划.md' }), 'workspace/计划.md', 'move a workspace file');
-  has(await call('Grep', { pattern: '第二步', path: 'workspace' }), 'workspace/计划.md', 'grep the workspace');
-  has(await call('Delete', { file_path: 'workspace/计划.md' }), 'workspace/计划.md', 'delete a workspace file');
+  // files on disk, by absolute path: Lyra's own folders need no asking; commands run only from a tool call of the model
+  has(await call('Read', { file_path: '笔记.md' }), 'is not in the file tree', 'a relative path without a working directory');
+  has(await call('Write', { file_path: `${scratch}/笔记/计划.md`, content: '第一步' }), `Created ${scratch}/笔记/计划.md`, 'write a file');
+  has(await call('Glob', { pattern: '**/*.md', path: scratch }), `${scratch}/笔记/计划.md`, 'glob a folder');
+  has(await call('Glob', { pattern: `${scratch}/**/计划.md` }), `${scratch}/笔记/计划.md`, 'an absolute pattern');
+  has(await call('Glob', { path: `${scratch}/笔记` }), '计划.md 9 bytes', 'a folder listing');
+  assert.equal(await call('Read', { file_path: `${scratch}/笔记/计划.md` }), '1\t第一步');
+  has(await call('Edit', { file_path: `${scratch}/笔记/计划.md`, old_string: '第一步', new_string: '第一步，第二步' }), 'Edited', 'edit a file');
+  has(await call('Move', { file_path: `${scratch}/笔记/计划.md`, destination: `${scratch}/计划.md` }), `Moved ${scratch}/笔记/计划.md to ${scratch}/计划.md`, 'move a file');
+  has(await call('Grep', { pattern: '第二步', path: scratch }), `${scratch}/计划.md`, 'grep a folder');
+  has(await call('Grep', { pattern: '第二步', path: scratch, output_mode: 'content' }), `${scratch}/计划.md:1:第一步，第二步`, 'grep lines');
+  // a file written with \r\n is edited with \n and keeps its \r\n; the history keeps it by its path
+  fs.writeFileSync(path.join(scratch, 'crlf.txt'), 'a\r\nb\r\n');
+  await call('Read', { file_path: `${scratch}/crlf.txt` });
+  has(await call('Edit', { file_path: `${scratch}/crlf.txt`, old_string: 'a\nb', new_string: 'a\nc' }), 'Edited', 'edit across a line end');
+  assert.equal(fs.readFileSync(path.join(scratch, 'crlf.txt'), 'utf8'), 'a\r\nc\r\n', 'the line ends are kept');
+  has(await call('Glob', { pattern: `${home}/history/files/**/crlf.txt/*` }), 'Edit.txt', 'the history of a file on disk');
+  has(await call('Delete', { file_path: `${scratch}/计划.md` }), `Deleted ${scratch}/计划.md`, 'delete a file');
   has(await call('Bash', { command: 'echo hi' }), 'tool call', 'no command outside a tool call');
 
   // Grep: counts, a glob on file names, and a long line as the text around the match, which Read reads by characters
   has(await call('Grep', { pattern: '阿明', path: 'worldbooks/测试书', output_mode: 'count' }), 'worldbooks/测试书/人物.txt: 2', 'grep counts');
   has(await call('Grep', { pattern: '第二段', path: 'worldbooks/测试书', glob: '*人物*' }), 'No matches for', 'grep filters by file name');
-  await call('Write', { file_path: 'workspace/long.js', content: `${'a'.repeat(3000)}needle${'b'.repeat(3000)}` });
-  has(await call('Grep', { pattern: 'needle', path: 'workspace/long.js', output_mode: 'content' }), '  1 [char 2880]: …', 'a long line is shown around its match');
-  has(await call('Read', { file_path: 'workspace/long.js', char_offset: 2990, char_limit: 30 }), `(characters 2990-3019 of 6006)\n${'a'.repeat(10)}needle${'b'.repeat(14)}\n… (continue with char_offset: 3020)`, 'read by characters');
-  await call('Delete', { file_path: 'workspace/long.js' });
+  await call('Write', { file_path: `${scratch}/long.js`, content: `${'a'.repeat(3000)}needle${'b'.repeat(3000)}` });
+  has(await call('Grep', { pattern: 'needle', path: `${scratch}/long.js`, output_mode: 'content' }), `${scratch}/long.js:1:[char 2900] …`, 'a long line is shown around its match');
+  has(await call('Read', { file_path: `${scratch}/long.js`, char_offset: 2990, char_limit: 30 }), `(characters 2990-3019 of 6006)\n${'a'.repeat(10)}needle${'b'.repeat(14)}\n… (continue with char_offset: 3020)`, 'read by characters');
+  await call('Delete', { file_path: `${scratch}/long.js` });
 
-  // working copies: a card and its book out to workspace/tree/ as real files, changed there as a script would, and back
-  fs.writeFileSync(path.join(fixture, 'app', 'workspace', '插图.png'), pngBytes);
-  await call('Move', { file_path: 'workspace/插图.png', destination: 'worldbooks/测试书/插图.png' });
+  // working copies: a card and its book out to a folder (the chat's scratch folder's tree/ by default) as real files, changed there as a script would, and back
+  fs.writeFileSync(path.join(scratch, '插图.png'), pngBytes);
+  await call('Move', { file_path: `${scratch}/插图.png`, destination: 'worldbooks/测试书/插图.png' });
   const cardCopy = await call('Export', { path: 'characters/测试卡' });
-  has(cardCopy, 'of characters/测试卡 to workspace/tree/characters/测试卡 (in a Bash command: tree/characters/测试卡)', 'export a card');
+  const copies = `${scratch}/tree`;
+  has(cardCopy, `of characters/测试卡 to ${copies}/characters/测试卡`, 'export a card');
   has(cardCopy, 'With its bound worldbook: exported', 'the bound book comes along');
   has(cardCopy, '1 image entry was left out', 'pictures are not copied');
-  const copies = path.join(fixture, 'app', 'workspace', 'tree');
   const person = path.join(copies, 'worldbooks', '测试书', '人物.txt');
   assert.equal(fs.readFileSync(person, 'utf8'), plain(await call('Read', { file_path: 'worldbooks/测试书/人物.txt' })), 'a copy is the text Read shows');
   assert(fs.existsSync(path.join(copies, 'characters', '测试卡', 'scripts', 'MVU.js')), 'the card\'s script is a file');
-  const wsList = await call('Glob', { pattern: 'workspace' });
-  has(wsList, 'tree/worldbooks/测试书/', 'the workspace names its copies');
-  assert(!wsList.includes('人物.txt'), 'and does not list their files');
-  has(await call('Glob', {}), 'workspace/ 0 files', 'copies do not count as workspace files');
-  has(await call('Glob', { pattern: 'workspace/tree/worldbooks/测试书' }), '人物.txt', 'a copy folder is listed when asked');
-  has(await call('Read', { file_path: 'workspace/tree/worldbooks/测试书/人物.txt' }), '阿明是猎人', 'a copy is read like any file');
-  has(await call('Grep', { pattern: '猎人', path: 'workspace/tree/worldbooks/测试书' }), 'is a working copy', 'copies are searched in the tree');
+  assert(fs.readdirSync(path.join(home, 'copies')).length === 1, 'the map of the copies is kept in her home');
+  assert.deepEqual(fs.readdirSync(copies).sort(), ['characters', 'worldbooks'], 'the folder holds only the copies');
+  has(await call('Read', { file_path: `${copies}/worldbooks/测试书/人物.txt` }), '阿明是猎人', 'a copy is read like any file');
   has(await call('Import', { path: 'worldbooks/测试书' }), '0 created, 0 updated, 0 deleted', 'nothing to import yet');
+  // another folder: given to Export and Import alike
+  const repo = `${home}/卡片仓库`;
+  has(await call('Export', { path: 'worldbooks/测试书', folder: repo }), `to ${repo}/worldbooks/测试书`, 'export into a folder');
+  fs.writeFileSync(path.join(repo, 'worldbooks', '测试书', '世界观.txt'), fs.readFileSync(path.join(repo, 'worldbooks', '测试书', '世界观.txt'), 'utf8').replace('新的世界观', '新的世界观（仓库）').replace(/\n/g, '\r\n'));
+  has(await call('Import', { path: 'worldbooks/测试书', folder: repo }), '0 created, 1 updated', 'import from that folder');
+  assert.equal(Object.values((await get('/api/worlds/测试书')).entries).find(e => e.comment === '世界观').content, '新的世界观（仓库）', 'a copy written with \\r\\n comes back with \\n');
+  await call('Read', { file_path: 'worldbooks/测试书/世界观.txt' });
+  await call('Edit', { file_path: 'worldbooks/测试书/世界观.txt', old_string: '新的世界观（仓库）', new_string: '新的世界观' });
+  has(await call('Export', { path: 'worldbooks/测试书' }), 'Exported', 'the default folder again');
   fs.writeFileSync(person, fs.readFileSync(person, 'utf8').replace('阿明是猎人', '阿明是渔夫'));
   fs.mkdirSync(path.join(copies, 'worldbooks', '测试书', '地点'), { recursive: true });
   fs.writeFileSync(path.join(copies, 'worldbooks', '测试书', '地点', '码头.md'), '---\nstrategy:\n  keys: [码头]\n---\n码头在镇子东边');
@@ -334,7 +361,7 @@ try {
   const dry = await call('Import', { path: 'worldbooks/测试书', dry_run: true });
   for (const part of ['Nothing was changed', '- update worldbooks/测试书/人物.txt', '- create worldbooks/测试书/地点/码头.md']) has(dry, part, 'dry run');
   assert.equal(Object.values((await get('/api/worlds/测试书')).entries).find(e => e.comment === '人物').content, '阿明是猎人', 'a dry run changes nothing');
-  const imported = await call('Import', { path: 'workspace/tree/worldbooks/测试书' });
+  const imported = await call('Import', { path: 'worldbooks/测试书' });
   has(imported, '1 created, 1 updated, 0 deleted', 'import');
   has(imported, '- worldbooks/测试书/地点/坏的.md: ', 'a file that cannot be saved is reported, the others are saved');
   book = await get('/api/worlds/测试书');
@@ -414,7 +441,7 @@ try {
 
   // mt-eval: a page like the tab, from a command; a session goes on between commands
   const mtEval = (args, code) => new Promise(resolve => {
-    const run = spawn(process.execPath, ['scripts/mt-eval.mjs', ...args, '-e', code], { windowsHide: true, env: { ...process.env, MYTAVERN_URL: url, MYTAVERN_AUTH: '', MYTAVERN_WORKSPACE: path.join(fixture, 'app', 'workspace'), MYTAVERN_BROWSER: executablePath } });
+    const run = spawn(process.execPath, ['scripts/mt-eval.mjs', ...args, '-e', code], { windowsHide: true, env: { ...process.env, MYTAVERN_URL: url, MYTAVERN_AUTH: '', MYTAVERN_DATA: path.join(fixture, 'app', 'default-user'), MYTAVERN_BROWSER: executablePath } });
     let out = '';
     run.stdout.on('data', d => { out += d; });
     run.stderr.on('data', d => { out += d; });
@@ -464,15 +491,14 @@ try {
   has(await call('Grep', { pattern: '列出文件', path: 'chats/Lyra' }), chatFile, 'chats are searched');
   has(await call('Write', { file_path: `chats/Lyra/${chatFile}`, content: 'x' }), 'read-only', 'chats are read-only');
 
-  // pictures: Read shows a workspace picture to the model; the loop stores it and the model receives it
-  fs.mkdirSync(path.join(fixture, 'app', 'workspace'), { recursive: true });
-  fs.writeFileSync(path.join(fixture, 'app', 'workspace', 'shot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
-  const picture = JSON.parse(await call('Read', { file_path: 'workspace/shot.png' }));
+  // pictures: Read shows a picture on disk to the model; the loop stores it and the model receives it
+  fs.writeFileSync(path.join(scratch, 'shot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+  const picture = JSON.parse(await call('Read', { file_path: `${scratch}/shot.png` }));
   assert.deepEqual(picture.map(p => p.type), ['text', 'image_url']);
   assert.match(picture[1].image_url.url, /^data:image\/png;base64,/);
-  has(picture[0].text, 'workspace/shot.png', 'picture text');
+  has(picture[0].text, `${scratch}/shot.png`, 'picture text');
   const before = await page.evaluate(() => window.SillyTavern.getContext().chat.length);
-  await page.locator('#send_textarea').fill('[[mock-tool Read {"file_path":"workspace/shot.png"}]]');
+  await page.locator('#send_textarea').fill(`[[mock-tool Read ${JSON.stringify({ file_path: `${scratch}/shot.png` })}]]`);
   await page.locator('#send_but').click();
   await page.waitForFunction(n => {
     const chat = window.SillyTavern.getContext().chat;
@@ -486,9 +512,10 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('#chat .mt_tool_pictures img').length > 0, null, { timeout: 10000 });
 
   // calls of one step: the read-only ones run together, the write alone, and the results keep the written order
-  await call('Write', { file_path: 'workspace/并行源.md', content: '第一步' });
+  await call('Write', { file_path: `${scratch}/并行源.md`, content: '第一步' });
   const beforeBatch = await page.evaluate(() => window.SillyTavern.getContext().chat.length);
-  await page.locator('#send_textarea').fill('[[mock-tool Read {"file_path":"workspace/并行源.md"}]] [[mock-tool Grep {"pattern":"阿明","path":"worldbooks/测试书"}]] [[mock-tool Write {"file_path":"workspace/并行.md","content":"一"}]] [[mock-tool Glob {"pattern":"workspace"}]]');
+  const mock = (name, args) => `[[mock-tool ${name} ${JSON.stringify(args)}]]`;
+  await page.locator('#send_textarea').fill([mock('Read', { file_path: `${scratch}/并行源.md` }), mock('Grep', { pattern: '阿明', path: 'worldbooks/测试书' }), mock('Write', { file_path: `${scratch}/并行.md`, content: '一' }), mock('Glob', { path: scratch })].join(' '));
   await page.locator('#send_but').click();
   await page.waitForFunction(n => {
     const chat = window.SillyTavern.getContext().chat;
@@ -498,17 +525,23 @@ try {
   assert.deepEqual(batch.map(c => c.name), ['Read', 'Grep', 'Write', 'Glob'], 'results in the written order');
   has(batch[0].result, '第一步', 'a read of the batch');
   has(batch[1].result, 'worldbooks/测试书/', 'a search of the batch');
-  has(batch[2].result, 'Created workspace/并行.md', 'the write between');
+  has(batch[2].result, `Created ${scratch}/并行.md`, 'the write between');
   has(batch[3].result, '并行.md', 'a read after the write sees it');
 
-  // memory: saved with the file tools; this chat keeps the index it opened with, the next chat gets the new one
-  has(await call('Write', { file_path: 'workspace/memory/play-setup.md', content: '作者用「游玩」预设玩测试卡。' }), 'Created', 'save a memory');
-  has(await call('Write', { file_path: 'workspace/memory/MEMORY.md', content: '- play-setup.md: 作者玩测试卡用的预设 {{user}}' }), 'Created', 'index it');
+  // memory: saved with the file tools in her home; this chat keeps the index it opened with, the next chat gets the new one
   const memoryNow = () => page.evaluate(() => window.SillyTavern.getContext().extensionPrompts['lyra-memory']?.value ?? '');
+  has(await memoryNow(), `${home}/memory/MEMORY.md`, 'the memory index names its file');
+  has(await call('Write', { file_path: `${home}/memory/play-setup.md`, content: '作者用「游玩」预设玩测试卡。' }), 'Created', 'save a memory');
+  has(await call('Write', { file_path: `${home}/memory/MEMORY.md`, content: '- play-setup.md: 作者玩测试卡用的预设 {{user}}' }), 'Created', 'index it');
+  // the user's instructions in her home's LYRA.md come into every chat, from the next one on
+  has(await call('Write', { file_path: `${home}/LYRA.md`, content: '回答前先说「好的」。' }), 'Created', 'the user\'s LYRA.md');
   has(await memoryNow(), '(nothing saved yet)', 'the index of this chat does not change under it');
   await page.evaluate(() => window.SillyTavern.getContext().executeSlashCommandsWithOptions('/newchat'));
   await page.waitForFunction(() => (window.SillyTavern.getContext().extensionPrompts['lyra-memory']?.value ?? '').includes('play-setup.md'), null, { timeout: 15000 });
   has(await memoryNow(), '- play-setup.md: 作者玩测试卡用的预设 { {user}}', 'the next chat has the index, with its macros inert');
+  await page.waitForFunction(() => (window.SillyTavern.getContext().extensionPrompts['lyra-context']?.value ?? '').includes('LYRA.md'), null, { timeout: 15000 });
+  has(await contextNow(), '回答前先说「好的」。', 'the next chat has the user\'s instructions');
+  assert.notEqual((await folders()).scratch, scratch, 'a new chat has its own scratch folder');
 
   // the web: pages on this computer or network cannot be read; a provider without its key says so; with LIVE_WEB=1, the real web
   has(await call('WebFetch', { url: 'http://127.0.0.1/admin' }), 'An IP address cannot be visited', 'no private pages');
@@ -521,7 +554,7 @@ try {
     const page = await call('WebFetch', { url: 'https://example.com/' });
     for (const part of ['# Example Domain', 'https://example.com/', 'documentation examples']) has(page, part, 'read a page as Markdown');
     const wiki = await call('WebFetch', { url: 'https://en.wikipedia.org/wiki/Lyra' });
-    for (const part of ['# Lyra - Wikipedia', '(main text, as Markdown; whole: true gives the whole page)', '](https://en.wikipedia.org/wiki/', 'is saved to workspace/tool-results/WebFetch-']) has(wiki, part, 'a long article as Markdown, saved whole');
+    for (const part of ['# Lyra - Wikipedia', '(main text, as Markdown; whole: true gives the whole page)', '](https://en.wikipedia.org/wiki/', '/tool-results/WebFetch-']) has(wiki, part, 'a long article as Markdown, saved whole');
     has(await call('WebSearch', { query: 'Genshin Impact Nahida wiki' }), 'Results for "Genshin Impact Nahida wiki" (duckduckgo):\n1. ', 'search the web');
   }
 
@@ -535,18 +568,27 @@ try {
     return chat.length > n + 1 && !document.body.classList.contains('mt-generating') && chat.some(m => m.extra?.tool_invocations?.some(t => t.name === 'Agent'));
   }, agentBefore, { timeout: 30000 });
   const agentCall = await page.evaluate(() => window.SillyTavern.getContext().chat.flatMap(m => m.extra?.tool_invocations ?? []).find(t => t.name === 'Agent'));
-  for (const part of ['（模拟回复）', '2 requests, 1 tool calls', 'Files it changed (read them again before you edit them): worldbooks/测试书/子代理.txt', 'Its whole transcript: workspace/agents/']) has(agentCall.result, part, 'the subagent report');
+  for (const part of ['（模拟回复）', '2 requests, 1 tool calls', 'Files it changed (read them again before you edit them): worldbooks/测试书/子代理.txt', 'Its whole transcript: ', '/agents/']) has(agentCall.result, part, 'the subagent report');
   assert.equal(Object.values((await get('/api/worlds/测试书')).entries).find(e => e.comment === '子代理').content, '子代理写的条目', 'the subagent wrote the entry');
-  const transcriptFile = agentCall.result.match(/workspace\/(agents\/\S+\.md)/)[1];
-  const transcriptText = fs.readFileSync(path.join(fixture, 'app', 'workspace', transcriptFile), 'utf8');
+  const transcriptFile = agentCall.result.match(/Its whole transcript: (\S+\.md)/)[1];
+  const transcriptText = fs.readFileSync(transcriptFile, 'utf8');
   for (const part of ['# Subagent: 写一个条目', '## Task', '### Write (completed)', '## Report']) has(transcriptText, part, 'the transcript');
   // its write is recorded on the agent call, to be undone with the reply
   const recorded = await page.evaluate(() => JSON.stringify(window.SillyTavern.getContext().chat.map(m => m.extra?.mytavern)));
   has(recorded, '"resource":{"kind":"world","name":"测试书"}', 'the subagent\'s change is recorded');
   // the subagent's reads are its own: Lyra has not read the entry it wrote
   has(await call('Edit', { file_path: 'worldbooks/测试书/子代理.txt', old_string: '子代理', new_string: '改过' }), 'with Read before changing it', 'reads are per conversation');
-  const usage = fs.readdirSync(path.join(fixture, 'app', 'usage')).map(f => fs.readFileSync(path.join(fixture, 'app', 'usage', f), 'utf8')).join('');
+  const usage = fs.readdirSync(path.join(fixture, 'app', 'default-user', 'usage')).map(f => fs.readFileSync(path.join(fixture, 'app', 'default-user', 'usage', f), 'utf8')).join('');
   has(usage, '"source":"agent"', 'the subagent\'s requests are logged as agent');
+  // another character: Lyra's script stops and her tools go with it
+  const switched = page.evaluate(async () => {
+    const c = window.SillyTavern.getContext();
+    await c.selectCharacterById(c.characters.findIndex(x => x.name === '测试卡'));
+  });
+  // the card's embedded regex: ST asks whether to allow it
+  await page.locator('dialog[open] .popup-button-ok').click();
+  await switched;
+  await page.waitForFunction(() => !window.SillyTavern.getContext().ToolManager.tools.some(t => t.name === 'Read'), null, { timeout: 15000 });
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true }));
 } finally {

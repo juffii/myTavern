@@ -20,7 +20,7 @@ The panel works like SillyTavern's Connection Manager. Changes to the form take 
 
 ## API keys and proxies
 
-A key typed into the panel is saved when Connect is pressed. The key button next to the field adds, selects, renames and deletes saved keys, and each provider remembers its own address, model and key. Keys are stored in data/secrets.json on the server and never reach the browser. On the first start, myTavern copies the keys that SillyTavern's connections use; it does not read ST's key file after that.
+A key typed into the panel is saved when Connect is pressed. The key button next to the field adds, selects, renames and deletes saved keys, and each provider remembers its own address, model and key. Keys are stored in data/default-user/secrets.json on the server and never reach the browser. On the first start, myTavern copies the keys that SillyTavern's connections use; it does not read ST's key file after that.
 
 Reverse proxies can have passwords and can be saved as named presets; their passwords are kept on the server as well. The allowKeysExposure setting in config.json, off by default, lets STscript's key commands and extensions read saved keys in plain text.
 

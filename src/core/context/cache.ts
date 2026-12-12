@@ -118,5 +118,19 @@ export function analyzePrefix(
   return result;
 }
 
+/**
+ * What a renewal of a long cache on Claude sends: the request up to its last hour-long breakpoint. The
+ * five-minute ones after it (LLMMessage.cacheShort) have expired by then and the next turn does not read
+ * them, so sending them again would only write them anew. Unchanged when nothing is short, or when the
+ * cut would end on an assistant message (a prefill, which a thinking request turns into another message).
+ */
+export function renewalMessages(messages: LLMMessage[]): LLMMessage[] {
+  const firstShort = messages.findIndex(m => m.cache && m.cacheShort);
+  if (firstShort < 0) return messages;
+  const end = messages.findLastIndex((m, i) => i < firstShort && m.cache);
+  if (end < 0 || messages[end].role === 'assistant') return messages;
+  return messages.slice(0, end + 1);
+}
+
 /** Share of the prompt read from cache. */
 export const hitRate = (input?: number, cacheRead?: number): number | null => (input ? Math.min(1, (cacheRead ?? 0) / input) : null);

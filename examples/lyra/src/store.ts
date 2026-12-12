@@ -1,6 +1,6 @@
 /**
  * The file tree the tools work on: characters/<name>/…, worldbooks/<book>/<folder>/…/<entry>.<type>,
- * presets/<preset>/<prompt>.txt, chats/<character>/<chat>.txt (read-only), workspace/….
+ * presets/<preset>/<prompt>.txt, chats/<character>/<chat>.txt (read-only). Files on disk are disk.ts's.
  * Reads and writes go to the raw data (world books and presets through SillyTavern's own functions,
  * characters through Tavern Helper and writeExtensionField), so fields the files do not show are kept.
  */
@@ -11,15 +11,12 @@ import { folderEnd, folderName, folderOf, isWithin, normalizeFolder, parentFolde
 import { ctx, g } from './env';
 import * as YAML from 'yaml';
 import * as F from './format';
-import { MANIFEST_PATH, STATE_DIR, TREE_DIR, within, type Manifest } from './copies';
 
 export class ToolError extends Error {}
 
-export const ROOTS = ['characters', 'worldbooks', 'presets', 'chats', 'workspace'] as const;
+export const ROOTS = ['characters', 'worldbooks', 'presets', 'chats'] as const;
 /** read-only: the saved chats of each character */
 export const CHATS = 'chats';
-/** the tools' own folder on this computer (scripts, notes): plain files, also where shell commands start */
-export const WORKSPACE = 'workspace';
 
 export type Kind = 'info' | 'text' | 'greeting' | 'regex' | 'script' | 'vars' | 'legacy' | 'entry' | 'prompt' | 'params';
 export interface FileRec {
@@ -52,10 +49,10 @@ export interface Container {
   addImage?(rel: string, url: string): Promise<string>;
 }
 
-/** characters/<name>, worldbooks/<book>, presets/<preset>, or the workspace itself */
-export const baseOf = (c: Container): string => (c.scope === WORKSPACE ? WORKSPACE : `${c.scope}/${c.name}`);
-/** whether `base` is one character card, book, preset or the workspace (files are inside it), not a whole root */
-export const isContainerBase = (base: string): boolean => base === WORKSPACE || base.includes('/');
+/** characters/<name>, worldbooks/<book>, presets/<preset> */
+export const baseOf = (c: Container): string => `${c.scope}/${c.name}`;
+/** whether `base` is one character card, book or preset (files are inside it), not a whole root */
+export const isContainerBase = (base: string): boolean => base.includes('/');
 
 export const splitPath = (path: string): string[] => String(path ?? '').replaceAll('\\', '/').split('/').map(s => s.trim()).filter(Boolean);
 const bodySize = (text: string) => F.splitFile(text).body.length;
@@ -714,98 +711,6 @@ function presetContainer(name: string): Container {
   };
 }
 
-// ---- the workspace -----------------------------------------------------------------------------
-
-/** texts up to this size come with the listing (for search); larger ones are read one at a time */
-const WORKSPACE_TEXT_MAX = 200_000;
-
-function workspaceApi() {
-  const w = ctx().workspace;
-  if (!w) throw new ToolError('this version of myTavern has no workspace');
-  return w;
-}
-
-async function workspaceRec(path: string, size: number): Promise<FileRec> {
-  try {
-    const text = (await workspaceApi().read(path)) ?? '';
-    return { rel: path, text, kind: 'text', flags: [], size: text.length };
-  } catch {
-    return { rel: path, text: '', kind: 'text', flags: [`binary, ${size} bytes`], size, readonly: true };
-  }
-}
-
-/** folders a listing of the whole workspace leaves out: the working copies (thousands of files) and Lyra's bookkeeping */
-const HIDDEN = [TREE_DIR, STATE_DIR];
-const parentOf = (rel: string) => rel.split('/').slice(0, -1).join('/');
-
-export async function loadManifest(): Promise<Manifest> {
-  try {
-    const data = JSON.parse((await workspaceApi().read(MANIFEST_PATH)) || '{}');
-    return data && typeof data === 'object' && !Array.isArray(data) ? data as Manifest : {};
-  } catch {
-    return {};
-  }
-}
-export const saveManifest = (m: Manifest): Promise<void> => workspaceApi().write(MANIFEST_PATH, JSON.stringify(m));
-
-/**
- * The workspace; `rel` is the path asked for. Under tree/ (the working copies) files are listed by name
- * and size only, the folder asked for at a time: their texts are read one by one (Read) or in a
- * shell command.
- */
-function workspaceContainer(rel = ''): Container {
-  const inCopies = within(rel, TREE_DIR) || within(rel, STATE_DIR);
-  return {
-    scope: WORKSPACE,
-    name: '',
-    async files() {
-      if (inCopies) {
-        let { files } = await workspaceApi().list({ dir: rel });
-        // `rel` may be a file: it is found among the files of its folder
-        if (!files.length && rel.includes('/')) ({ files } = await workspaceApi().list({ dir: parentOf(rel) }));
-        return files.map(f => ({ rel: f.path, text: '', kind: 'text' as Kind, flags: [], size: f.size }));
-      }
-      const { files } = await workspaceApi().list({ skip: HIDDEN });
-      return Promise.all(files.map(f => (f.size <= WORKSPACE_TEXT_MAX
-        ? workspaceRec(f.path, f.size)
-        : { rel: f.path, text: '', kind: 'text' as Kind, flags: [`${f.size} bytes`], size: f.size, lazy: true })));
-    },
-    async footer() {
-      const counts = new Map<string, number>();
-      for (const copy of Object.keys(await loadManifest())) {
-        const dir = copy.split('/').slice(0, 3).join('/');
-        counts.set(dir, (counts.get(dir) ?? 0) + 1);
-      }
-      return [...counts].map(([dir, n]) => `${dir}/ ${n} files (a working copy made by Export; list it with Glob ${WORKSPACE}/${dir}/**)`);
-    },
-    async read(path) {
-      try {
-        const text = await workspaceApi().read(path);
-        return text === null ? null : { rel: path, text, kind: 'text' as Kind, flags: [], size: text.length };
-      } catch {
-        // a binary file, or a directory
-        const dir = parentOf(path);
-        const f = (await workspaceApi().list(dir ? { dir } : { skip: HIDDEN })).files.find(x => x.path === path);
-        return f ? workspaceRec(f.path, f.size) : null;
-      }
-    },
-    async write(rel, text) {
-      await workspaceApi().write(rel, text);
-      return { rel };
-    },
-    async remove(rel) {
-      if (!(await workspaceApi().remove(rel))) throw new ToolError(`no such file: ${WORKSPACE}/${rel}`);
-    },
-    async move(rel, to) {
-      if (!to) throw new ToolError('workspace files have no order: give Move a destination');
-      const parts = splitPath(to);
-      const target = (parts[0] === WORKSPACE ? parts.slice(1) : parts).join('/');
-      await workspaceApi().move(rel, target);
-      return `Renamed to ${WORKSPACE}/${target}`;
-    },
-  };
-}
-
 // ---- chats -------------------------------------------------------------------------------------
 
 const enc = encodeURIComponent;
@@ -897,8 +802,9 @@ export function resolve(path: string): Resolved {
   const parts = splitPath(path);
   if (!parts.length) return { base: '', rel: '' };
   const [root, name, ...rest] = parts;
-  if (!(ROOTS as readonly string[]).includes(root)) throw new ToolError(`a path starts with ${ROOTS.map(x => `${x}/`).join(', ')}`);
-  if (root === WORKSPACE) return { container: workspaceContainer(parts.slice(1).join('/')), base: WORKSPACE, rel: parts.slice(1).join('/') };
+  if (!(ROOTS as readonly string[]).includes(root)) {
+    throw new ToolError(`${path} is not in the file tree, whose paths start with ${ROOTS.map(x => `${x}/`).join(', ')}; a file on this computer is named by its absolute path (this chat has no working directory to take a relative path from)`);
+  }
   if (!name) return { base: root, rel: '' };
   const base = `${root}/${name}`;
   const rel = rest.join('/');
@@ -938,22 +844,20 @@ export async function createCard(stem: string, text: string): Promise<string> {
   return `characters/${ref.stem}`;
 }
 
-/** Every character card, book and preset under `root` (character cards, worldbooks or presets), or the workspace. */
+/** Every character card, book and preset under `root` (character cards, worldbooks or presets). */
 export function containersOf(root: string): Container[] {
   if (root === 'characters') return cardRefs().map(cardContainer);
   if (root === CHATS) return cardRefs().map(chatContainer);
   if (root === 'worldbooks') return [...ctx().worldNames].map(worldContainer);
-  if (root === WORKSPACE) return ctx().workspace ? [workspaceContainer()] : [];
   return ctx().getPresetManager('openai').getAllPresets().map(presetContainer);
 }
 
 export async function rootListing(): Promise<string> {
   const pm = ctx().getPresetManager('openai');
-  const files = await ctx().workspace?.list({ skip: HIDDEN }).then(w => w.files.length).catch(() => null);
   return [
     `characters/ ${cardRefs().length} character cards`, `worldbooks/ ${ctx().worldNames.length} books`, `presets/ ${pm.getAllPresets().length} presets`,
     `chats/ the saved chats of each character (read-only)`,
-    ...(files == null ? [] : [`workspace/ ${files} files (your own scripts and notes; shell commands start here)`]),
+    '(files on this computer are named by their absolute paths)',
   ].join('\n');
 }
 

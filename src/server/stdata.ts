@@ -126,13 +126,45 @@ async function backupFile(full: string, backupRoot: string | undefined, kind: st
   if (!fs.existsSync(target)) await fsp.copyFile(full, target);
 }
 
+/**
+ * Summaries of the chat files read, by path, with the time and size they were read at: a chat list reads only
+ * the files written since (a long chat is MB, and a character can have hundreds).
+ */
+const chatSummaries = new Map<string, { mtimeMs: number; size: number; summary: ChatSummary }>();
+/** Enough for every chat of a large library; the least recently listed go first. */
+const MAX_CHAT_SUMMARIES = 20000;
+
 /** Message count and last message of a chat file; an unreadable chat is still listed. */
-async function summarizeChat(full: string, stat: fs.Stats): Promise<ChatSummary> {
+export async function summarizeChat(full: string, stat: fs.Stats): Promise<ChatSummary> {
+  const known = chatSummaries.get(full);
+  if (known && known.mtimeMs === stat.mtimeMs && known.size === stat.size) {
+    // listed again: it moves to the end, the last the cap removes
+    chatSummaries.delete(full);
+    chatSummaries.set(full, known);
+    return { ...known.summary };
+  }
+  const { summary, read } = await readChatSummary(full, stat);
+  chatSummaries.delete(full);
+  // a file that could not be read (locked while it is written) is read again next time
+  if (read) chatSummaries.set(full, { mtimeMs: stat.mtimeMs, size: stat.size, summary });
+  if (chatSummaries.size > MAX_CHAT_SUMMARIES) chatSummaries.delete(chatSummaries.keys().next().value!);
+  return { ...summary };
+}
+
+async function readChatSummary(full: string, stat: fs.Stats): Promise<{ summary: ChatSummary; read: boolean }> {
+  let read = false;
   let messageCount = 0;
   let lastMessage = '';
+  let cwd: string | undefined;
   try {
     const lines = (await fsp.readFile(full, 'utf8')).split('\n').filter(l => l.trim());
+    read = true;
     messageCount = Math.max(0, lines.length - 1);
+    // the folder the chat works in (web/st/files.ts), for the chat list
+    try {
+      const dir = JSON.parse(lines[0] ?? '{}')?.chat_metadata?.mytavern_cwd;
+      if (typeof dir === 'string' && dir) cwd = dir;
+    } catch { /* no header */ }
     // Tool loops end with hidden system tool results and often an empty reply, so preview the last visible text
     for (let i = lines.length - 1; i > 0 && !lastMessage; i--) {
       let msg: { mes?: unknown; is_system?: boolean } | null = null;
@@ -142,7 +174,20 @@ async function summarizeChat(full: string, stat: fs.Stats): Promise<ChatSummary>
     }
     if (!lastMessage && messageCount) lastMessage = '[The message is empty]';
   } catch { /* keep the defaults */ }
-  return { file: path.basename(full).replace(/\.jsonl$/, ''), messageCount, lastMessage, lastDate: stat.mtimeMs, size: stat.size };
+  return { summary: { file: path.basename(full).replace(/\.jsonl$/, ''), messageCount, lastMessage, lastDate: stat.mtimeMs, size: stat.size, ...(cwd ? { cwd } : {}) }, read };
+}
+
+/**
+ * Renames `tmp` over `full`. Windows refuses while anything has `full` open (a read of it by another request,
+ * a virus scanner, a sync client), for as long as that lasts: tried again for about two seconds.
+ */
+async function renameOver(tmp: string, full: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await fsp.rename(tmp, full); } catch (err) {
+      if (attempt >= 12 || !['EPERM', 'EACCES', 'EBUSY'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
+      await new Promise(resolve => setTimeout(resolve, 10 * 1.5 ** attempt));
+    }
+  }
 }
 
 const pendingWrites = new Map<string, Promise<void>>();
@@ -150,7 +195,7 @@ async function writeAtomic(full: string, data: string | Buffer): Promise<void> {
   const key = path.resolve(full).toLowerCase();
   const write = (pendingWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
     const tmp = `${full}.${crypto.randomUUID()}.tmp`;
-    try { await fsp.writeFile(tmp, data); await fsp.rename(tmp, full); }
+    try { await fsp.writeFile(tmp, data); await renameOver(tmp, full); }
     finally { await fsp.rm(tmp, { force: true }); }
   });
   pendingWrites.set(key, write);
@@ -185,6 +230,35 @@ export function buildCardJson(character: Character, previous?: any): any {
 /** ST calculateDataSize: the length of a card's data values as text. */
 export function dataSize(data: object | undefined): number {
   return data && typeof data === 'object' ? Object.values(data).reduce((n, v) => n + String(v).length, 0) : 0;
+}
+
+/** ST toShallow (src/endpoints/characters.js): the fields a character list shows, of a processCharacter result. */
+export function toShallow(character: Record<string, any>): Record<string, any> {
+  const data = character.data ?? {};
+  return {
+    shallow: true,
+    name: character.name,
+    avatar: character.avatar,
+    chat: character.chat,
+    fav: character.fav,
+    date_added: character.date_added,
+    create_date: character.create_date,
+    date_last_chat: character.date_last_chat,
+    chat_size: character.chat_size,
+    data_size: character.data_size,
+    tags: character.tags,
+    data: {
+      name: data.name ?? '',
+      character_version: data.character_version ?? '',
+      creator: data.creator ?? '',
+      creator_notes: data.creator_notes ?? '',
+      tags: data.tags ?? [],
+      extensions: {
+        fav: data.extensions?.fav ?? false,
+        world: data.extensions?.world ?? '',
+      },
+    },
+  };
 }
 
 /** Words of Latin-script text plus each CJK character (Chinese has no spaces to count words by). */
@@ -248,6 +322,11 @@ export class STData {
       if (fs.existsSync(full)) chats.push(await summarizeChat(full, await fsp.stat(full)));
     }
     return chats;
+  }
+
+  /** The file of a group's chat. */
+  groupChatFile(file: string): string {
+    return safeJoin(this.dir('group chats'), `${file}.jsonl`);
   }
 
   async readGroupChat(id: string, file: string): Promise<ChatFile> {
@@ -320,8 +399,12 @@ export class STData {
     return { raw, character, stat };
   }
 
-  /** Every card in full (ST loads them all: performance.lazyLoadCharacters is off by default), with its list fields. */
-  async listCharacters(): Promise<CharacterSummary[]> {
+  /**
+   * Every character's list fields, without the cards: the page reads each card on its own (/api/characters/:avatar,
+   * tagged, so a card that did not change costs a 304). `shallow` (config.json performance.lazyLoadCharacters, ST's
+   * key) gives ST's toShallow notes, whole: then the page reads only the cards it opens.
+   */
+  async listCharacters({ shallow = false } = {}): Promise<CharacterSummary[]> {
     const out: CharacterSummary[] = [];
     for (const f of await this.characterFiles()) {
       try {
@@ -331,7 +414,8 @@ export class STData {
           avatar: f,
           name: c.name,
           tags: c.data.tags ?? [],
-          creator_notes: (c.data.creator_notes ?? '').slice(0, 400),
+          // the list shows the start; ST's shallow characters carry the notes whole
+          creator_notes: shallow ? (c.data.creator_notes ?? '') : (c.data.creator_notes ?? '').slice(0, 400),
           fav: !!c.data.extensions?.fav && String(c.data.extensions.fav) !== 'false',
           dateLastChat,
           chatCount,
@@ -342,7 +426,7 @@ export class STData {
           date_added: stat.birthtimeMs || stat.ctimeMs,
           chat: c.chat ?? '',
           data_size: dataSize(c.data),
-          card: c,
+          world: typeof c.data.extensions?.world === 'string' ? c.data.extensions.world : '',
         } as CharacterSummary);
       } catch (err) {
         console.warn(`[st] skipping character ${f}:`, (err as Error).message);
@@ -380,9 +464,9 @@ export class STData {
     return structuredClone((await this.readCard(avatar)).character);
   }
 
-  /** ST's /api/characters/all: every card as stCharacter gives it. */
-  async stCharacters(): Promise<Record<string, any>[]> {
-    const out = await Promise.all((await this.characterFiles()).map(f => this.stCharacter(f).catch(err => {
+  /** ST's /api/characters/all: every card as stCharacter gives it, or as ST's toShallow when `shallow`. */
+  async stCharacters({ shallow = false } = {}): Promise<Record<string, any>[]> {
+    const out = await Promise.all((await this.characterFiles()).map(f => this.stCharacter(f).then(c => (shallow ? toShallow(c) : c)).catch(err => {
       console.error(`Could not process character: ${f}`, err);
       return null;
     })));
@@ -575,6 +659,29 @@ export class STData {
     return name;
   }
 
+  /** ST /api/backgrounds/delete: false when there is no such background. A copy is kept with the backups. */
+  async deleteBackground(file: string): Promise<boolean> {
+    const full = safeJoin(this.dir('backgrounds'), file);
+    if (!fs.existsSync(full)) return false;
+    await backupFile(full, this.backupRoot, 'backgrounds');
+    await fsp.unlink(full);
+    return true;
+  }
+
+  /** ST /api/backgrounds/rename: false when the background is missing or the new name is taken. */
+  async renameBackground(from: string, to: string): Promise<boolean> {
+    const dir = this.dir('backgrounds');
+    const source = safeJoin(dir, from), target = safeJoin(dir, to);
+    if (!fs.existsSync(source) || !BACKGROUND_FILE.test(to)) return false;
+    // a different file of that name is not replaced; a change of case only renames the same file (Windows)
+    if (fs.existsSync(target)) {
+      const a = fs.statSync(source), b = fs.statSync(target);
+      if (a.ino !== b.ino || a.dev !== b.dev) return false;
+    }
+    await fsp.rename(source, target);
+    return true;
+  }
+
   // ---- chats ----------------------------------------------------------------
 
   chatDir(avatar: string): string {
@@ -609,8 +716,13 @@ export class STData {
     return Promise.all(found.slice(0, limit).map(async x => ({ avatar: x.avatar, ...(await summarizeChat(x.full, x.stat)) })));
   }
 
+  /** The file a chat of `avatar` is kept in. */
+  chatFile(avatar: string, file: string): string {
+    return safeJoin(this.chatDir(avatar), `${file}.jsonl`);
+  }
+
   async readChat(avatar: string, file: string): Promise<ChatFile> {
-    const text = await fsp.readFile(safeJoin(this.chatDir(avatar), `${file}.jsonl`), 'utf8');
+    const text = await fsp.readFile(this.chatFile(avatar, file), 'utf8');
     return parseChatJsonl(text);
   }
 
@@ -838,67 +950,79 @@ export class STData {
     return JSON.parse(await fsp.readFile(full, 'utf8'));
   }
 
-  async settingsSummary(): Promise<STSettingsSummary> {
-    const s = await this.rawSettings();
-    const pu = s.power_user ?? {};
-    const oai = s.oai_settings ?? {};
-    const wi = s.world_info_settings ?? {};
-    const ext = s.extension_settings ?? {};
-    const personaNames: Record<string, string> = pu.personas ?? {};
-    const personaDescs: Record<string, any> = pu.persona_descriptions ?? {};
-    const userAvatar = s.user_avatar ?? 'user-default.png';
-    const personas: Persona[] = Object.entries(personaNames).map(([avatar, name]) => {
-      const d = personaDescs[avatar] ?? {};
-      return {
-        avatar,
-        name: String(name),
-        description: String(d.description ?? (avatar === userAvatar ? pu.persona_description ?? '' : '')),
-        position: Number(d.position ?? pu.persona_description_position ?? 0),
-        depth: Number(d.depth ?? pu.persona_description_depth ?? 2),
-        role: Number(d.role ?? pu.persona_description_role ?? 0),
-        lorebook: d.lorebook ?? '',
-      };
-    });
-    const source = String(oai.chat_completion_source ?? 'openai');
-    return {
-      userName: String(personaNames[userAvatar] ?? s.username ?? 'User'),
-      userAvatar,
-      personas,
-      wi: {
-        depth: Number(wi.world_info_depth ?? 2),
-        budgetPercent: Number(wi.world_info_budget ?? 25),
-        budgetCap: Number(wi.world_info_budget_cap ?? 0),
-        recursive: !!wi.world_info_recursive,
-        caseSensitive: !!wi.world_info_case_sensitive,
-        matchWholeWords: !!wi.world_info_match_whole_words,
-        useGroupScoring: !!wi.world_info_use_group_scoring,
-        maxRecursionSteps: Number(wi.world_info_max_recursion_steps ?? 0),
-        minActivations: Number(wi.world_info_min_activations ?? 0),
-        minActivationsDepthMax: Number(wi.world_info_min_activations_depth_max ?? 0),
-        includeNames: wi.world_info_include_names ?? true,
-        characterStrategy: Number(wi.world_info_character_strategy ?? 1),
-        overflowAlert: !!wi.world_info_overflow_alert,
-        globalSelect: wi.world_info?.globalSelect ?? [],
-        charLore: wi.world_info?.charLore ?? [],
-      },
-      regex: Array.isArray(ext.regex) ? ext.regex : [],
-      characterAllowedRegex: Array.isArray(ext.character_allowed_regex) ? ext.character_allowed_regex : [],
-      presetAllowedRegex: ext.preset_allowed_regex ?? {},
-      globalVariables: ext.variables?.global ?? {},
-      presetName: String(oai.preset_settings_openai ?? 'Default'),
-      connection: {
-        source,
-        customUrl: String(oai.custom_url ?? ''),
-        customModel: String(oai.custom_model ?? ''),
-        model: String(oai[MODEL_KEY[source] ?? 'openai_model'] ?? ''),
-        postProcessing: String(oai.custom_prompt_post_processing ?? ''),
-        reverseProxy: String(oai.reverse_proxy ?? ''),
-        temperature: oai.temp_openai,
-        maxContext: oai.openai_max_context,
-        maxTokens: oai.openai_max_tokens,
-      },
-    };
+  /** ST's secrets.json (API keys), read only when the user imports them; {} when there is none. */
+  async rawSecrets(): Promise<any> {
+    const full = this.dir('secrets.json');
+    if (!fs.existsSync(full)) return {};
+    return JSON.parse(await fsp.readFile(full, 'utf8'));
   }
 
+  async settingsSummary(): Promise<STSettingsSummary> {
+    return summarizeSTSettings(await this.rawSettings());
+  }
+}
 
+/** The parts of an ST settings.json myTavern reads: personas, world info settings, regexes, the selected preset and connection. */
+export function summarizeSTSettings(s: any): STSettingsSummary {
+  s ??= {};
+  const pu = s.power_user ?? {};
+  const oai = s.oai_settings ?? {};
+  const wi = s.world_info_settings ?? {};
+  const ext = s.extension_settings ?? {};
+  const personaNames: Record<string, string> = pu.personas ?? {};
+  const personaDescs: Record<string, any> = pu.persona_descriptions ?? {};
+  const userAvatar = s.user_avatar ?? 'user-default.png';
+  const personas: Persona[] = Object.entries(personaNames).map(([avatar, name]) => {
+    const d = personaDescs[avatar] ?? {};
+    return {
+      avatar,
+      name: String(name),
+      description: String(d.description ?? (avatar === userAvatar ? pu.persona_description ?? '' : '')),
+      position: Number(d.position ?? pu.persona_description_position ?? 0),
+      depth: Number(d.depth ?? pu.persona_description_depth ?? 2),
+      role: Number(d.role ?? pu.persona_description_role ?? 0),
+      lorebook: d.lorebook ?? '',
+      ...(d.title ? { title: String(d.title) } : {}),
+      ...(Array.isArray(d.connections) ? { connections: d.connections } : {}),
+    };
+  });
+  const source = String(oai.chat_completion_source ?? 'openai');
+  return {
+    userName: String(personaNames[userAvatar] ?? s.username ?? 'User'),
+    userAvatar,
+    personas,
+    wi: {
+      depth: Number(wi.world_info_depth ?? 2),
+      budgetPercent: Number(wi.world_info_budget ?? 25),
+      budgetCap: Number(wi.world_info_budget_cap ?? 0),
+      recursive: !!wi.world_info_recursive,
+      caseSensitive: !!wi.world_info_case_sensitive,
+      matchWholeWords: !!wi.world_info_match_whole_words,
+      useGroupScoring: !!wi.world_info_use_group_scoring,
+      maxRecursionSteps: Number(wi.world_info_max_recursion_steps ?? 0),
+      minActivations: Number(wi.world_info_min_activations ?? 0),
+      minActivationsDepthMax: Number(wi.world_info_min_activations_depth_max ?? 0),
+      includeNames: wi.world_info_include_names ?? true,
+      characterStrategy: Number(wi.world_info_character_strategy ?? 1),
+      overflowAlert: !!wi.world_info_overflow_alert,
+      globalSelect: wi.world_info?.globalSelect ?? [],
+      charLore: wi.world_info?.charLore ?? [],
+    },
+    regex: Array.isArray(ext.regex) ? ext.regex : [],
+    characterAllowedRegex: Array.isArray(ext.character_allowed_regex) ? ext.character_allowed_regex : [],
+    presetAllowedRegex: ext.preset_allowed_regex ?? {},
+    globalVariables: ext.variables?.global ?? {},
+    presetName: String(oai.preset_settings_openai ?? 'Default'),
+    connection: {
+      source,
+      customUrl: String(oai.custom_url ?? ''),
+      customModel: String(oai.custom_model ?? ''),
+      model: String(oai[MODEL_KEY[source] ?? 'openai_model'] ?? ''),
+      postProcessing: String(oai.custom_prompt_post_processing ?? ''),
+      reverseProxy: String(oai.reverse_proxy ?? ''),
+      temperature: oai.temp_openai,
+      maxContext: oai.openai_max_context,
+      maxTokens: oai.openai_max_tokens,
+    },
+  };
 }

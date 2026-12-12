@@ -25,7 +25,7 @@ try {
   const extensionSettings = { ...(settings.extensionSettings ?? {}), context_manager: {
     compression: { enabled: true, auto: true, notify: false, preset: { id: 'agent', prepareAt: { value: 1500, unit: 'tokens' }, applyAfter: { value: 100000, unit: 'tokens' }, toolClearing: { enabled: false } } },
   } };
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', maxSteps: 4, extensionSettings }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', maxSteps: 4, extensionSettings }) });
   browser = await chromium.launch({ executablePath, headless: true });
   const page = await browser.newPage({ viewport: { width: 1200, height: 900 }, locale: 'en-US' });
   const errors = [];
@@ -72,7 +72,7 @@ try {
   assert.equal(result.replied, true);
   const text = r => JSON.stringify(r);
   // a summarizing request ends with the summary instruction
-  const summarizes = r => String((r.mytavern?.request ?? r.request ?? r).messages.at(-1)?.content ?? '').includes('暂停当前任务');
+  const summarizes = r => String((r.mytavern?.request?.messages ?? r.request?.messages ?? r.messages).at(-1)?.content ?? '').includes('暂停当前任务');
   const chatRequests = requests.filter(r => !summarizes(r));
   const summarizing = requests.filter(summarizes);
   assert.equal(chatRequests.length, 2, 'the tool step and the answer');

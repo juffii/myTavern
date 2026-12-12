@@ -1,0 +1,35 @@
+/* myTavern's colours: the warm amber of the logo on the default theme's neutrals */
+:root {
+  --vp-c-brand-1: #b4500f;
+  --vp-c-brand-2: #c9621b;
+  --vp-c-brand-3: #b4500f;
+  --vp-c-brand-soft: rgba(217, 119, 6, 0.14);
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #c2410c 20%, #f2a65a);
+  --vp-home-hero-image-background-image: linear-gradient(135deg, rgba(242, 166, 90, 0.45), rgba(194, 65, 12, 0.25));
+  --vp-home-hero-image-filter: blur(56px);
+}
+
+.dark {
+  --vp-c-brand-1: #f2a65a;
+  --vp-c-brand-2: #e8904a;
+  --vp-c-brand-3: #c2570f;
+  --vp-c-brand-soft: rgba(242, 166, 90, 0.16);
+}
+
+@media (min-width: 960px) {
+  :root {
+    --vp-home-hero-image-filter: blur(72px);
+  }
+}
+
+/* tables of settings read better at full width */
+.vp-doc table {
+  display: table;
+  width: 100%;
+}
+
+.vp-doc th {
+  white-space: nowrap;
+}

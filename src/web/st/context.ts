@@ -42,7 +42,11 @@ import { loader } from './action-loader';
 import { MessageFormatter } from './message-formatter';
 import { attachReplyImages, renderMessageMedia } from './message-media';
 import { tab } from './tab';
-import { shell, workspace } from './shell';
+import { shell, tasks } from './shell';
+import { appOfFunction, frameOfFunction } from './apps';
+import { permissions, setToolOwners } from './permissions';
+import { files } from './files';
+import { preview } from './preview';
 import { storeToolPictures } from './tool-pictures';
 import {
   swipe, swipe_left, swipe_right, showSwipeButtons, hideSwipeButtons, refreshSwipeButtons, isSwipingAllowed, swipeState,
@@ -70,6 +74,28 @@ function unregisterMacro(key: string): void {
 // ---- function tools (ToolManager) → myTavern agent tools --------------------------------------
 
 export const functionTools = new ToolRegistry();
+// what a tool does is counted to the app that registered it (st/permissions.ts)
+functionTools.resolveOwner = tool => {
+  const frame = frameOfFunction(tool.action);
+  if (frame?.contentWindow) watchToolFrame(tool.action, frame.contentWindow);
+  return appOfFunction(tool.action);
+};
+// A tool made in a frame (a Tavern Helper script's or a message's) goes when the frame does: the script
+// has unloaded, for example because another chat was opened or the card was deleted. A removed frame's
+// window reads as closed.
+const toolFrames = new WeakMap<Function, Window>();
+let frameWatch: MutationObserver | null = null;
+function watchToolFrame(action: Function, win: Window): void {
+  toolFrames.set(action, win);
+  if (frameWatch) return;
+  frameWatch = new MutationObserver(records => {
+    if (!records.some(r => r.removedNodes.length)) return;
+    functionTools.prune(t => !!toolFrames.get(t.action)?.closed);
+    if (!functionTools.tools.some(t => toolFrames.has(t.action))) { frameWatch?.disconnect(); frameWatch = null; }
+  });
+  frameWatch.observe(document.documentElement, { childList: true, subtree: true });
+}
+setToolOwners(name => functionTools.ownerOf(name));
 export function scriptAgentTools(): AgentTool[] {
   // inline pictures a tool returns are stored, so the chat keeps links (tool-pictures.ts)
   return functionTools.agentTools().map(t => ({ ...t, run: async (args, host) => storeToolPictures(await t.run(args, host)), formatMessage: async args => {
@@ -451,8 +477,14 @@ export function buildContext(): Record<string, any> {
     rollbackChanges: async (messageIds: number[], opts?: { ask?: boolean; swipes?: boolean; action?: string }) => (await import('./changes')).rollbackChanges(messageIds, opts),
     /** myTavern: run a command on this computer from a tool call, asking the user (st/shell.ts) */
     shell,
-    /** myTavern: the tools' own folder on this computer */
-    workspace,
+    /** myTavern: commands left running in the background, whose end can be told to the chat (st/shell.ts, st/tasks.ts) */
+    tasks,
+    /** myTavern: what apps are allowed, and an app's own policy for its tools' access (st/permissions.ts) */
+    permissions,
+    /** myTavern: files on this computer by absolute path, the chat's folders and the tools' own (st/files.ts) */
+    files,
+    /** myTavern: the preview window, a page of the chat's folders or of a port of this computer, and screenshots of it (st/preview.ts) */
+    preview,
     /** myTavern: a subagent with its own conversation, run from inside a tool call (ChatSession.runSubagent) */
     runSubagent: (opts: Parameters<ChatSession['runSubagent']>[0]) => {
       if (!st.session) throw new Error('No chat is open');

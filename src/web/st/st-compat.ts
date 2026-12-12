@@ -7,14 +7,15 @@
 import { normalizeWorldBook } from '@core/st/card';
 import { api, isAppRequest } from '../api';
 import { eventSource, event_types } from './bus';
-import { st, chat, chatMetadata, powerUser, charaFileName } from './state';
+import { st, chat, chatMetadata, powerUser, charaFileName, name1 } from './state';
 import { chatRenderer } from './chat-dom';
 import { worldNames, saveWorldInfo, invalidateWorld, newWorldEntry, freeUid, refreshWorldNames } from './data';
 import { callGenericPopup, POPUP_TYPE } from './popup';
 import { getFileText } from './util';
 import { deleteExtension as removeExtension, extensionRecords, installExtension as addExtension } from './extensions';
-import { setChatLorebook, setCurrentCharLorebooks } from './lorebook-binding';
+import { setChatLorebook } from './lorebook-binding';
 import { offerEmbeddedImports } from './embedded';
+import { userKey } from '../account';
 
 const toast = (kind: 'info' | 'success' | 'warning' | 'error', text: string, title?: string) => (window as any).toastr?.[kind]?.(text, title);
 
@@ -177,7 +178,7 @@ export async function processDroppedFiles(files: File[], extraData: Map<File, st
   for (const file of files) {
     try {
       const name = extraData.get(file) ?? file.name;
-      const r = await api.importCharacter(file, /\.[a-z0-9]+$/i.test(name) ? name : `${name}${file.name.match(/\.[a-z0-9]+$/i)?.[0] ?? '.png'}`);
+      const r = await api.importCharacter(file, /\.[a-z0-9]+$/i.test(name) ? name : `${name}${file.name.match(/\.[a-z0-9]+$/i)?.[0] ?? '.png'}`, name1());
       toast('success', r.name, 'Character Created');
       await offerEmbeddedImports(r);
     } catch (err) {
@@ -297,7 +298,7 @@ export async function onWorldInfoChange(args: any, text = ''): Promise<void> {
 /** Open the World Info panel at a book. */
 export function openWorldInfoEditor(worldName: string): void {
   if (!worldNames.includes(worldName)) return;
-  try { localStorage.setItem('mytavern:wiSelected', JSON.stringify(worldName)); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(userKey('mytavern:wiSelected'), JSON.stringify(worldName)); } catch { /* storage unavailable */ }
   window.dispatchEvent(new CustomEvent('mt-world-select', { detail: worldName }));
   void import('../ui/shell').then(m => m.openDrawerById('WorldInfo'));
 }
@@ -316,8 +317,8 @@ export async function assignLorebookToChat({ shiftKey = false, altKey = false }:
   await callGenericPopup(wrap, POPUP_TYPE.TEXT);
 }
 
-/** ST charUpdatePrimaryWorld: binds the current character's main book ('' unbinds it). */
-export const charUpdatePrimaryWorld = (name: string) => setCurrentCharLorebooks({ primary: name || null });
+/** ST charUpdatePrimaryWorld: binds the main book of the card in ST's character form ('' unbinds it). */
+export { charUpdatePrimaryWorld } from './character-form';
 
 async function updateAuxBooks(fileName: string, update: (books: string[]) => string[]): Promise<void> {
   const charLore = structuredClone(st.settings?.charLore ?? []);
@@ -346,16 +347,19 @@ export async function importWorldInfo(file: File): Promise<void> {
   }
 }
 
-/** ST importFromExternalUrl: downloads a character card or a lorebook through the server and imports it. */
+/** ST importFromExternalUrl: downloads a character card or a lorebook (by link, or by a site's ID) through the server and imports it. */
 export async function importFromExternalUrl(url: string, { preserveFileName = null }: { preserveFileName?: string | null } = {}): Promise<void> {
-  const response = await fetch('/api/content/importURL', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+  const endpoint = URL.canParse(url) ? '/api/content/importURL' : '/api/content/importUUID';
+  const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
   if (!response.ok) {
     toast('info', (await response.text()) || response.statusText, 'Custom content import failed');
     return;
   }
   const blob = await response.blob();
   const fileName = preserveFileName ?? (response.headers.get('Content-Disposition')?.split('filename=')[1]?.replace(/"/g, '') || 'import');
-  const file = new File([blob], decodeURIComponent(fileName), { type: blob.type });
+  let name = fileName;
+  try { name = decodeURIComponent(fileName); } catch { /* not encoded */ }
+  const file = new File([blob], name, { type: blob.type });
   const kind = response.headers.get('X-Custom-Content-Type');
   if (kind === 'character') await processDroppedFiles([file]);
   else if (kind === 'lorebook') await importWorldInfo(file);

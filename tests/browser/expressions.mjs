@@ -29,7 +29,7 @@ try {
     child.once('error', reject); child.once('exit', code => { clearTimeout(timer); reject(new Error(`Server exited ${code}`)); });
     child.stdout.on('data', buffer => { const match = String(buffer).match(/server on (http:\/\/[^\s]+)/); if (match) { clearTimeout(timer); resolve(match[1]); } });
   });
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', powerUser: { auto_load_chat: false } }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', presetName: 'Default', powerUser: { auto_load_chat: false } }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(fs.existsSync);
   browser = await chromium.launch({ executablePath, headless: true });
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
@@ -40,7 +40,7 @@ try {
     const request = body?.mytavern?.request;
     if (!request || body.mytavern?.meta?.source !== 'expressions') return route.continue();
     requests++;
-    assert.equal(request.messages.length, 2);
+    assert.equal(body.messages.length, 2);
     assert.equal(request.tool_choice, 'none');
     if (release) await release.promise;
     // the classification asks for a complete answer (stream: false): the wire answer is a chat-completions JSON

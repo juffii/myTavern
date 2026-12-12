@@ -52,7 +52,7 @@ try {
   };
   const text = r => JSON.stringify(r);
   // a summarizing request ends with the summary instruction
-  const summarizes = r => String((r.mytavern?.request ?? r.request ?? r).messages.at(-1)?.content ?? '').includes('暂停当前任务');
+  const summarizes = r => String((r.mytavern?.request?.messages ?? r.request?.messages ?? r.messages).at(-1)?.content ?? '').includes('暂停当前任务');
 
   await send(long('OLD_A'), 1);
   assert.equal(requests.filter(summarizes).length, 0, 'a request that fits is not compressed');

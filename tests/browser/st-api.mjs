@@ -35,8 +35,9 @@ const fake = http.createServer((req, res) => {
 fake.listen(0, '127.0.0.1');
 await once(fake, 'listening');
 
+// the settings are written where an earlier version kept them: the server moves them into data/default-user
 fs.writeFileSync(path.join(appDir, 'settings.json'), JSON.stringify({
-  version: 2, connectionUiVersion: 2, autoConnect: false, permissionMode: 'allow',
+  version: 2, connectionUiVersion: 2, autoConnect: false, 
   activeProfile: 'mock', presetName: 'Default',
   profiles: [
     { id: 'mock', name: 'Mock', provider: 'mock', source: 'mock', baseUrl: '', model: 'mock' },
@@ -105,7 +106,7 @@ try {
   assert(record, 'the request to the extension endpoint is in the usage ledger');
   assert.equal(record.source, 'st-api');
   assert.equal(record.input, 11, 'with the tokens the endpoint reported');
-  const logDir = path.join(appDir, 'logs', 'generations');
+  const logDir = path.join(appDir, 'default-user', 'logs', 'generations');
   const logs = fs.readdirSync(logDir).map(n => fs.readFileSync(path.join(logDir, n), 'utf8'));
   assert(logs.some(t => t.includes('CUSTOM_REPLY')), 'the generation log has the reply');
   // the request's own prompt post-processing (as ST applies custom_prompt_post_processing), and a saved key

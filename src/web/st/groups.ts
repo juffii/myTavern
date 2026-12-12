@@ -1,6 +1,6 @@
 import type { ChatGroup, Character, ChatMessage } from '@core/st/types';
 import type { GenerationType } from '@core/prompt/plan';
-import type { ChatSession, GenerateOptions } from '@core/session';
+import type { ChatSession, GenerateOptions, ResumedReply } from '@core/session';
 import { substituteMacros } from '@core/macros/engine';
 import { st } from './state';
 import { getCharacterFull } from './data';
@@ -112,4 +112,36 @@ export async function generateGroup(session: ChatSession, id: string, type: Gene
   };
   const operation = run(); session.groupOperation = operation;
   try { return await operation; } finally { if (session.groupOperation === operation) session.groupOperation = undefined; }
+}
+
+/**
+ * A member's reply left in the group chat by a page that closed (st/generations.ts), taken up at its step
+ * with the member it was drafted as. The members after it in that round are not drafted.
+ */
+export async function resumeGroupReply(session: ChatSession, id: string, resume: ResumedReply): Promise<void> {
+  const group = st.groups.find(g => g.id === id);
+  const message = session.messages[resume.reply.index];
+  const avatar = typeof message?.original_avatar === 'string' ? message.original_avatar : '';
+  if (!group || !avatar || session.groupBusy || session.closed || !st.characters.some(c => c.avatar === avatar)) return;
+  const controller = new AbortController(); session.groupBusy = true; session.groupStop = () => controller.abort(); session.notify();
+  const { configureSessionCharacter } = await import('../store');
+  const original = { character: st.character, chid: st.thisChid, sessionCharacter: session.character, config: session.config, books: session.books };
+  const batch = typeof message.extra?.gen_id === 'number' ? message.extra.gen_id : undefined;
+  try {
+    await eventSource.emit(event_types.GROUP_WRAPPER_STARTED, { selected_group: id, type: resume.reply.type });
+    const card = await getCharacterFull(avatar); st.character = card; st.thisChid = st.characters.findIndex(c => c.avatar === avatar);
+    await configureSessionCharacter(session, await joinedCard(group, card, session));
+    session.config.messageAvatar = avatar; session.config.generationId = batch;
+    await session.generate(resume.reply.type, { groupSingle: true, resume, signal: controller.signal });
+    const last = session.messages.at(-1);
+    if (last && !last.is_user) {
+      last.original_avatar = avatar; last.force_avatar = api.avatarUrl(avatar); last.extra ??= {}; if (batch) last.extra.gen_id = batch;
+      session.touch(); session.ui?.updated(session.messages.length - 1); await session.flush();
+    }
+  } finally {
+    session.character = original.sessionCharacter; session.config = original.config; session.books = original.books;
+    if (st.session === session) { st.character = original.character; st.thisChid = original.chid; }
+    session.groupBusy = false; session.groupStop = undefined; session.notify();
+    await eventSource.emit(event_types.GROUP_WRAPPER_FINISHED, { selected_group: id, type: resume.reply.type });
+  }
 }

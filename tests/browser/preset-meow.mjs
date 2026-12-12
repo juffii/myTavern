@@ -17,7 +17,7 @@ const { stDir, appDir } = await prepareFixture('data/browser-preset-meow');
 
 const PRESET = 'Meowssiah_1.9.12';
 const SQUASH_ONLY = 'MeowSquash';
-const source = path.join('data/library/OpenAI Settings', PRESET + '.json');
+const source = path.join('data/default-user/OpenAI Settings', PRESET + '.json');
 fs.mkdirSync(path.join(stDir, 'OpenAI Settings'), { recursive: true });
 fs.copyFileSync(source, path.join(stDir, 'OpenAI Settings', PRESET + '.json'));
 const raw = JSON.parse(fs.readFileSync(source, 'utf8'));

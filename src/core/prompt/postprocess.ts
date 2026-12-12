@@ -54,7 +54,11 @@ export function mergeMessages(
         ...(m.blocks ?? [{ type: 'text', text: m.content }]),
       ];
       last.content += '\n\n' + m.content;
-      last.cache = last.cache || m.cache;
+      // the merged breakpoint ends where the later message did: its lifetime too
+      if (m.cache) {
+        last.cache = true;
+        last.cacheShort = m.cacheShort;
+      }
     } else merged.push(m);
   }
   if (!merged.length) merged.push({ role: 'user', content: PROMPT_PLACEHOLDER });
@@ -112,7 +116,10 @@ export function dropEmptyMessages(messages: LLMMessage[]): LLMMessage[] {
   const out: LLMMessage[] = [];
   for (const m of messages) {
     if (!isEmptyMessage(m)) out.push(m);
-    else if (m.cache && out.length) out[out.length - 1] = { ...out[out.length - 1], cache: true };
+    else if (m.cache && out.length) {
+      const prev = out[out.length - 1];
+      out[out.length - 1] = { ...prev, cache: true, cacheShort: prev.cache ? prev.cacheShort : m.cacheShort };
+    }
   }
   return out;
 }

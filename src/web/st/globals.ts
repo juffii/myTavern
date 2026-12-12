@@ -17,6 +17,7 @@ import SVGInject from '@iconfu/svg-inject';
 import moment from 'moment';
 import * as Popper from '@popperjs/core';
 import droll from 'droll';
+import { Readability, isProbablyReaderable } from '@mozilla/readability';
 import { hljs, installSanitizerHooks } from './format';
 import { installSillyTavernGlobal } from './context';
 import { installQuickReply } from './quick-reply';
@@ -29,6 +30,7 @@ import { installTheme } from './theme';
 import { extensionEnabled, captureLoadedExtensions } from './extensions';
 import { installSTModules } from './st-modules';
 import { installStreamingProcessor } from './streaming-processor';
+import { installSTControls } from './st-controls';
 
 type W = Window & Record<string, any>;
 
@@ -46,6 +48,11 @@ export function installGlobals(): void {
   // ST lib.js initLibraryShims: the libraries old extensions use as globals (kept when a page already has one)
   const shims: Record<string, unknown> = { Fuse, localforage, Handlebars, diff_match_patch: DiffMatchPatch, SVGInject, moment, Popper, droll };
   for (const [name, lib] of Object.entries(shims)) if (!(name in w)) w[name] = lib;
+  // by package name, what /lib.js hands extensions instead of bundling a second copy (server/st/index.ts PAGE_LIBS)
+  w.__myTavernPageLibs = {
+    lodash, 'fuse.js': Fuse, dompurify: DOMPurify, 'highlight.js': hljs, localforage, handlebars: Handlebars, 'diff-match-patch': DiffMatchPatch,
+    '@iconfu/svg-inject': SVGInject, showdown, moment, '@popperjs/core': Popper, droll, yaml: YAML, '@mozilla/readability': { Readability, isProbablyReaderable },
+  };
   Object.assign(w.toastr.options, {
     positionClass: 'toast-top-center',
     closeButton: false,
@@ -65,6 +72,7 @@ export function installGlobals(): void {
   installSillyTavernGlobal();
   installSTModules();
   installStreamingProcessor();
+  installSTControls();
   captureLoadedExtensions();
   configureSlashExtensions();
   if (extensionEnabled('quick-reply')) installQuickReply();

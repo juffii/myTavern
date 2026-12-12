@@ -19,7 +19,7 @@ myTavern registers no tools of its own. They come from character cards' scripts 
 | Setting | What it does |
 |---|---|
 | Tool calling | native, the text protocol, or off, for every connection. When an API refuses native tool calls, the request is retried with the text protocol |
-| Permissions | the permission mode and what this chat always allows |
+| App permissions | what each app (a character card's scripts, an extension) is always allowed, each grant withdrawable, and Full access (Usage/Agent/Permissions.md) |
 | Tool Call Recurse Limit | the most requests one generation may make, the final answer included; at the limit, the last step is sent without tools. It can be unlimited, and it is the same setting as in AI Response Configuration |
 | Web search | the service search tools use: DuckDuckGo (no key, but it may refuse many searches in a row), SearXNG (an instance's address), or Tavily, Serper, SerpApi or Z.AI with an API key saved there |
 | Message display | tool calls shown as a timeline, collapsed, in SillyTavern's style, or hidden |

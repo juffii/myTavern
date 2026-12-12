@@ -1,4 +1,6 @@
 Using Lyra.md
 File format.md
 Checking and playtesting.md
-Shell and workspace.md
+Files and commands.md
+Permissions and rewind.md
+Previews.md

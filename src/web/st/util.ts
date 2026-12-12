@@ -131,3 +131,61 @@ export function parseRegexFromString(input: string): RegExp | null {
 export function sortMoments<T>(list: T[], key: (x: T) => number): T[] {
   return [...list].sort((a, b) => key(b) - key(a));
 }
+
+/** ST supportedImageMimeTypes: the image types ST keeps as they are. */
+export const supportedImageMimeTypes = Object.freeze(['image/jpeg', 'image/png', 'image/bmp', 'image/tiff', 'image/gif', 'image/apng', 'image/webp', 'image/avif']);
+
+/** ST calculateThumbnailSize: fits the image in the bounds (null: no bound), keeping its ratio, never larger. */
+export function calculateThumbnailSize(width: number, height: number, maxWidth: number | null, maxHeight: number | null): { thumbnailWidth: number; thumbnailHeight: number } {
+  const aspectRatio = width / height;
+  let thumbnailWidth = maxWidth ?? width;
+  let thumbnailHeight = maxHeight ?? height;
+  const boundWidth = maxWidth ?? width;
+  const boundHeight = maxHeight ?? height;
+  if (width <= boundWidth && height <= boundHeight) {
+    thumbnailWidth = width;
+    thumbnailHeight = height;
+  } else if (width > height) {
+    thumbnailHeight = boundWidth / aspectRatio;
+  } else {
+    thumbnailWidth = boundHeight * aspectRatio;
+  }
+  return { thumbnailWidth: Math.round(thumbnailWidth), thumbnailHeight: Math.round(thumbnailHeight) };
+}
+
+/** ST createThumbnail: the image (a data URL, or bare base64) redrawn at most this size, as a data URL. */
+export function createThumbnail(dataUrl: string, maxWidth: number | null = null, maxHeight: number | null = null, type = 'image/jpeg'): Promise<string> {
+  if (!dataUrl.includes('data:')) dataUrl = `data:image/jpeg;base64,${dataUrl}`;
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.src = dataUrl;
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d')!;
+      const { thumbnailWidth, thumbnailHeight } = calculateThumbnailSize(img.width, img.height, maxWidth, maxHeight);
+      canvas.width = thumbnailWidth;
+      canvas.height = thumbnailHeight;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, thumbnailWidth, thumbnailHeight);
+      ctx.drawImage(img, 0, 0, thumbnailWidth, thumbnailHeight);
+      resolve(canvas.toDataURL(type));
+    };
+    img.onerror = () => reject(new Error('Failed to load the image.'));
+  });
+}
+
+/** ST convertImageFile: the image file in another format. */
+export async function convertImageFile(inputFile: File, type = 'image/png'): Promise<File> {
+  const base64 = await getBase64Async(inputFile);
+  const thumbnail = await createThumbnail(base64, null, null, type);
+  const blob = await fetch(thumbnail).then(res => res.blob());
+  return new File([blob], inputFile.name, { type });
+}
+
+/** ST ensureImageFormatSupported: an image in a type ST does not keep is converted to PNG; other files pass. */
+export async function ensureImageFormatSupported(file: File): Promise<File> {
+  if (supportedImageMimeTypes.includes(file.type) || !file.type.startsWith('image/')) return file;
+  return await convertImageFile(file, 'image/png');
+}

@@ -1,7 +1,8 @@
 /**
- * Extensions for the myTavern page, kept in myTavern's own folder (data/extensions) and independent
- * of SillyTavern's: discovery (every folder with a manifest.json), and installing, updating and
- * deleting them from Git as SillyTavern's extension manager does.
+ * Extensions for the myTavern page, kept in the user's own folder (data/default-user/extensions) and,
+ * for every user, in data/_extensions, independent of SillyTavern's: discovery (every folder with a
+ * manifest.json), and installing, updating and deleting them from Git as SillyTavern's extension
+ * manager does.
  *
  * Third-party extensions import SillyTavern's modules by relative path (`../../../../script.js`,
  * `../../../extensions.js`, `../../../popup.js` …). myTavern does not run ST's own scripts: for each
@@ -25,6 +26,8 @@ export interface DiscoveredExtension {
   name: string;
   folder: string;
   manifest: Record<string, unknown>;
+  /** one of the extensions every user has (ST's global type): only an admin may update or delete it */
+  global?: boolean;
 }
 
 async function readManifest(dir: string): Promise<Record<string, unknown> | null> {
@@ -44,12 +47,19 @@ async function folders(root: string): Promise<string[]> {
   }
 }
 
-/** Installed extensions: the folders of `root` with a manifest.json (served at `/scripts/extensions/third-party/<folder>/`). */
-export async function discoverExtensions(root: string): Promise<DiscoveredExtension[]> {
+/**
+ * Installed extensions: the folders of `root` with a manifest.json (served at `/scripts/extensions/third-party/<folder>/`).
+ * `global`: the extensions every user has (ST's global extensions), listed after the user's own; one with the
+ * name of the user's own is the user's, as ST serves the user's folder first.
+ */
+export async function discoverExtensions(root: string, global?: string): Promise<DiscoveredExtension[]> {
   const out: DiscoveredExtension[] = [];
-  for (const folder of await folders(root)) {
-    const manifest = await readManifest(path.join(root, folder));
-    if (manifest) out.push({ name: `third-party/${folder}`, folder, manifest });
+  for (const dir of global ? [root, global] : [root]) {
+    for (const folder of await folders(dir)) {
+      if (out.some(e => e.folder === folder)) continue;
+      const manifest = await readManifest(path.join(dir, folder));
+      if (manifest) out.push({ name: `third-party/${folder}`, folder, manifest, ...(dir === global ? { global: true } : {}) });
+    }
   }
   return out;
 }
@@ -72,9 +82,10 @@ function git(args: string[], cwd?: string): Promise<string> {
   });
 }
 
+/** the extension folders being changed, by full path: two users may each have one of the same name */
 const busy = new Set<string>();
-async function exclusive<T>(folder: string, run: () => Promise<T>): Promise<T> {
-  const key = folder.toLowerCase();
+async function exclusive<T>(root: string, folder: string, run: () => Promise<T>): Promise<T> {
+  const key = path.resolve(root, folder).toLowerCase();
   if (busy.has(key)) throw new ExtensionError(409, `The extension ${folder} is being installed, updated or deleted`);
   busy.add(key);
   try {
@@ -108,7 +119,7 @@ export function extensionFolderFromUrl(url: string): { href: string; folder: str
 export async function installExtension(root: string, url: string, branch = ''): Promise<DiscoveredExtension> {
   const { href, folder } = extensionFolderFromUrl(url);
   if (branch && (!/^[\w./-]+$/.test(branch) || branch.startsWith('-') || branch.includes('..'))) throw new ExtensionError(400, `Invalid branch or tag name: ${branch}`);
-  return exclusive(folder, async () => {
+  return exclusive(root, folder, async () => {
     const dir = safeJoin(root, folder);
     if (fs.existsSync(dir)) throw new ExtensionError(409, `An extension folder with this name exists: ${folder}. Delete it in "Manage extensions" first (the server must be running for that to take effect), or remove the folder manually and reload the page`);
     await fsp.mkdir(root, { recursive: true });
@@ -167,7 +178,7 @@ export async function stExtensionVersion(root: string, folder: string): Promise<
 /** Fetch and fast-forward to the remote branch (ST pulls). */
 export async function updateExtension(root: string, folder: string): Promise<ExtensionVersion & { isUpToDate: boolean }> {
   const dir = extensionDir(root, folder);
-  return exclusive(folder, async () => {
+  return exclusive(root, folder, async () => {
     const current = await version(dir, true);
     if (!current.git) throw new ExtensionError(400, `${folder} is not a Git repository and can't be updated`);
     if (!current.remoteUrl) throw new ExtensionError(400, `${folder} has no remote URL and can't be updated`);
@@ -180,7 +191,7 @@ export async function updateExtension(root: string, folder: string): Promise<Ext
 
 export async function deleteExtension(root: string, folder: string): Promise<void> {
   const dir = extensionDir(root, folder);
-  await exclusive(folder, () => fsp.rm(dir, { recursive: true, force: true, maxRetries: 3 }));
+  await exclusive(root, folder, () => fsp.rm(dir, { recursive: true, force: true, maxRetries: 3 }));
 }
 
 // ---- ST module shims ------------------------------------------------------------------------------

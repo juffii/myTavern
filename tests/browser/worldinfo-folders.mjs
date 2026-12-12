@@ -79,7 +79,7 @@ try {
     assert(rendered > 5 && rendered < 120, `rendered ${rendered} of 280 entries`);
     assert.deepEqual(await page.locator('.mt-wi-tree-row .mt-wi-tree-label').allTextContents(), ['World Info', 'FolderWorld', 'A', 'B', 'Other', 'TestWorld']);
     await shot('book');
-    // every book is loaded for the tree: one without folders has nothing to expand
+    // the server says which books have folders (no book downloads for the tree): one without has nothing to expand
     await page.waitForFunction(() => !document.querySelector('.mt-wi-tree-row[title="Other"] .mt-wi-tree-chevron.closed'));
     assert.equal(await page.locator('.mt-wi-tree-row[title="Other"] .mt-wi-tree-chevron:is(.open, .closed)').count(), 0);
     // a column sorts up, down, then not at all (the book's own order)

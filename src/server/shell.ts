@@ -1,9 +1,9 @@
 /**
- * Commands on this computer for AI tools, and the workspace they start in. Off unless config.json sets
- * "allowShell": true: scripts in the page (a card's included) can reach the server like the app does,
- * so the server cannot tell the app's requests from theirs; the page asks the user before a tool call
- * runs one (web/st/shell.ts). The workspace is a folder of the tools' own files (scripts, notes); its
- * files are read and written without asking.
+ * Commands on this computer for AI tools. Off unless config.json sets "allowShell": true: scripts in the
+ * page (a card's included) can reach the server like the app does, so the server cannot tell the app's
+ * requests from theirs; the page asks the user before a tool call runs one (web/st/shell.ts). A command
+ * starts in the folder the page gives (the chat's working directory, else its scratch folder), and the
+ * folder it ended in comes back, so the next command can go on from there.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,6 +13,8 @@ import { PathError } from './stdata';
 
 export interface ShellResult {
   shell: string;
+  /** the folder the command ended in (absent when it exited the shell itself) */
+  cwd?: string;
   code: number | null;
   stdout: string;
   stderr: string;
@@ -76,15 +78,35 @@ function killTree(pid: number | undefined): void {
 
 export interface RunOptions {
   cwd: string;
+  /** report the folder the command ends in (ShellResult.cwd) */
+  trackCwd?: boolean;
   env?: Record<string, string | undefined>;
   timeout?: number;
   signal?: AbortSignal;
   shellPath?: string;
 }
 
+const CWD_MARK = '__MYTAVERN_CWD__';
+
+/** The command, then a line with the folder it ended in; its own exit code kept. A command that exits the shell skips it. */
+function withCwd(shell: string, command: string): string {
+  if (shell === 'powershell') return `${command}\n$__mt = $LASTEXITCODE\nWrite-Output "\`n${CWD_MARK}$((Get-Location).ProviderPath)"\nexit $__mt`;
+  // Git Bash's pwd -W is the Windows form (D:/a/b)
+  return `${command}\n__mt=$?\nprintf '\\n${CWD_MARK}%s\\n' "$(pwd -W 2>/dev/null || pwd)"\nexit $__mt`;
+}
+
+/** The output without the folder line, and the folder. */
+function takeCwd(stdout: string): { stdout: string; cwd?: string } {
+  const at = stdout.lastIndexOf(CWD_MARK);
+  if (at < 0) return { stdout };
+  const cwd = stdout.slice(at + CWD_MARK.length).split(/\r?\n/)[0].trim().replaceAll('\\', '/');
+  return { stdout: stdout.slice(0, at).replace(/\r?\n$/, ''), cwd: cwd || undefined };
+}
+
 /** Run `command` in a shell, collecting both streams; a timeout or abort kills the whole process tree. */
 export function runCommand(command: string, o: RunOptions): Promise<ShellResult> {
   const sh = findShell(o.shellPath);
+  if (o.trackCwd) command = withCwd(sh.name, command);
   const timeout = Math.min(Math.max(Number(o.timeout) || DEFAULT_TIMEOUT, 1000), MAX_TIMEOUT);
   const started = Date.now();
   return new Promise(resolve => {
@@ -112,10 +134,12 @@ export function runCommand(command: string, o: RunOptions): Promise<ShellResult>
       o.signal?.removeEventListener('abort', onAbort);
       child.stdout.destroy();
       child.stderr.destroy();
+      const taken = o.trackCwd ? takeCwd(out.stdout) : { stdout: out.stdout };
       resolve({
         shell: sh.name,
+        ...(taken.cwd ? { cwd: taken.cwd } : {}),
         code,
-        stdout: clipOutput(out.stdout),
+        stdout: clipOutput(taken.stdout),
         stderr: clipOutput(error ? `${out.stderr}${out.stderr ? '\n' : ''}${error.message}` : out.stderr),
         timedOut,
         aborted,
@@ -131,83 +155,112 @@ export function runCommand(command: string, o: RunOptions): Promise<ShellResult>
   });
 }
 
-// ---- the workspace ------------------------------------------------------------------------------
+// ---- background tasks ---------------------------------------------------------------------------
 
-export interface WorkspaceFile { path: string; size: number; mtime: number }
-
-/** `rel` (a/b/c.js, either slash) inside `root`, or a PathError. */
-export function workspacePath(root: string, rel: string): string {
-  const parts = String(rel ?? '').replaceAll('\\', '/').split('/').filter(p => p && p !== '.');
-  if (!parts.length) throw new PathError('a path inside the workspace is required');
-  if (parts.some(p => p === '..' || p.includes('\0') || /[<>:"|?*]/.test(p))) throw new PathError(`invalid path: ${rel}`);
-  const full = path.resolve(root, ...parts);
-  if (!full.startsWith(path.resolve(root) + path.sep)) throw new PathError('path escapes the workspace');
-  return full;
+/** A command left running (Bash run_in_background): its output goes to a file the model reads. */
+export interface TaskInfo {
+  id: string;
+  command: string;
+  description?: string;
+  cwd: string;
+  /** the chat it belongs to (its integrity id) */
+  chat: string;
+  avatar?: string;
+  file?: string;
+  /** what the chat is sent when it ends (the app's text, with {id} {status} {code} {output} {summary} filled in); none: nothing */
+  notify?: string;
+  output: string;
+  started: number;
+  status: 'running' | 'completed' | 'failed' | 'killed';
+  code?: number | null;
+  ended?: number;
+  /** its end was handed to the chat */
+  notified: boolean;
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git']);
-const MAX_LIST = 2000;
-/** a listing of one folder: a copy of a large worldbook is a file an entry */
-const MAX_LIST_DIR = 20000;
+const taskId = () => `b${Math.random().toString(36).slice(2, 10)}`;
 
 /**
- * The files of the workspace (dependency folders skipped), as slash paths from its root: all of them,
- * or those under `dir`. `skip` leaves out folders by their path (a tool's own bulky folders).
+ * What the chat is sent when a background task ends: the text the app gave when starting it, with
+ * {id}, {status}, {code}, {output} (the output file) and {summary} ("Background command "…" completed
+ * (exit code 0)") filled in; undefined when it gave none.
  */
-export async function listWorkspace(root: string, opts: { dir?: string; skip?: string[] } = {}): Promise<WorkspaceFile[]> {
-  await fsp.mkdir(root, { recursive: true });
-  const files: WorkspaceFile[] = [];
-  const skip = new Set((opts.skip ?? []).map(s => s.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')).filter(Boolean));
-  const max = opts.dir ? MAX_LIST_DIR : MAX_LIST;
-  const walk = async (dir: string, prefix: string) => {
-    let list: fs.Dirent[];
-    try { list = await fsp.readdir(dir, { withFileTypes: true }); } catch (err: any) { if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return; throw err; }
-    for (const d of list) {
-      if (files.length >= max) return;
-      const rel = prefix ? `${prefix}/${d.name}` : d.name;
-      if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name) && !skip.has(rel)) await walk(path.join(dir, d.name), rel); }
-      else if (d.isFile()) {
-        const st = await fsp.stat(path.join(dir, d.name));
-        files.push({ path: rel, size: st.size, mtime: st.mtimeMs });
-      }
+export function taskNotice(t: TaskInfo): string | undefined {
+  if (!t.notify) return undefined;
+  const what = t.description || t.command.split('\n')[0].slice(0, 80);
+  const how = t.status === 'killed' ? 'was stopped' : t.status === 'completed' ? `completed (exit code ${t.code ?? 0})` : `failed with exit code ${t.code ?? 'none'}`;
+  const values: Record<string, string> = { id: t.id, status: t.status, code: String(t.code ?? ''), output: t.output, summary: `Background command "${what}" ${how}` };
+  return t.notify.replace(/\{(id|status|code|output|summary)\}/g, (_, k: string) => values[k]);
+}
+
+export class Tasks {
+  private running = new Map<string, { info: TaskInfo; pid?: number; stopped: boolean }>();
+  private done = new Map<string, TaskInfo>();
+
+  private readonly killAll = () => { for (const t of this.running.values()) killTree(t.pid); };
+
+  constructor(private ended: (t: TaskInfo) => void) {
+    // a server that goes takes its tasks with it
+    process.once('exit', this.killAll);
+  }
+
+  /** The user is closed (deleted, reset, disabled): its running tasks are stopped. */
+  close(): void {
+    for (const t of this.running.values()) t.stopped = true;
+    this.killAll();
+    process.off('exit', this.killAll);
+  }
+
+  start(command: string, o: Omit<RunOptions, 'timeout' | 'signal' | 'trackCwd'> & { scratch: string; chat: string; avatar?: string; file?: string; description?: string; notify?: string }): TaskInfo {
+    const sh = findShell(o.shellPath);
+    const id = taskId();
+    const output = `${o.scratch.replace(/\/+$/, '')}/tasks/${id}.output`;
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    const fd = fs.openSync(output, 'a');
+    const info: TaskInfo = { id, command, description: o.description, cwd: o.cwd, chat: o.chat, avatar: o.avatar, file: o.file, ...(o.notify ? { notify: o.notify } : {}), output, started: Date.now(), status: 'running', notified: false };
+    let child;
+    try {
+      child = spawn(sh.file, sh.args(command), { cwd: o.cwd, env: { ...process.env, ...o.env }, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', fd, fd] });
+    } finally {
+      fs.closeSync(fd);
     }
-  };
-  if (opts.dir) {
-    const full = workspacePath(root, opts.dir);
-    await walk(full, path.relative(root, full).replaceAll('\\', '/'));
-  } else await walk(root, '');
-  return files.sort((a, b) => a.path.localeCompare(b.path));
-}
+    const entry = { info, pid: child.pid, stopped: false };
+    this.running.set(id, entry);
+    const finish = (code: number | null, error?: Error) => {
+      if (!this.running.has(id)) return;
+      this.running.delete(id);
+      if (error) fs.appendFileSync(output, `\n${error.message}\n`);
+      Object.assign(info, { code, ended: Date.now(), status: entry.stopped ? 'killed' : code === 0 ? 'completed' : 'failed' });
+      this.done.set(id, info);
+      this.ended(info);
+    };
+    child.on('error', err => finish(null, err));
+    child.on('exit', code => finish(code));
+    return info;
+  }
 
-export class NotText extends Error {}
+  stop(id: string): boolean {
+    const t = this.running.get(id);
+    if (!t) return false;
+    t.stopped = true;
+    killTree(t.pid);
+    return true;
+  }
 
-/** A text file of the workspace; NotText for binary files (a NUL byte in the first 8 KB). */
-export async function readWorkspaceFile(root: string, rel: string): Promise<string | null> {
-  const full = workspacePath(root, rel);
-  let buf: Buffer;
-  try { buf = await fsp.readFile(full); } catch (err: any) { if (err?.code === 'ENOENT') return null; throw err; }
-  if (buf.subarray(0, 8192).includes(0)) throw new NotText(`${rel} is not a text file (${buf.length} bytes)`);
-  return buf.toString('utf8');
-}
+  get(id: string): TaskInfo | undefined {
+    return this.running.get(id)?.info ?? this.done.get(id);
+  }
 
-/** A file of the workspace as it is (pictures and other binary files); null when there is none. */
-export async function readWorkspaceBytes(root: string, rel: string): Promise<Buffer | null> {
-  try { return await fsp.readFile(workspacePath(root, rel)); } catch (err: any) { if (err?.code === 'ENOENT') return null; throw err; }
-}
+  /** A chat's tasks, running and ended. */
+  list(chat?: string): TaskInfo[] {
+    return [...[...this.running.values()].map(t => t.info), ...this.done.values()].filter(t => !chat || t.chat === chat).sort((a, b) => a.started - b.started);
+  }
 
-export async function writeWorkspaceFile(root: string, rel: string, text: string): Promise<void> {
-  const full = workspacePath(root, rel);
-  await fsp.mkdir(path.dirname(full), { recursive: true });
-  await fsp.writeFile(full, text, 'utf8');
-}
-
-export async function removeWorkspaceFile(root: string, rel: string): Promise<boolean> {
-  try { await fsp.unlink(workspacePath(root, rel)); return true; } catch (err: any) { if (err?.code === 'ENOENT') return false; throw err; }
-}
-
-export async function moveWorkspaceFile(root: string, from: string, to: string): Promise<void> {
-  const target = workspacePath(root, to);
-  if (fs.existsSync(target)) throw new PathError(`${to} already exists`);
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-  await fsp.rename(workspacePath(root, from), target);
+  /** The first page (or run) that takes an ended task's notice gets true; the others false. */
+  claim(id: string): boolean {
+    const t = this.done.get(id);
+    if (!t || t.notified) return false;
+    t.notified = true;
+    return true;
+  }
 }

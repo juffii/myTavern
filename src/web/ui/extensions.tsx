@@ -16,6 +16,7 @@ import { VectorsSettings } from './vectors';
 import { ExpressionSettingsPanel } from './expressions';
 import { openDrawerById } from './shell';
 import { api } from '../api';
+import { account, accountsOn, isAdminUser } from '../account';
 import {
   BUILTIN_EXTENSIONS, deleteExtension, extensionConfigured, extensionEnabled, extensionRecords, extensionVersion, installExtension, onExtensionsChanged, safeMode, setExtensionEnabled, updateExtension,
   type BuiltinExtension, type ExtensionRecord,
@@ -104,14 +105,16 @@ function ServerPluginsSection({ matches, problemsOnly }: { matches: (...values: 
 
 /** ST's "Install extension": a Git repository URL and an optional branch or tag. */
 function InstallForm({ onDone }: { onDone: () => void }) {
+  // ST's choice of where it goes, which only an admin has: with accounts, the extensions of every user
+  const forAll = accountsOn() && isAdminUser();
   const [url, setUrl] = useState('');
   const [branch, setBranch] = useState('');
   const [installing, setInstalling] = useState(false);
-  const install = async () => {
+  const install = async (global = false) => {
     setInstalling(true);
     notify('info', t('Cloning from Git, please wait…'), t('Install extension'));
     try {
-      const record = await installExtension(url.trim(), branch.trim());
+      const record = await installExtension(url.trim(), branch.trim(), global);
       const status = recordStatus(record);
       if (record.status === 'active') notify('success', t`Installed and loaded "${titleOf(record)}"`, t('Install extension'));
       else notify(record.status === 'failed' ? 'warning' : 'info', t`Installed "${titleOf(record)}": ${status.text}`, t('Install extension'));
@@ -125,12 +128,13 @@ function InstallForm({ onDone }: { onDone: () => void }) {
   return (
     <form className="mt-ext-install flex-container flexFlowColumn" id="mt-extension-install" onSubmit={e => { e.preventDefault(); if (url.trim() && !installing) void install(); }}>
       <div className="info-block warning">
-        {t('Third-party extensions can have unexpected side effects or security risks; only install extensions from sources you trust. Extensions are cloned into myTavern\'s')} <code>data/extensions</code>{t(', separate from SillyTavern; Git must be installed on this machine.')}
+        {t('Third-party extensions can have unexpected side effects or security risks; only install extensions from sources you trust. Extensions are cloned into myTavern\'s')} <code>data/{account().handle}/extensions</code>{t(', separate from SillyTavern; Git must be installed on this machine.')}
       </div>
       <input className="text_pole" aria-label={t('The extension\'s Git URL')} placeholder={t('The extension\'s Git URL, e.g. https://github.com/author/repo')} value={url} onChange={e => setUrl(e.target.value)} disabled={installing} autoFocus />
       <input className="text_pole" aria-label={t('Branch or tag')} placeholder={t('Branch or tag (optional; empty for the default branch)')} value={branch} onChange={e => setBranch(e.target.value)} disabled={installing} />
       <div className="flex-container">
-        <button type="submit" className="menu_button menu_button_icon" disabled={!url.trim() || installing}><i className={`fa-solid ${installing ? 'fa-spinner fa-spin' : 'fa-download'}`}></i><span>{installing ? t('Installing…') : t('Install')}</span></button>
+        <button type="submit" className="menu_button menu_button_icon" disabled={!url.trim() || installing}><i className={`fa-solid ${installing ? 'fa-spinner fa-spin' : 'fa-download'}`}></i><span>{installing ? t('Installing…') : forAll ? t('Install just for me') : t('Install')}</span></button>
+        {forAll ? <button type="button" className="menu_button menu_button_icon" id="mt-extension-install-global" disabled={!url.trim() || installing} onClick={() => void install(true)}><i className="fa-solid fa-server"></i><span>{t('Install for all users')}</span></button> : null}
         <button type="button" className="menu_button" onClick={onDone} disabled={installing}>{t('Cancel')}</button>
       </div>
     </form>
@@ -204,7 +208,7 @@ function ExtensionManager({ onClose }: { onClose: () => void }) {
     }
   });
   const remove = async (r: ExtensionRecord) => {
-    if (!(await confirmPopup(t`This deletes the folder ${`<code>data/extensions/${escapeHtml(r.folder)}</code>`} and cannot be undone.`, t`Delete the extension "${escapeHtml(titleOf(r))}"?`))) return;
+    if (!(await confirmPopup(t`This deletes the folder ${`<code>${r.global ? 'data/_extensions' : `data/${escapeHtml(account().handle)}/extensions`}/${escapeHtml(r.folder)}</code>`} and cannot be undone.`, t`Delete the extension "${escapeHtml(titleOf(r))}"?`))) return;
     await withBusy(r, t('Deleting…'), async () => {
       try {
         if (await deleteExtension(r)) setDeletedRunning(true);
@@ -234,7 +238,7 @@ function ExtensionManager({ onClose }: { onClose: () => void }) {
     <Modal title={t('Manage extensions')} wide onClose={() => void close()} footer={pending ? <span className="mt-warn">{t('The page reloads when closed, to apply the changes')}</span> : undefined}>
       <div className="extensions_info flex-container flexFlowColumn" id="mt-extension-manager">
         <div className="mt-hint">
-          {t('Built-in extensions are ports that ship with myTavern. Third-party extensions are installed in myTavern\'s')} <code>data/extensions</code>{t(', separate from SillyTavern\'s extensions; they can be installed, updated and deleted from a Git URL and are loaded by their manifest. Enabling, disabling or updating takes effect after reloading the page; add')} <code>?safemode</code> {t('to the URL to skip all third-party extensions.')}
+          {t('Built-in extensions are ports that ship with myTavern. Third-party extensions are installed in myTavern\'s')} <code>data/{account().handle}/extensions</code>{t(', separate from SillyTavern\'s extensions; they can be installed, updated and deleted from a Git URL and are loaded by their manifest. Enabling, disabling or updating takes effect after reloading the page; add')} <code>?safemode</code> {t('to the URL to skip all third-party extensions.')}
           {safeMode() ? <b className="mt-warn"> {t('Safe mode is on.')}</b> : null}
         </div>
         <div className="extensions_toolbar">
@@ -277,13 +281,15 @@ function ExtensionManager({ onClose }: { onClose: () => void }) {
               const url = homepage(r.manifest.homePage);
               const v = versions[r.folder];
               const working = busy[r.folder];
+              // every user's: the server lets only an admin change it (ST's check)
+              const locked = !!r.global && !isAdminUser();
               return (
                 <ExtensionRow key={r.name} name={r.folder} title={titleOf(r)} version={r.manifest.version} author={r.manifest.author} status={working ? { text: working, tone: 'mt-faint' } : installedStatus(r)}
-                  source={[r.folder, versionText(v)].filter(Boolean).join(' · ')}
+                  source={[r.folder, versionText(v), r.global ? (locked ? t('For all users; only an admin may update or delete it') : t('For all users')) : ''].filter(Boolean).join(' · ')}
                   enabled={extensionConfigured(r.name)} onToggle={r.status === 'replaced' ? undefined : enabled => toggle(r.name, enabled)}
                   actions={<>
-                    {v?.git && v.remoteUrl ? <button type="button" className="menu_button fa-solid fa-download" title={t('Update')} aria-label={t`Update ${titleOf(r)}`} disabled={!!working} onClick={() => void update(r)} /> : null}
-                    <button type="button" className="menu_button fa-solid fa-trash-can redWarningBG" title={t('Delete')} aria-label={t`Delete ${titleOf(r)}`} disabled={!!working} onClick={() => void remove(r)} />
+                    {v?.git && v.remoteUrl && !locked ? <button type="button" className="menu_button fa-solid fa-download" title={t('Update')} aria-label={t`Update ${titleOf(r)}`} disabled={!!working} onClick={() => void update(r)} /> : null}
+                    {!locked ? <button type="button" className="menu_button fa-solid fa-trash-can redWarningBG" title={t('Delete')} aria-label={t`Delete ${titleOf(r)}`} disabled={!!working} onClick={() => void remove(r)} /> : null}
                     {url ? <a className="menu_button fa-solid fa-house" title={t('Homepage')} aria-label={t`${titleOf(r)} homepage`} href={url} target="_blank" rel="noopener noreferrer" /> : null}
                   </>} />
               );

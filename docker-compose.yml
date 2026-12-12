@@ -1,0 +1,18 @@
+# docker compose up -d
+# Put the password in a .env file next to this one:  MYTAVERN_PASSWORD=...
+services:
+  mytavern:
+    image: ghcr.io/jyf050709/mytavern:latest
+    # to build from this folder instead of pulling the image, comment out "image" and use:
+    # build: .
+    container_name: mytavern
+    restart: unless-stopped
+    ports:
+      # reachable from this computer only; change to "8100:8100" to let other devices in
+      - "127.0.0.1:8100:8100"
+    environment:
+      MYTAVERN_USERNAME: ${MYTAVERN_USERNAME:-user}
+      MYTAVERN_PASSWORD: ${MYTAVERN_PASSWORD:?Set MYTAVERN_PASSWORD in a .env file next to docker-compose.yml}
+    volumes:
+      - ./docker/data:/app/data
+      - ./docker/config:/app/config

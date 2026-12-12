@@ -6,7 +6,7 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 
 const dir = path.resolve('tests/browser');
-const all = fs.readdirSync(dir).filter(f => f.endsWith('.mjs') && !['cleanup.mjs', 'upstream.mjs'].includes(f)).map(f => f.slice(0, -4));
+const all = fs.readdirSync(dir).filter(f => f.endsWith('.mjs') && !['cleanup.mjs', 'upstream.mjs', 'accounts-fetch.mjs'].includes(f)).map(f => f.slice(0, -4));
 const picked = process.argv.slice(2);
 const tests = picked.length ? all.filter(t => picked.includes(t)) : all;
 if (!tests.length) throw new Error(`No browser tests match: ${picked.join(', ')} (have: ${all.join(', ')})`);

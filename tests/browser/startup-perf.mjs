@@ -1,7 +1,7 @@
 /**
  * Startup with many large cards and presets, all loaded in full as SillyTavern does by default: how long the
- * page takes to have every card, how big the startup data is, and that reading the cards again is served
- * from the parsed-card cache. Prints the times; fails only far past them.
+ * first screen and then every card in full take, how big the startup data is, and that reading the cards
+ * again is served from the parsed-card cache. Prints the times; fails only far past them.
  */
 import path from 'node:path';
 import fs from 'node:fs';
@@ -30,7 +30,8 @@ await data.savePreset('Default', { prompts: [{ identifier: 'main', content: 'Hi'
 
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off', MYTAVERN_LOG: 'off' },
+  // cards in full whatever config.json says (lazy-characters.mjs covers ST's lazy loading)
+  env: { ...process.env, ST_DATA_DIR: stDir, MYTAVERN_DATA_DIR: path.join(fixture, 'app'), MYTAVERN_PORT: '0', MYTAVERN_AUTH: 'off', MYTAVERN_LOG: 'off', MYTAVERN_LAZY_CHARACTERS: '0' },
 });
 let browser;
 try {
@@ -50,8 +51,9 @@ try {
   const warmMs = Date.now() - t;
   const boot = JSON.parse(cold);
   assert.equal(boot.characters.filter(c => c.avatar.startsWith('Card')).length, CARDS); // and the built-in Lyra
-  assert(boot.characters.filter(c => c.avatar.startsWith('Card')).every(c => c.card?.data?.description), 'every card in full');
-  assert.equal(Object.keys(boot.presetData).filter(n => n.startsWith('Preset')).length, PRESETS);
+  assert(boot.characters.every(c => !('card' in c)), 'the bootstrap lists the characters; the page reads each card');
+  const presetData = await (await fetch(`${url}/api/preset-data`)).json();
+  assert.equal(Object.keys(presetData).filter(n => n.startsWith('Preset')).length, PRESETS);
 
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'Set BROWSER_EXECUTABLE to an installed Chromium browser');
@@ -65,7 +67,9 @@ try {
   });
   t = Date.now();
   await page.goto(url);
-  await page.waitForFunction(n => window.SillyTavern?.getContext()?.characters?.length >= n, CARDS, { timeout: 60000 });
+  await page.waitForSelector('#chat .mes', { timeout: 60000 });
+  const firstScreenMs = Date.now() - t;
+  await page.waitForFunction(n => { const c = window.SillyTavern?.getContext()?.characters; return c?.length >= n && c.every(x => !x.shallow); }, CARDS, { timeout: 60000 });
   const pageMs = Date.now() - t;
   const page2 = await page.evaluate(() => {
     const ctx = window.SillyTavern.getContext();
@@ -73,9 +77,9 @@ try {
     return { full: ctx.characters.every(c => !c.shallow && typeof c.description === 'string'), presets: list.presets.filter(p => p.prompts).length, longest: Math.max(0, ...window.__longTasks) };
   });
   assert(page2.full, 'every characters entry is full');
-  assert.equal(page2.presets, Object.keys(boot.presetData).length, 'getPresetList holds every preset');
+  assert.equal(page2.presets, Object.keys(presetData).length, 'getPresetList holds every preset');
   assert.deepEqual(errors, []);
-  const result = { cards: CARDS, presets: PRESETS, bootstrapMB: +(cold.length / 1e6).toFixed(1), bootstrapColdMs: coldMs, bootstrapWarmMs: warmMs, pageReadyMs: pageMs, longestTaskMs: Math.round(page2.longest) };
+  const result = { cards: CARDS, presets: PRESETS, bootstrapMB: +(cold.length / 1e6).toFixed(1), bootstrapColdMs: coldMs, bootstrapWarmMs: warmMs, firstScreenMs, pageReadyMs: pageMs, longestTaskMs: Math.round(page2.longest) };
   console.log(JSON.stringify(result));
   assert(warmMs < coldMs || warmMs < 1000, 'the second read is served from the cache');
   assert(pageMs < 30000, `page ready in ${pageMs} ms`);

@@ -2,12 +2,14 @@
  * The agent tool: a subagent — a fresh conversation with Lyra's tools — does one task and reports back
  * (myTavern's runSubagent, core/session.ts). It works in the same chat: its writes are recorded on the
  * agent call and undone with it, it asks the same permissions, and it stops when the reply is stopped.
- * Its whole transcript is saved under workspace/agents/.
+ * Its whole transcript is saved in the chat's scratch folder, under agents/.
  */
 import { ctx, type SubagentCall, type SubagentStep } from './env';
 import * as F from './format';
-import { current, ToolError, WORKSPACE } from './store';
+import { current, ToolError } from './store';
 import { withOwnReads } from './reads';
+import { disk, scratch } from './disk';
+import { currentContext } from './context';
 
 /** tools a subagent does not get: no subagents of its own, and the task list is Lyra's */
 const NOT_FOR_SUBAGENTS = ['Agent', 'TodoWrite'];
@@ -77,18 +79,18 @@ async function runAgentTool({ description, prompt }: { description?: string; pro
   if (typeof prompt !== 'string' || !prompt.trim()) throw new ToolError('prompt is missing: the subagent knows nothing of this conversation, so write the whole task');
   const title = String(description ?? '').trim() || prompt.trim().split('\n')[0].slice(0, 40);
   const index = await knowledgeIndex();
-  const system = index ? `${SYSTEM}\n\n${index}` : SYSTEM;
+  // where Lyra works (the chat's folders, git, LYRA.md) is the subagent's too
+  const system = [SYSTEM, currentContext(), index].filter(Boolean).join('\n\n');
   const calls: SubagentCall[] = [];
   const result = await withOwnReads(() => run({ system, prompt, exclude: NOT_FOR_SUBAGENTS, onCall: c => { if (!calls.includes(c)) calls.push(c); } }));
   const steps = result.steps;
   const report = result.text.trim();
-  const ws = ctx().workspace;
-  const file = `${AGENTS_DIR}/${stamp()}-${slug(title)}.md`;
-  let saved = false;
-  if (ws) {
+  let saved = '';
+  if (ctx().files) {
     try {
-      await ws.write(file, transcript(title, prompt, steps, report));
-      saved = true;
+      const file = `${await scratch()}/${AGENTS_DIR}/${stamp()}-${slug(title)}.md`;
+      await disk().write(file, transcript(title, prompt, steps, report));
+      saved = file;
     } catch { /* the report still comes back */ }
   }
   const all = steps.flatMap(s => s.toolCalls ?? []);
@@ -98,7 +100,7 @@ async function runAgentTool({ description, prompt }: { description?: string; pro
   const facts = [
     `${steps.length} requests, ${all.length} tool calls${failed ? ` (${failed} failed)` : ''}${tokens}`,
     changed.length ? `Files it changed (read them again before you edit them): ${changed.join(', ')}` : 'It changed no files.',
-    ...(saved ? [`Its whole transcript: ${WORKSPACE}/${file}`] : []),
+    ...(saved ? [`Its whole transcript: ${saved}`] : []),
   ];
   const head = result.stopped ? 'The subagent was stopped before it finished; what it said last:' : !report ? 'The subagent ended without a report.' : '';
   return [head, report, '', `(Subagent "${title}": ${facts.join('. ')})`].filter((x, i) => x || i === 2).join('\n').trim();

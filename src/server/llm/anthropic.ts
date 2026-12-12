@@ -62,27 +62,92 @@ function thinkingBlocks(m: LLMMessage): Block[] {
   }
 }
 
-export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest): Record<string, unknown> {
-  // one lifetime for every breakpoint (Anthropic wants longer ones before shorter ones)
+/**
+ * What a Claude model takes, after ST's sendClaudeRequest (chat-completions.js), plus Haiku 5.5 and Mythos.
+ * Unanchored, so ids a proxy prefixes (`anthropic/claude-…`) match too.
+ */
+function claudeTraits(model: string) {
+  const claude5 = /claude-(?:fable|mythos|opus-5|sonnet-5|haiku-5)/.test(model);
+  // thinking: { type: 'adaptive' } with output_config.effort; budget_tokens is a 400 on 4.7 and after
+  const adaptive = claude5 || /claude-(?:opus-4-[678]|sonnet-4-6)/.test(model);
+  return {
+    adaptive,
+    // thinks with no thinking field sent (Claude 5, Fable)
+    thinksByDefault: claude5,
+    thinking: adaptive || /claude-(?:3-7|opus-4|sonnet-4|haiku-4-5)/.test(model),
+    // temperature / top_p / top_k are a 400
+    noSampling: claude5 || /claude-opus-4-[78]/.test(model),
+    // temperature and top_p not both
+    limitedSampling: /claude-(?:opus-4-[156]|sonnet-4-[56]|haiku-4-5)/.test(model),
+    // a trailing assistant message (prefill) is a 400
+    noPrefill: adaptive,
+    // output_config.effort without thinking (ST verbosity)
+    effort: adaptive || /claude-opus-4-5/.test(model),
+    // tool_choice any / tool is a 400
+    noForcedTool: /claude-(?:fable-5-[12]|mythos-5-[12]|opus-5-5|sonnet-5-5)/.test(model),
+  };
+}
+
+/** ST calculateClaudeBudgetTokens: an effort level (adaptive models), a token budget, or null = no thinking asked for. */
+function claudeThinking(effort: string | undefined, maxTokens: number, stream: boolean, adaptive: boolean): string | number | null {
+  if (!effort || effort === 'auto') return null;
+  if (adaptive) return ({ min: 'low', low: 'low', medium: 'medium', high: 'high', max: 'max' } as Record<string, string>)[effort] ?? null;
+  const share: Record<string, number> = { low: 0.1, medium: 0.25, high: 0.5, max: 0.95 };
+  if (effort !== 'min' && !share[effort]) return null;
+  const budget = Math.max(effort === 'min' ? 1024 : Math.floor(maxTokens * share[effort]), 1024);
+  return stream ? budget : Math.min(budget, 21333);
+}
+
+/** Lets a request set thinking.block_binding (what a stale thinking block does). */
+const THINKING_BINDING_BETA = 'thinking-binding-controls-2026-08-01';
+
+/** Whether a request body hands back thinking blocks (or asks how stale ones are handled). */
+function replaysThinking(body: Record<string, unknown>): boolean {
+  return !!(body.thinking as Block | undefined)?.block_binding
+    || (body.messages as AMsg[]).some(m => m.content.some(b => b.type === 'thinking' || b.type === 'redacted_thinking'));
+}
+
+/** A 400 about a replayed thinking block: an invalid signature, or block_binding a proxy did not let through. */
+const refusedThinking = (text: string) => (/signature/i.test(text) && /thinking/i.test(text)) || /block_binding/i.test(text);
+
+/** The Anthropic API itself, not a proxy that may drop beta headers. */
+const isAnthropicAPI = (profile: ConnectionProfile) => !profile.baseUrl.trim() || /^https:\/\/api\.anthropic\.com(?:\/|$)/i.test(profile.baseUrl.trim());
+
+/**
+ * stripThinking: send no thinking blocks, the retry after the API refused one. A thinking block is bound to
+ * everything before it; world info and notes inserted at a depth change that, so a block can go stale.
+ */
+export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest, opts: { stripThinking?: boolean } = {}): Record<string, unknown> {
   const model = typeof profile.extraBody?.model === 'string' ? profile.extraBody.model : req.model || profile.model;
+  const traits = claudeTraits(model);
+  const maxTokens = req.max_tokens || 4096;
+  const thinking = traits.thinking ? claudeThinking(req.reasoning_effort, maxTokens, req.stream !== false, traits.adaptive) : null;
+  // Claude 5 and Fable think by default; ask for readable summaries instead of the empty default display
+  const autoThinking = traits.thinksByDefault && thinking === null;
   const { rule } = recognizeCacheRule(profile, model);
-  const cacheControl = req.cache_retention === 'long' && rule.long === 'anthropic' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
+  const long = req.cache_retention === 'long' && rule.long === 'anthropic';
   const system: Block[] = [];
   let i = 0;
   const selected = new Set(nativeCacheBreakpoints(rule, req.messages));
   const msgs = req.messages.map((m, index) => ({ ...m, cache: selected.has(index) }));
+  // breakpoints whose prefix the next turn does not send (LLMMessage.cacheShort) take the short lifetime
+  const short = new Set<Block>();
   // without the system prompt (ST use_sysprompt off) every system message goes as a user message
   for (; req.use_sysprompt !== false && i < msgs.length && msgs[i].role === 'system'; i++) {
-    system.push({ type: 'text', text: msgs[i].content, ...(msgs[i].cache && rule.mode === 'explicit' ? { cache_control: { ...cacheControl } } : {}) });
+    const block: Block = { type: 'text', text: msgs[i].content, ...(msgs[i].cache && rule.mode === 'explicit' ? { cache_control: { type: 'ephemeral' } } : {}) };
+    if (msgs[i].cacheShort) short.add(block);
+    system.push(block);
   }
   const out: AMsg[] = [];
-  const lastUser = msgs.findLastIndex(m => m.role === 'user');
   // consecutive messages of a role merge into one; a breakpoint stays on its own message's last
   // block, not the merged end (the input would otherwise take everything after it along)
   const flagged = new Set<Block>();
-  const push = (role: 'user' | 'assistant', blocks: Block[], cache?: boolean) => {
+  const push = (role: 'user' | 'assistant', blocks: Block[], cache?: boolean, cacheShort?: boolean) => {
     if (!blocks.length) return;
-    if (cache) flagged.add(blocks[blocks.length - 1]);
+    // thinking blocks take no cache_control
+    const mark = blocks.findLast(b => b.type !== 'thinking' && b.type !== 'redacted_thinking');
+    if (cache && mark) flagged.add(mark);
+    if (cacheShort && mark) short.add(mark);
     const last = out[out.length - 1];
     if (last && last.role === role) last.content.push(...blocks);
     else out.push({ role, content: blocks });
@@ -92,12 +157,11 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
     if (m.role === 'tool') {
       // a result with pictures is a list of text and image blocks (Anthropic rejects empty text blocks)
       const parts = m.blocks?.some(b => b.type === 'image_url') ? contentBlocks(m).filter(b => b.type !== 'text' || String(b.text ?? '').trim()) : null;
-      push('user', [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: parts?.length ? parts : m.content || '(empty)' }], m.cache);
+      push('user', [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: parts?.length ? parts : m.content || '(empty)' }], m.cache, m.cacheShort);
     } else if (m.role === 'assistant') {
       const blocks: Block[] = [];
-      // The current turn's thinking always goes back (a tool turn without it is rejected); earlier turns' only with
-      // All Messages: a thinking block is bound to everything before it, which rebuilt prompts rarely keep
-      if (req.tool_reasoning === 'all' || i > lastUser) blocks.push(...thinkingBlocks(m));
+      // every reply's thinking goes back unchanged, as Anthropic asks; the API drops what the model cannot read
+      if (!opts.stripThinking) blocks.push(...thinkingBlocks(m));
       blocks.push(...contentBlocks(m));
       for (const c of m.tool_calls ?? []) {
         let input: unknown = {};
@@ -106,27 +170,43 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
         } catch { /* keep {} */ }
         blocks.push({ type: 'tool_use', id: c.id, name: c.name, input });
       }
-      push('assistant', blocks, m.cache);
+      push('assistant', blocks, m.cache, m.cacheShort);
     } else {
-      push('user', contentBlocks(m), m.cache);
+      push('user', contentBlocks(m), m.cache, m.cacheShort);
     }
   }
   if (!out.length || out[0].role !== 'user') out.unshift({ role: 'user', content: [{ type: 'text', text: '[Start]' }] });
-  // a trailing assistant message is a prefill; Anthropic rejects trailing whitespace there
+  // a trailing assistant message is a prefill; Anthropic rejects trailing whitespace there. Models that take
+  // no prefill, and any request with thinking, get it as a user message instead (ST fixThinkingPrefill)
   const lastMsg = out[out.length - 1];
-  if (lastMsg.role === 'assistant') {
+  if (lastMsg.role === 'assistant' && !lastMsg.content.some(b => b.type === 'tool_use')) {
     const lb = lastMsg.content[lastMsg.content.length - 1];
     if (lb.type === 'text') lb.text = String(lb.text).trimEnd();
+    if (traits.noPrefill || thinking !== null || autoThinking) {
+      lastMsg.role = 'user';
+      lastMsg.content = lastMsg.content.filter(b => b.type !== 'thinking' && b.type !== 'redacted_thinking');
+      if (!lastMsg.content.length) out.pop();
+    }
   }
   // up to 4 cache breakpoints: system + the last flagged messages
   const systemMarked = system.filter(b => b.cache_control);
   for (const b of systemMarked.slice(0, Math.max(0, systemMarked.length - rule.maxBreakpoints))) delete b.cache_control;
   const budget = rule.maxBreakpoints - system.filter(b => b.cache_control).length;
   const marked = out.flatMap(m => m.content.filter(b => flagged.has(b)));
-  for (const b of budget > 0 ? marked.slice(-budget) : []) b.cache_control = { ...cacheControl };
+  for (const b of budget > 0 ? marked.slice(-budget) : []) b.cache_control = { type: 'ephemeral' };
+  // the long lifetime: one hour, except the breakpoints after the first short one (Anthropic wants
+  // longer lifetimes before shorter ones)
+  if (long) {
+    let expiring = false;
+    for (const b of [...system, ...out.flatMap(m => m.content)]) {
+      if (!b.cache_control) continue;
+      expiring ||= short.has(b);
+      if (!expiring) b.cache_control = { type: 'ephemeral', ttl: '1h' };
+    }
+  }
   const body: Record<string, unknown> = {
     model,
-    max_tokens: req.max_tokens || 4096,
+    max_tokens: maxTokens,
     messages: out.map(m => ({ role: m.role, content: m.content })),
     stream: true,
   };
@@ -138,20 +218,41 @@ export function buildAnthropicBody(profile: ConnectionProfile, req: LLMRequest):
   // https://platform.claude.com/docs/en/build-with-claude/structured-outputs
   const format = req.response_format as { type?: string; json_schema?: any } | undefined;
   const schema: any = format?.json_schema ?? req.json_schema;
-  if (schema) body.output_config = { format: { type: 'json_schema', schema: schema.schema ?? schema } };
+  const outputConfig: Record<string, unknown> = {};
+  if (schema) outputConfig.format = { type: 'json_schema', schema: schema.schema ?? schema };
   else if (format && format.type !== 'text') throw new Error(`Unsupported Anthropic response format: ${format.type}`);
-  const budgets: Record<string, number> = { low: 2048, medium: 8192, high: 24000 };
-  if (req.reasoning_effort && budgets[req.reasoning_effort]) {
-    body.thinking = { type: 'enabled', budget_tokens: budgets[req.reasoning_effort] };
-    body.temperature = 1;
+  if (traits.noSampling) {
+    delete body.temperature;
     delete body.top_p;
     delete body.top_k;
-    body.max_tokens = Math.max(Number(body.max_tokens), budgets[req.reasoning_effort] + 1024);
   }
+  if (typeof thinking === 'string') {
+    // adaptive thinking: the model decides how much, the effort level steers it
+    body.thinking = { type: 'adaptive', display: 'summarized' };
+    outputConfig.effort = thinking;
+    delete body.top_k;
+  } else if (autoThinking) {
+    body.thinking = { type: 'adaptive', display: 'summarized' };
+  }
+  // a stale thinking block is dropped (with every one after it) instead of failing the request; only the API
+  // itself, since a proxy that drops the beta header turns the field into a 400 of its own
+  if (body.thinking && replaysThinking(body) && isAnthropicAPI(profile)) {
+    (body.thinking as Block).block_binding = { prefix_mismatch_behavior: 'drop_block' };
+  }
+  if (typeof thinking === 'number') {
+    if (maxTokens <= 1024) body.max_tokens = maxTokens + 1024;
+    body.thinking = { type: 'enabled', budget_tokens: thinking };
+    delete body.temperature;
+    delete body.top_p;
+    delete body.top_k;
+  }
+  // ST verbosity: the effort level alone, when thinking did not set one
+  if (traits.effort && req.verbosity && req.verbosity !== 'auto' && !outputConfig.effort) outputConfig.effort = req.verbosity;
+  if (Object.keys(outputConfig).length) body.output_config = outputConfig;
   if (req.tools?.length) {
     body.tools = req.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     if (req.tool_choice === 'none') body.tool_choice = { type: 'none' };
-    else if (req.tool_choice === 'required') body.tool_choice = { type: 'any' };
+    else if (req.tool_choice === 'required' && !traits.noForcedTool) body.tool_choice = { type: 'any' };
   }
   // ST enable_web_search: Anthropic's own search tool, on the models that have it (Claude 3.5 and later)
   if (req.web_search && !/^claude-(?:instant|[12](?:[.-]|$)|3-(?:opus|sonnet|haiku))/.test(model)) {
@@ -171,9 +272,29 @@ export async function* streamAnthropic(profile: ConnectionProfile, key: string |
     ...(profile.extraHeaders ?? {}),
   };
   if (key) headers['x-api-key'] = key;
+  const send = (body: Record<string, unknown>) => {
+    const binding = !!(body.thinking as Block | undefined)?.block_binding;
+    const betaKey = Object.keys(headers).find(k => k.toLowerCase() === 'anthropic-beta') ?? 'anthropic-beta';
+    const betas = [...(headers[betaKey] ?? '').split(',').map(s => s.trim()).filter(Boolean), ...(binding ? [THINKING_BINDING_BETA] : [])];
+    const sent = { ...headers };
+    if (betas.length) sent[betaKey] = [...new Set(betas)].join(',');
+    return fetch(url, { method: 'POST', headers: sent, body: JSON.stringify(body), signal });
+  };
   let res: Response;
   try {
-    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(buildAnthropicBody(profile, req)), signal });
+    const body = buildAnthropicBody(profile, req);
+    res = await send(body);
+    // a thinking block the API refused (its conversation changed, or it came through another account): the
+    // documented recovery is the request again without any thinking blocks, once
+    if (res.status === 400 && replaysThinking(body)) {
+      const text = await errorText(res);
+      if (!refusedThinking(text)) {
+        yield { type: 'error', message: `400 ${text}`, status: 400 };
+        return;
+      }
+      console.warn(`[anthropic] thinking blocks refused, sending again without them: ${text}`);
+      res = await send(buildAnthropicBody(profile, req, { stripThinking: true }));
+    }
   } catch (err) {
     if (signal.aborted) return;
     yield { type: 'error', message: `request failed: ${(err as Error).message}` };

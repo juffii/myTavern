@@ -22,8 +22,9 @@ await data.savePreset('Default', {
   prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }, { identifier: 'chatHistory', enabled: true }] }],
   openai_max_context: 16000, openai_max_tokens: 512, stream_openai: true,
 });
-fs.writeFileSync(path.join(appDir, 'settings.json'), JSON.stringify({
-  version: 2, connectionUiVersion: 2, autoConnect: false, permissionMode: 'allow',
+fs.mkdirSync(path.join(appDir, 'default-user'), { recursive: true });
+fs.writeFileSync(path.join(appDir, 'default-user', 'settings.json'), JSON.stringify({
+  version: 2, connectionUiVersion: 2, autoConnect: false, 
   activeProfile: 'mock', presetName: 'Default',
   profiles: [{ id: 'mock', name: 'Mock', provider: 'mock', source: 'mock', baseUrl: '', model: 'mock' }],
 }));

@@ -1,109 +1,157 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { applyPatch, PatchError, type PatchOp } from '../core/json-patch';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { serve } from '@hono/node-server';
+import type { Server } from 'node:http';
 import { streamSSE } from 'hono/streaming';
-import { basicAuth } from 'hono/basic-auth';
 import { compress } from 'hono/compress';
 import sharp from 'sharp';
 import sanitizeFilenamePackage from 'sanitize-filename';
+import writeFileAtomic from 'write-file-atomic';
 import { createHash } from 'node:crypto';
+import { brotliCompress as zlibBrotliCompress, constants as zlibConstants } from 'node:zlib';
+import { promisify } from 'node:util';
 import { HTTPException } from 'hono/http-exception';
 import { loadConfig } from './config';
 import { TokenizerService } from './tokenizers';
 import { getTokenizerModel } from '../core/tokens';
-import { BACKGROUND_FILE, PathError, buildCardJson, contentTypeFor, safeJoin, sanitizeFileName } from './stdata';
+import { BACKGROUND_FILE, PathError, contentTypeFor, safeJoin, sanitizeFileName } from './stdata';
 import { SEARCH_KEYS, SEARCH_PROVIDERS, SearchError, isSavedSearxng, providerRequests, searxngPage, visit, webSearch, type SearchProvider } from './search';
-import { NotText, listWorkspace, moveWorkspaceFile, readWorkspaceBytes, readWorkspaceFile, removeWorkspaceFile, runCommand, writeWorkspaceFile } from './shell';
-import { Library } from './library';
-import { SettingsStore, normalizeProfiles, type AppSettings } from './settings';
+import { runCommand, taskNotice } from './shell';
+import { absolute, isWithin, moveOldWorkspace, registerFileRoutes, scratchDir, slashPath, stat as statPath } from './files';
+import { type AppSettings } from './settings';
 import { readCardFromPng, writeCardToPng } from './png';
 import { normalizeCard } from '../core/st/card';
 import { humanizedDateTime } from '../core/st/chat';
 import { charaFormatData, flattenChubChat, formFields, importJsonChat, isChatHeader } from './st-characters';
+import { cardFormat, importCardFile } from './card-import';
+import { ContentError, importFromUrl, importFromUuid } from './content-import';
 import { streamOpenAI, listOpenAIModels } from './llm/openai';
 import { streamAnthropic, listAnthropicModels } from './llm/anthropic';
 import { streamGemini, listGeminiModels } from './llm/gemini';
 import { COMPLETION_SOURCES, inlineProfile, normalizeEndpoint, sourceOf, type InlineConnection } from '../core/llm/connections';
-import { fromSTWire, wireFingerprint } from '../core/llm/st-wire';
+import { fromSTWire, placeCacheBreakpoints, restoreRequest, stableStringify, wireFingerprint } from '../core/llm/st-wire';
 import { streamMock } from './llm/mock';
 import type { ConnectionProfile, LLMRequest, LLMStreamEvent } from '../core/llm/types';
-import type { Character, ChatHeader, ChatMessage } from '../core/st/types';
+import type { Character, ChatFile, ChatHeader, ChatMessage } from '../core/st/types';
 import { youtubeTranscript } from './transcript';
-import { UsageLedger } from './usage';
 import { PricingStore } from './pricing';
 import { CacheRuleMonitor } from './cache-rule-monitor';
 import { lookupCatalog, searchCatalog, type UsedModel } from '../core/context/pricing';
 import { endpointService, identifyConnection, priceProviders } from '../core/llm/connection-id';
 import { opencodeHeaders } from './client-id';
-import { setUserCacheRules } from '../core/context/cache-rules';
+import { useUserCacheRules } from '../core/context/cache-rules';
 import { postProcess, type PostProcessing } from '../core/prompt/postprocess';
 import { normalizeUserCacheRules } from '../core/context/cache-user-rules';
 import { UsageCollector } from '../core/context/usage';
-import { GenerationLog } from './log';
 import { registerVectorRoutes } from './vectors';
+import { foldersOf } from '../core/worldinfo/folders';
 import { ExtensionError, deleteExtension, discoverExtensions, extensionVersion, installExtension, stExtensionVersion, stModuleShim, updateExtension } from './extensions';
-import { stDefaultPreset, stLibBundle, stModelCatalog, stVersion } from './st';
-import { SpriteStore, spriteRoutes } from './sprites';
+import { stLibBundle, stModelCatalog, stVersion } from './st';
+import { spriteRoutes } from './sprites';
 import { startBackupPruning } from './backups';
-import { installBuiltins, trustBuiltins } from './builtin';
-import { ServerPlugins, userDirectories } from './plugins';
+import { HeadlessBrowser } from './browser';
+import { registerGenerationRoutes } from './generations';
+import type { JobSpec } from '../core/generation-job';
+import { PAGE_HEADER, registerLiveRoutes } from './live';
+import { applySettingChanges, cardFile, fileVersion, patchDoc, presetFile, savedVersion, settingHashes, worldFile, type PatchAnswer } from './versioned';
+import { batchCards, cardBatchLines, ndjsonResponse } from './card-batch';
+import { attachPreviewSockets, registerPreviewRedirect, registerPreviewRoutes } from './preview';
+import { ServerPlugins } from './plugins';
 import express from 'express';
-import { STSecrets } from './st-secrets';
+import { mountSTSecrets } from './st-secrets';
+import { MigrationError, moveToUserFolder } from './user-migration';
+import { DEFAULT_USER_HANDLE, closeUser, currentUser, forward, initUsers, openUser, openedUser, openedUsers, userByToken } from './user-context';
+import { HANDLE, UserStore, getCookieSecret, normalizeIp, basicCredentials, verifySecuritySettings } from './users';
+import { basicAuthMiddleware, basicAuthPasses, liveTag, loginWall, rawRequestUser, registerAccountRoutes, registerPublicAccountRoutes, sessionMiddleware, tokenUser, userMiddleware, type AccountsDeps } from './accounts';
+import { UsageLedger } from './usage';
+import { applySTImport, planSTImport } from './st-import';
 import { createImageGenerationRouter } from './image-generation';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
 
 const config = loadConfig();
-const backupRoot = path.join(config.dataDir, 'backups');
-// myTavern's own data; SillyTavern's characters, world books and presets show through read-only
-const library = new Library(path.join(config.dataDir, 'library'), backupRoot, config.stDataDir);
-// a library without presets (a fresh install without SillyTavern) gets ST's default one, as ST's first start does
-if (!(await library.listPresets()).length) await library.savePreset('Default', stDefaultPreset());
-const builtins = await installBuiltins(library, config.dataDir);
-const settings = new SettingsStore(config.dataDir);
-await settings.load(library.source);
-const trusted = trustBuiltins(settings.data, builtins);
-if (trusted) settings.update(trusted);
-setUserCacheRules(settings.data.cacheRules);
-const chatBackupDir = path.join(backupRoot, 'chats');
-startBackupPruning(backupRoot);
-const extensionsDir = path.join(config.dataDir, 'extensions');
-const usageLedger = new UsageLedger(path.join(config.dataDir, 'usage'));
+// before anything opens a file in the data folder: an earlier version's data moves into the default user's folder
+try {
+  moveToUserFolder(config.dataDir);
+} catch (err) {
+  if (!(err instanceof MigrationError)) throw err;
+  console.error(err.message);
+  process.exit(1);
+}
+await moveOldWorkspace(config.dataDir, path.join(config.dataDir, DEFAULT_USER_HANDLE));
+// the user records (users.ts, ST's _storage), with the default user when there are none
+const accounts = config.enableUserAccounts;
+const userStore = new UserStore(config.dataDir);
+await userStore.init();
+// ST's verifySecuritySettings: a server other devices reach needs the site password, or accounts whose admins
+// all have passwords
+const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
+{
+  const check = verifySecuritySettings({
+    listen: !LOOPBACK_HOSTS.includes(config.host), host: config.host, basicAuth: !!config.auth, accounts,
+    perUserBasicAuth: config.perUserBasicAuth, users: accounts ? await userStore.all() : [],
+  });
+  for (const warning of check.warnings) console.warn(warning);
+  if (check.errors.length) {
+    for (const error of check.errors) console.error(error);
+    process.exit(1);
+  }
+}
+// the headless browser of the previews' screenshots (browser.ts), which every user's previews share
+const browser = new HeadlessBrowser({ dataDir: config.dataDir, auth: config.auth });
+initUsers({ config, browser, accounts });
+// the default user is opened before the server listens: its first opening installs the built-ins
+const defaultUser = await openUser(DEFAULT_USER_HANDLE);
+// Each user's library, settings, … (user-context.ts): these stand for the requesting user's, so the routes
+// below are written as for one user
+const library = forward(u => u.library);
+const settings = forward(u => u.settings);
+const usageLedger = forward(u => u.usageLedger);
+const live = forward(u => u.live);
+const generations = forward(u => u.generations);
+const tasks = forward(u => u.tasks);
+// the prompt-cache rules the LLM adapters apply are the requesting user's
+useUserCacheRules(() => currentUser().cacheRules);
+/**
+ * Every user that has a folder, by handle: with accounts, each user record's (read from the records, without
+ * opening the users), else the users opened (the default user).
+ */
+const userHandles = async (): Promise<string[]> => (accounts
+  ? (await userStore.handles()).filter(h => HANDLE.test(h) && fs.existsSync(path.join(config.dataDir, h)))
+  : openedUsers().map(u => u.handle));
+startBackupPruning(async () => (await userHandles()).map(h => path.join(config.dataDir, h, 'backups')));
+/** ST's global third-party extensions: every user has them, after the user's own of the same name */
+const globalExtensionsDir = path.join(config.dataDir, '_extensions');
+fs.mkdirSync(globalExtensionsDir, { recursive: true });
 const pricing = new PricingStore(config.dataDir);
 const cacheRuleMonitor = new CacheRuleMonitor(config.dataDir);
 cacheRuleMonitor.startAuto();
-/** Models used in the last 30 days (the ones a "common models" sync prices), with the price providers of their connections. */
-const usedModels = async (): Promise<UsedModel[]> => (await usageLedger.list(Date.now() - 30 * 86400000))
+/**
+ * Models used in the last 30 days by any user (the ones a "common models" sync prices: the price file is the
+ * server's), with the price providers of their connections.
+ */
+const ledgerOf = (handle: string) => openedUser(handle)?.usageLedger ?? new UsageLedger(path.join(config.dataDir, handle, 'usage'));
+const usedModels = async (): Promise<UsedModel[]> => (await Promise.all((await userHandles()).map(h => ledgerOf(h).list(Date.now() - 30 * 86400000)))).flat()
   .flatMap(r => [r.responseModel, r.model].filter((m): m is string => !!m && m !== 'mock').map(model => ({ model, providers: priceProviders(r.service, r.host) })));
 pricing.startAuto(usedModels);
-fs.mkdirSync(extensionsDir, { recursive: true });
 // SillyTavern server plugins (ST's plugin-loader.js), loaded before the server listens, as in ST
 const serverPlugins = new ServerPlugins(path.join(config.dataDir, 'plugins'), {
   enabled: config.enableServerPlugins,
   autoUpdate: config.enableServerPluginsAutoUpdate,
-  directories: userDirectories(library.root, config.dataDir),
+  user: () => currentUser().stUser,
 });
 await serverPlugins.load();
 
-// ST's secrets API, and ST's image generation routes (express routers, like the server plugins)
-const stSecrets = new STSecrets(settings, config);
-const stDirectories = userDirectories(library.root, config.dataDir);
-// ST gives a new user its ComfyUI workflows
-if (!fs.existsSync(stDirectories.comfyWorkflows)) {
-  fs.mkdirSync(stDirectories.comfyWorkflows, { recursive: true });
-  const defaults = path.resolve('src/server/st/workflows');
-  for (const file of fs.existsSync(defaults) ? fs.readdirSync(defaults) : []) fs.copyFileSync(path.join(defaults, file), path.join(stDirectories.comfyWorkflows, file));
-}
+// ST's image generation routes (express routers, like the server plugins), as the requesting user
 const imageGeneration = express();
 imageGeneration.disable('x-powered-by');
-imageGeneration.use(createImageGenerationRouter(stSecrets, stDirectories));
+imageGeneration.use(createImageGenerationRouter(() => ({ ...currentUser().stUser, secrets: currentUser().stSecrets })));
 imageGeneration.use((_req, res) => { res.sendStatus(404); });
 /** the paths ST's image generation routers answer */
 const IMAGE_GENERATION_PATHS = /^\/api\/(sd\/|openai\/generate-(image|video)$|google\/generate-(image|video)$|openrouter\/(models\/image|image\/generate)$)/;
 
-const genLogDir = path.join(config.dataDir, 'logs', 'generations');
-const genLog = config.logGenerations === 'off' ? null : new GenerationLog(config.logGenerations, genLogDir);
 const app = new Hono();
 const tokenizerService = new TokenizerService(config);
 
@@ -116,18 +164,48 @@ app.onError((err, c) => {
   return c.json({ error: (err as Error).message }, 500);
 });
 
-const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
-if (!config.auth && !LOOPBACK_HOSTS.includes(config.host)) {
-  console.error(`config.json sets "host": "${config.host}", which lets other devices reach myTavern, but no password is set.
-Add "auth": { "username": "...", "password": "..." } to config.json, or set "host" back to "127.0.0.1".`);
-  process.exit(1);
-}
-// one password for the UI and the API; the browser remembers it for the whole site, frames included
-if (config.auth) app.use('*', basicAuth({ username: config.auth.username, password: config.auth.password, realm: 'myTavern' }));
+// MYTAVERN_WEB_DIR: a build elsewhere (a test measuring a change builds its own, leaving dist/web alone)
+const webDir = path.resolve(process.env.MYTAVERN_WEB_DIR || 'dist/web');
+const publicDir = path.resolve('public');
+const isFile = (full: string | null) => { try { return !!full && fs.statSync(full).isFile(); } catch { return false; } };
+/** What the accounts work with (accounts.ts). */
+const accountsDeps: AccountsDeps = {
+  config,
+  store: userStore,
+  secret: accounts ? getCookieSecret(config.dataDir) : '',
+  openUser,
+  closeUser,
+  openedUser,
+  userByToken,
+  // ST's reset-step2: the folder wiped, then given what a new user gets by opening it again
+  resetUser: async handle => {
+    await closeUser(handle);
+    await fsp.rm(path.join(config.dataDir, handle), { recursive: true, force: true, maxRetries: 3 });
+    await openUser(handle);
+  },
+  // the next step's login page: in the build (vite copies public/), else in public/
+  loginPage: () => [path.join(webDir, 'login.html'), path.join(publicDir, 'login.html')].find(isFile) ?? null,
+  // without a user: the page's own files (the build's, public/'s), never the app's page or a user's files
+  publicFile: urlPath => {
+    if (urlPath.startsWith('/api/') || urlPath.startsWith('/preview/') || urlPath.startsWith('/scripts/extensions/third-party/')) return false;
+    let rel: string;
+    try { rel = decodeURIComponent(urlPath); } catch { return false; }
+    if (/(^|\/)index\.html$/i.test(rel)) return false;
+    return [webDir, publicDir].some(base => isFile(resolveUnder(base, rel)));
+  },
+};
+/** Whether the request's user may do what only admins may with accounts (everyone may without them). */
+const isAdmin = () => !accounts || !!currentUser().profile.admin;
+const ADMINS_ONLY = 'Only an admin may do this';
+// ST's basicAuthMode: one password for the UI and the API (the browser remembers it for the whole site, frames
+// included), or each user's own with perUserBasicAuth
+if (config.auth) app.use('*', basicAuthMiddleware(accountsDeps));
 // the page's JavaScript is what a remote link waits for (SSE is left alone)
 const gzip = compress({ encoding: 'gzip' });
 // server plugins write their own responses (express), which nothing here may wrap
-app.use('*', (c, next) => (c.req.path.startsWith('/api/plugins/') || IMAGE_GENERATION_PATHS.test(c.req.path) ? next() : gzip(c, next)));
+// nor a port preview's (preview.ts), which may stream
+app.use('*', (c, next) => (c.req.path.startsWith('/api/plugins/') || c.req.path.startsWith('/preview/port/') || IMAGE_GENERATION_PATHS.test(c.req.path) ? next() : gzip(c, next)));
+registerPreviewRedirect(app);
 
 // only accept requests from the UI itself (blocks cross-site requests from other origins)
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -145,11 +223,48 @@ app.use('/api/*', async (c, next) => {
   await next();
 });
 
+/**
+ * The user a request is for (accounts.ts, user-context.ts): the session, the user it names (or an internal
+ * token's, or the default user without accounts), then the login page and what it calls, which need no user,
+ * then the wall: everything after it runs as the request's user, the routes' own code and what it leaves running.
+ */
+app.use('*', sessionMiddleware(accountsDeps));
+app.use('*', userMiddleware(accountsDeps));
+registerPublicAccountRoutes(app, accountsDeps);
+app.get('/csrf-token', c => c.json({ token: 'disabled' }));
+app.use('*', loginWall(accountsDeps));
+registerAccountRoutes(app, accountsDeps);
+
+// what one page changed, for the others (live.ts): before the routes, to see the settings changes
+registerLiveRoutes(app, live, liveTag);
+// chat replies the server receives to the end, whether or not their page is still there (generations.ts):
+// before the chat routes, whose saves it refuses while another page's reply is written
+registerGenerationRoutes(app, generations, PAGE_HEADER);
+// the pages of the chats' folders and of ports on this computer (preview.ts)
+/** what allowShell opens, for whom: everyone without accounts, admins with them */
+const shellAllowed = () => config.allowShell && isAdmin();
+const shellHow = () => (!config.allowShell ? 'set "allowShell": true in config.json and restart myTavern' : 'only an admin may use them');
+const previewOptions = {
+  previews: () => currentUser().previews, allowed: shellAllowed, how: shellHow, auth: config.auth,
+  // a port preview's WebSocket: as an HTTP request would be let through (basic auth, the user, allowShell for admins)
+  authorize: async (req: import('node:http').IncomingMessage): Promise<null | '401 Unauthorized' | '403 Forbidden'> => {
+    const header = (name: string) => { const v = req.headers[name]; return Array.isArray(v) ? v[0] : v; };
+    const byToken = tokenUser(accountsDeps, normalizeIp(req.socket.remoteAddress), header);
+    if (config.auth && !byToken && !(await basicAuthPasses(accountsDeps, basicCredentials(header('authorization'))))) return '401 Unauthorized';
+    const user = await rawRequestUser(accountsDeps, req);
+    if (!user || !config.allowShell || (accounts && !user.profile.admin)) return '403 Forbidden';
+    return null;
+  },
+};
+registerPreviewRoutes(app, browser, previewOptions);
+
 // ---- static files -----------------------------------------------------------
-app.route('/api/sprites', spriteRoutes(new SpriteStore(library.dir('characters'), config.stDataDir ? library.source.dir('characters') : undefined)));
+app.route('/api/sprites', spriteRoutes(forward(u => u.sprites)));
 app.get('/api/cache-rules/status', c => c.json(cacheRuleMonitor.status()));
-app.post('/api/cache-rules/check', async c => c.json(await cacheRuleMonitor.check()));
+// checking the official pages and turning the automatic checks on and off is the server's, for admins
+app.post('/api/cache-rules/check', async c => (isAdmin() ? c.json(await cacheRuleMonitor.check()) : c.json({ error: ADMINS_ONLY }, 403)));
 app.patch('/api/cache-rules/status', async c => {
+  if (!isAdmin()) return c.json({ error: ADMINS_ONLY }, 403);
   const body = await c.req.json();
   if (typeof body.auto !== 'boolean') return c.json({ error: 'auto must be boolean' }, 400);
   return c.json(cacheRuleMonitor.setAuto(body.auto));
@@ -182,26 +297,83 @@ function resolveUnder(base: string, rel: string): string | null {
   return full;
 }
 
-async function sendFile(c: Context, full: string | null, cache = 'max-age=300'): Promise<Response | null> {
+/**
+ * A file, tagged by its time and size: a browser that has it gets a 304 (a `no-cache` file is asked about on
+ * every load, and over a remote link an extension's MB would otherwise come again each time).
+ */
+async function sendFile(c: Context, full: string | null, cache = 'max-age=300', encoded?: { encoding: string; of: string }, salt = ''): Promise<Response | null> {
   if (!full) return null;
   try {
     const stat = await fsp.stat(full);
     if (!stat.isFile()) return null;
+    // `salt`: a user's file is tagged apart from another user's (userSalt)
+    const tag = `W/"${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}${salt}"`;
+    // `encoded`: `full` is the compressed copy of the file `of`; the gzip middleware leaves an encoded response alone
+    const headers = { 'Cache-Control': cache, ETag: tag, 'Last-Modified': stat.mtime.toUTCString(), ...(encoded ? { 'Content-Encoding': encoded.encoding, Vary: 'Accept-Encoding' } : {}) };
+    if (c.req.header('if-none-match') === tag) return c.body(null, 304, headers);
     const buf = await fsp.readFile(full);
-    return c.body(buf, 200, { 'Content-Type': typeOf(full), 'Cache-Control': cache });
+    return c.body(buf, 200, { ...headers, 'Content-Type': typeOf(encoded?.of ?? full) });
   } catch {
     return null;
   }
 }
 
-const SERVER_RUN = Date.now().toString(36);
+/** Whether the request's Accept-Encoding takes `encoding` (one named with q=0 is refused). */
+const acceptsEncoding = (c: Context, encoding: string) =>
+  (c.req.header('accept-encoding') ?? '').split(',').some(part => { const [name, ...params] = part.trim().toLowerCase().split(';'); return name === encoding && !params.some(p => /^\s*q=0(\.0*)?\s*$/.test(p)); });
+
+/**
+ * A built file with the copies the build compressed beside it (vite.config.ts precompress): the smallest the
+ * browser accepts, else the file itself, which the gzip middleware compresses as it goes.
+ */
+async function sendBuiltFile(c: Context, full: string | null, cache: string): Promise<Response | null> {
+  if (full && !c.req.header('range')) {
+    for (const [encoding, ext] of [['br', '.br'], ['gzip', '.gz']]) {
+      const res = acceptsEncoding(c, encoding) ? await sendFile(c, full + ext, cache, { encoding, of: full }) : null;
+      if (res) return res;
+    }
+  }
+  return sendFile(c, full, cache);
+}
+
+/**
+ * The code that turns files into JSON (normalizeCard and the like), hashed as the server starts: a copy a browser
+ * keeps stays good over restarts and goes when this code changes.
+ */
+const SERVER_CODE = (() => {
+  const hash = createHash('sha1');
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|js|json)$/.test(entry.name)) hash.update(entry.name).update(fs.readFileSync(full));
+    }
+  };
+  for (const dir of ['src/server', 'src/core']) walk(path.resolve(dir));
+  return hash.digest('base64url').slice(0, 12);
+})();
+/**
+ * What tells the requesting user's copies from another's in a browser both use: with accounts, a hash of its
+ * handle in every version and ETag of a user's files, so one user's cached copy is never confirmed for another;
+ * nothing without accounts, which keeps the browsers' caches as they were.
+ */
+const userSalt = (): string => (accounts ? `.${createHash('sha1').update(currentUser().handle).digest('base64url').slice(0, 8)}` : '');
+/**
+ * How long a browser may keep a user's file without asking: with accounts, not at all (two users of one browser
+ * ask for the same URLs, and the HTTP cache would hand the next one the last one's pictures; the salted ETag
+ * still makes the asking a 304); without accounts, as before.
+ */
+const userCacheControl = (cache: string): string => (accounts ? 'private, no-cache' : cache);
+/** SERVER_CODE with the requesting user's salt: the `code` of the versions of its files (versioned.ts). */
+const userCode = (): string => SERVER_CODE + userSalt();
 /**
  * JSON read from `file`, or 304 when the browser's copy (public/sw.js) is still right: a large card costs a
- * remote link megabytes and the server a full PNG read. The run id covers a new version reading files differently.
+ * remote link megabytes and the server a full PNG read.
  */
 async function jsonFromFile(c: Context, file: string | null, read: () => Promise<unknown>): Promise<Response> {
-  const stat = file ? await fsp.stat(file).catch(() => null) : null;
-  const tag = stat ? `W/"${SERVER_RUN}-${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}"` : null;
+  // the file's version (versioned.ts), which the page names when it saves a change to what it read
+  const version = await fileVersion(file, userCode());
+  const tag = version ? `W/"${version}"` : null;
   const headers: Record<string, string> = tag ? { ETag: tag, 'Cache-Control': 'no-cache' } : {};
   if (tag && c.req.header('if-none-match') === tag) return c.body(null, 304, headers);
   const value = await read();
@@ -211,11 +383,13 @@ async function jsonFromFile(c: Context, file: string | null, read: () => Promise
 /** Mount a directory at a URL prefix (ST-compatible paths). */
 function mount(prefix: string, dirs: () => string[], cache?: string) {
   const urlPrefix = prefix.split('/').map(encodeURIComponent).join('/');
-  app.get(`${urlPrefix}/*`, async c => {
-    const rel = decodeURIComponent(new URL(c.req.url).pathname.slice(urlPrefix.length));
+  // the router matches the decoded path ("/User Avatars/…" for a request of "/User%20Avatars/…"): a prefix
+  // with a space is registered as it is written, and as it is encoded for a router that does not decode
+  app.on('GET', [...new Set([`${prefix}/*`, `${urlPrefix}/*`])], async c => {
+    const rel = decodeURIComponent(new URL(c.req.url).pathname).slice(prefix.length);
     for (const d of dirs()) {
       if (!d) continue;
-      const res = await sendFile(c, resolveUnder(d, rel), cache);
+      const res = await sendFile(c, resolveUnder(d, rel), userCacheControl(cache ?? 'max-age=300'), undefined, userSalt());
       if (res) return res;
     }
     // Missing extension scripts must never become the SPA's index.html.
@@ -223,9 +397,30 @@ function mount(prefix: string, dirs: () => string[], cache?: string) {
   });
 }
 
-// third-party extensions: myTavern's own, independent of SillyTavern's extension folders
-mount('/scripts/extensions/third-party', () => [extensionsDir], 'no-cache');
-const shimResponse = (c: Context, code: string | null) => (code === null ? c.notFound() : c.body(code, 200, { 'Content-Type': TEXT_TYPES['.js'], 'Cache-Control': 'no-cache' }));
+// third-party extensions, independent of SillyTavern's extension folders: the user's own, then the global ones (as ST serves them)
+mount('/scripts/extensions/third-party', () => [currentUser().extensionsDir, globalExtensionsDir], 'no-cache');
+const LARGE_SHIM = 200_000;
+const brotliCompress = promisify(zlibBrotliCompress);
+/** by ETag: the two forms of the library bundle */
+const shimBrotli = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
+/** A module the server writes (ST's lib.js bundle, the stand-ins for ST's modules), tagged by its content. */
+const shimResponse = async (c: Context, code: string | null) => {
+  if (code === null) return c.notFound();
+  const headers = { 'Cache-Control': 'no-cache', ETag: `W/"${createHash('sha1').update(code).digest('base64url')}"` };
+  if (c.req.header('if-none-match') === headers.ETag) return c.body(null, 304, headers);
+  // the library bundle is a megabyte: compressed once and kept, as the build does for the page's scripts
+  if (code.length > LARGE_SHIM && acceptsEncoding(c, 'br')) {
+    let packed = shimBrotli.get(headers.ETag);
+    if (!packed) {
+      packed = brotliCompress(code, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY, [zlibConstants.BROTLI_PARAM_SIZE_HINT]: Buffer.byteLength(code) } }).then(buffer => new Uint8Array(buffer));
+      shimBrotli.set(headers.ETag, packed);
+      packed.catch(() => shimBrotli.delete(headers.ETag));
+    }
+    const body = await packed.catch(() => null);
+    if (body) return c.body(body, 200, { ...headers, 'Content-Type': TEXT_TYPES['.js'], 'Content-Encoding': 'br', Vary: 'Accept-Encoding' });
+  }
+  return c.body(code, 200, { ...headers, 'Content-Type': TEXT_TYPES['.js'] });
+};
 // the ST modules extensions import are answered by myTavern (./extensions.ts)
 /** the built-in extensions ported from ST (their code, templates and styles), at ST's URLs */
 const publicScripts = path.resolve('public/scripts');
@@ -238,7 +433,8 @@ app.get('/scripts/*', async (c, next) => {
 app.get('/script.js', c => shimResponse(c, stModuleShim('script.js')));
 app.get('/lib.js', async c => {
   try {
-    return shimResponse(c, await stLibBundle());
+    // `?standalone`: every library bundled, for a document without the app's page (st/index.ts PAGE_LIBS)
+    return shimResponse(c, await stLibBundle(c.req.query('standalone') !== undefined));
   } catch (error) {
     console.error('[lib.js] bundling failed; extensions get only the libraries the page itself has', error);
     return shimResponse(c, stModuleShim('lib.js'));
@@ -248,10 +444,12 @@ app.get('/lib.js', async c => {
 mount('/characters', () => [library.dir('characters'), library.source.dir('characters')]);
 mount('/User Avatars', () => [library.dir('User Avatars')]);
 mount('/backgrounds', () => [library.dir('backgrounds')], 'max-age=3600');
-mount('/user/images', () => [library.dir(path.join('user', 'images'))]);
-mount('/user/files', () => [library.dir(path.join('user', 'files'))]);
+// ST's res.sendFile default: asked about on every load (304 when unchanged), since these files get overwritten
+mount('/user/images', () => [library.dir(path.join('user', 'images'))], 'public, max-age=0');
+mount('/user/files', () => [library.dir(path.join('user', 'files'))], 'public, max-age=0');
 
-// card art is often several MB; lists and chat show it small, so send a resized copy (cached on disk)
+// card art is often several MB; lists and chat show it small, so send a resized copy (cached on disk). The
+// cache is the server's: a copy is named by its image's full path, so two users' images never share one
 const THUMB_BOX = { avatar: [400, 600], persona: [400, 600], bg: [480, 270] } as const;
 const thumbDir = path.join(config.dataDir, '_cache', 'thumbnails');
 async function sendThumbnail(c: Context, full: string | null, box: readonly [number, number]): Promise<Response | null> {
@@ -259,18 +457,22 @@ async function sendThumbnail(c: Context, full: string | null, box: readonly [num
   let stat;
   try { stat = await fsp.stat(full); } catch { return null; }
   if (!stat.isFile()) return null;
-  const cached = path.join(thumbDir, `${createHash('sha1').update(`${full}|${stat.size}|${stat.mtimeMs}|${box}`).digest('hex')}.webp`);
+  const key = createHash('sha1').update(`${full}|${stat.size}|${stat.mtimeMs}|${box}`).digest('hex');
+  const cached = path.join(thumbDir, `${key}.webp`);
+  // tagged by the source image and the size: a page refreshing an avatar it shows (public/sw.js) gets a 304
+  const headers = { 'Content-Type': 'image/webp', 'Cache-Control': userCacheControl('max-age=300'), ETag: `W/"t${key.slice(0, 20)}"` };
+  if (c.req.header('if-none-match') === headers.ETag) return c.body(null, 304, headers);
   try {
-    return c.body(await fsp.readFile(cached), 200, { 'Content-Type': 'image/webp', 'Cache-Control': 'max-age=300' });
+    return c.body(await fsp.readFile(cached), 200, headers);
   } catch { /* not made yet */ }
   try {
     // read it ourselves: sharp keeps the files it opens, and Windows then cannot delete or replace them
     const buf = await sharp(await fsp.readFile(full)).rotate().resize(box[0], box[1], { fit: 'inside', withoutEnlargement: true }).webp({ quality: 85 }).toBuffer();
     await fsp.mkdir(thumbDir, { recursive: true });
     await fsp.writeFile(cached, buf);
-    return c.body(buf, 200, { 'Content-Type': 'image/webp', 'Cache-Control': 'max-age=300' });
+    return c.body(buf, 200, headers);
   } catch {
-    return sendFile(c, full); // an image sharp cannot read goes out as is
+    return sendFile(c, full, userCacheControl('max-age=300')); // an image sharp cannot read goes out as is
   }
 }
 app.get('/thumbnail', async c => {
@@ -278,7 +480,7 @@ app.get('/thumbnail', async c => {
   const file = c.req.query('file') ?? '';
   const full = type === 'persona' ? safeJoin(library.dir('User Avatars'), file) : type === 'bg' ? safeJoin(library.dir('backgrounds'), file) : library.avatarPath(file);
   // full=1: the original image, for copying it (duplicate persona, character to persona)
-  const send = (p: string | null) => (c.req.query('full') ? sendFile(c, p) : sendThumbnail(c, p, THUMB_BOX[type as keyof typeof THUMB_BOX] ?? THUMB_BOX.avatar));
+  const send = (p: string | null) => (c.req.query('full') ? sendFile(c, p, userCacheControl('max-age=300')) : sendThumbnail(c, p, THUMB_BOX[type as keyof typeof THUMB_BOX] ?? THUMB_BOX.avatar));
   // a persona without an image (e.g. one made before its image was uploaded) gets ST's default
   const res = (await send(full)) ?? (type === 'persona' ? await send(path.resolve('public/img/user-default.png')) : null);
   return res ?? c.text('not found', 404);
@@ -286,8 +488,12 @@ app.get('/thumbnail', async c => {
 
 // ---- ST-compatible endpoints used directly by card scripts ---------------------------
 
-app.get('/csrf-token', c => c.json({ token: 'disabled' }));
-app.post('/api/ping', c => c.body(null, 204));
+// ST's ping; `?extend=1` keeps the session alive (its cookie is written again)
+app.post('/api/ping', c => {
+  const session = c.get('session');
+  if (c.req.query('extend') && session) session.touch = Date.now();
+  return c.body(null, 204);
+});
 app.post('/api/search/transcript', async c => {
   try { const { id, lang, json } = await c.req.json(); const result = await youtubeTranscript(String(id ?? ''), String(lang ?? '')); return json ? c.json(result) : c.text(result.transcript); }
   catch (error) { return c.json({ error: (error as Error).message }, 400); }
@@ -443,8 +649,10 @@ app.post('/api/worldinfo/edit', async c => {
   return c.json({ ok: true });
 });
 app.post('/api/worldinfo/list', async c => c.json((await library.listWorlds()).map(n => ({ file_id: n, name: n }))));
-// ST's character endpoints (src/endpoints/characters.js processCharacter): each card in full
-app.post('/api/characters/all', async c => c.json(await library.stCharacters()));
+// ST's character endpoints (src/endpoints/characters.js processCharacter): each card in full, or shallow
+// under performance.lazyLoadCharacters as there; /get always in full
+const lazyCharacters = config.performance.lazyLoadCharacters;
+app.post('/api/characters/all', async c => c.json(await library.stCharacters({ shallow: lazyCharacters })));
 app.post('/api/characters/get', async c => {
   const { avatar_url } = await c.req.json<{ avatar_url?: string }>().catch(() => ({ avatar_url: undefined }));
   if (!avatar_url || avatar_url !== sanitizeFileName(avatar_url)) return c.body(null, 400);
@@ -502,6 +710,22 @@ app.post('/api/chats/import', async c => {
     return c.json({ error: true });
   }
 });
+// ST's group chat import: an ST .jsonl chat, written as a new group chat file named after the time; the page
+// adds it to the group (ST's importGroupChat)
+app.post('/api/chats/group/import', async c => {
+  const buf = await formFile((await c.req.parseBody()).avatar);
+  if (!buf) return c.body(null, 400);
+  try {
+    const name = humanizedDateTime();
+    const dir = library.dir('group chats');
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(safeJoin(dir, `${name}.jsonl`), buf);
+    return c.json({ res: name });
+  } catch (err) {
+    console.error(err);
+    return c.json({ error: true });
+  }
+});
 /** ST's formatBytes (the `bytes` package): 512B, 1.5KB, 2MB. */
 const formatBytes = (n: number): string => {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -537,7 +761,7 @@ app.post('/api/chats/save', async c => {
   if (!avatar_url || !file_name) return c.json({ error: 'avatar_url and file_name required' }, 400);
   if (!Array.isArray(chat) || !chat.length) return c.json({ error: "The request's body.chat is not an array." }, 400);
   const [header, ...messages] = chat as [ChatHeader, ...ChatMessage[]];
-  await library.writeChat(String(avatar_url), String(file_name).replace(/\.jsonl$/, ''), header, messages, chatBackupDir);
+  await library.writeChat(String(avatar_url), String(file_name).replace(/\.jsonl$/, ''), header, messages, currentUser().chatBackupDir);
   return c.json({ ok: true });
 });
 // files and images extensions store, served back under /user/files and /user/images
@@ -574,7 +798,8 @@ app.post('/api/files/upload', async c => {
   if (UNSAFE_EXTENSIONS.includes(path.extname(name).toLowerCase())) return c.text('Forbidden file extension.', 400);
   const dir = library.dir(path.join('user', 'files'));
   await fsp.mkdir(dir, { recursive: true });
-  await fsp.writeFile(path.join(dir, name), Buffer.from(data, 'base64'));
+  // ST writes uploads atomically (temporary file, then rename): a reader never sees half a file
+  await writeFileAtomic(path.join(dir, name), Buffer.from(data, 'base64'));
   // ST clientRelativePath: the path from the user root, with its leading slash
   return c.json({ path: `/user/files/${name}` });
 });
@@ -618,6 +843,7 @@ app.post('/api/settings/get', async c => {
     username: s.personas.find(p => p.avatar === s.personaAvatar)?.name ?? 'User',
     user_avatar: s.personaAvatar,
     main_api: 'openai',
+    currentVersion: s.currentVersion,
     power_user: s.powerUser,
     extension_settings: s.extensionSettings,
     tags: s.tags ?? [],
@@ -636,33 +862,28 @@ app.post('/api/settings/get', async c => {
     openai_settings: presets, openai_setting_names: presetNames,
     koboldai_settings: [], koboldai_setting_names: [], novelai_settings: [], novelai_setting_names: [], textgenerationwebui_presets: [], textgenerationwebui_preset_names: [],
     themes: [], movingUIPresets: [], quickReplyPresets: [], instruct: [], context: [], sysprompt: [], reasoning: [],
-    enable_extensions: true, enable_extensions_auto_update: false, enable_accounts: false,
+    enable_extensions: true, enable_extensions_auto_update: config.extensions.autoUpdate, enable_accounts: accounts,
   });
 });
-// ST importFromExternalUrl: download a character card or a lorebook from a direct link
-app.post('/api/content/importURL', async c => {
-  const { url } = await c.req.json<{ url?: string }>();
-  let target: URL;
-  try { target = new URL(String(url ?? '')); } catch { return c.text('Invalid URL', 400); }
-  if (!['http:', 'https:'].includes(target.protocol)) return c.text('Only HTTP and HTTPS URLs are allowed', 400);
-  const res = await fetch(target, { signal: AbortSignal.timeout(60000) });
-  if (!res.ok) return c.text(`Download failed: HTTP ${res.status}`, 502);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length > 50 * 1024 * 1024) return c.text('File too large', 413);
-  const isPng = buf.subarray(1, 4).toString('latin1') === 'PNG';
-  let kind = isPng ? 'character' : '';
-  if (!kind) {
+// ST's "Import content from external URL" (content-import.ts): a character card or a lorebook from a site ST
+// knows, by link (importURL) or by ID (importUUID), or a direct link; the page imports the file it gets
+for (const [route, fetchContent] of [['/api/content/importURL', importFromUrl], ['/api/content/importUUID', importFromUuid]] as const) {
+  app.post(route, async c => {
+    const { url } = await c.req.json<{ url?: unknown }>().catch(() => ({ url: undefined }));
+    if (!url || typeof url !== 'string') return c.body(null, 400);
     try {
-      const json = JSON.parse(buf.toString('utf8'));
-      kind = json?.entries && !json?.spec ? 'lorebook' : 'character';
-    } catch {
-      return c.text('The link is not a character card (PNG/JSON) or a lorebook (JSON)', 415);
+      const { result, type } = await fetchContent(url.trim(), () => library.defaultAvatar());
+      return c.body(new Uint8Array(result.buffer), 200, {
+        'Content-Type': result.fileType,
+        'Content-Disposition': `attachment; filename="${encodeURI(result.fileName)}"`,
+        'X-Custom-Content-Type': type,
+      });
+    } catch (err) {
+      console.error('Importing custom content failed', err);
+      return c.text((err as Error).message || 'Importing custom content failed', err instanceof ContentError ? err.status : 500);
     }
-  }
-  const base = sanitizeFileName(decodeURIComponent(target.pathname.split('/').pop() || 'import').replace(/\.[^.]+$/, '')) || 'import';
-  const fileName = `${base}.${isPng ? 'png' : 'json'}`;
-  return c.body(buf, 200, { 'Content-Type': isPng ? 'image/png' : 'application/json', 'X-Custom-Content-Type': kind, 'Content-Disposition': `attachment; filename="${encodeURIComponent(fileName)}"` });
-});
+  });
+}
 app.post('/api/chats/export', async c => {
   const body = await c.req.json<any>();
   const avatar = String(body.avatar_url ?? '');
@@ -675,100 +896,143 @@ app.post('/api/chats/export', async c => {
   return c.json({ message: 'ok', result: raw });
 });
 
-// ---- commands and the workspace (shell.ts) -------------------------------------
+// ---- commands (shell.ts) and files on this computer (files.ts) -----------------------------------
 
-const workspaceDir = path.join(config.dataDir, 'workspace');
+registerFileRoutes(app, { root: () => currentUser().root, allowed: shellAllowed, restricted: () => !isAdmin(), how: shellHow });
 
 /**
- * The workspace folder, with a package.json that names no module type: without it, Node takes the type
- * from the nearest one above (myTavern's "type": "module") and a script using require fails. With none
- * named, Node tells from the syntax, so scripts with require and with import both run.
+ * Background tasks (Bash run_in_background), each user's own (user-context.ts). When one ends and its app gave
+ * a notice for it, the chat is sent the notice through the pages that have it open (st/tasks.ts), the first to
+ * claim it. The pages hear of every end (the workbench lists the tasks; apps get the event mytavern_task_ended).
  */
-async function prepareWorkspace(): Promise<void> {
-  await fsp.mkdir(workspaceDir, { recursive: true });
-  const pkg = path.join(workspaceDir, 'package.json');
-  if (!fs.existsSync(pkg)) await fsp.writeFile(pkg, `${JSON.stringify({ private: true, description: 'The AI tools\' workspace. No "type" here: Node runs scripts with require and with import alike.' }, null, 2)}\n`);
-}
+app.get('/api/tasks', c => c.json(tasks.list(c.req.query('chat')).map(t => ({ ...t, ...(t.status !== 'running' && taskNotice(t) ? { notice: taskNotice(t) } : {}) }))));
+app.post('/api/tasks/:id/stop', c => c.json({ ok: tasks.stop(c.req.param('id')) }));
+app.post('/api/tasks/:id/claim', c => c.json({ claimed: tasks.claim(c.req.param('id')) }));
 
 app.post('/api/shell', async c => {
   if (!config.allowShell) return c.json({ error: 'Running commands is off. To allow it, set "allowShell": true in config.json and restart myTavern.' }, 403);
+  if (!isAdmin()) return c.json({ error: 'Running commands is for admins only.' }, 403);
   const body = await c.req.json().catch(() => ({}));
   const command = String(body?.command ?? '');
   if (!command.trim()) return c.json({ error: 'command is required' }, 400);
-  await prepareWorkspace();
+  // the folder it starts in (the page gives the chat's working directory or scratch folder); a chat's scratch folder is made on demand
+  const user = currentUser();
+  let cwd: string;
+  try {
+    cwd = absolute(body?.cwd || scratchDir(user.root, '_'));
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 400);
+  }
+  if (isWithin(cwd, slashPath(path.resolve(user.root, 'scratch')))) await fsp.mkdir(cwd, { recursive: true });
+  if ((await statPath(cwd))?.type !== 'dir') return c.json({ error: `no such folder: ${cwd}` }, 400);
   const root = process.cwd();
   // forward slashes: bash reads "D:\myTavern" in an unquoted word or a heredoc as "D:myTavern"
   const slash = (p: string) => p.replace(/\\/g, '/');
-  const result = await runCommand(command, {
-    cwd: workspaceDir,
-    timeout: Number(body?.timeout) || undefined,
-    signal: c.req.raw.signal,
-    shellPath: config.shellPath,
-    env: {
+  const env = {
       MYTAVERN_ROOT: slash(root),
-      MYTAVERN_DATA: slash(path.resolve(config.dataDir)),
-      MYTAVERN_LIBRARY: slash(path.resolve(config.dataDir, 'library')),
-      MYTAVERN_WORKSPACE: slash(path.resolve(workspaceDir)),
+      // both the user's folder: what a command looks for there (cards, settings, extensions, the tools'
+      // folders, mt-eval's sessions) is the user's; the rest of the data folder is the server's caches
+      MYTAVERN_DATA: slash(path.resolve(user.root)),
+      MYTAVERN_LIBRARY: slash(path.resolve(user.root)),
+      ...(typeof body?.scratch === 'string' && body.scratch ? { MYTAVERN_SCRATCH: slash(body.scratch) } : {}),
       MYTAVERN_URL: new URL(c.req.url).origin,
-      MYTAVERN_AUTH: config.auth ? `${config.auth.username}:${config.auth.password}` : '',
+      // the site password, while there are no accounts (with them a user's commands sign in by the token)
+      MYTAVERN_AUTH: config.auth && !accounts ? `${config.auth.username}:${config.auth.password}` : '',
+      // the user's internal token: a request from this computer with it (header X-MyTavern-Token) is the user's
+      MYTAVERN_TOKEN: user.token,
       PATH: [path.join(root, 'scripts', 'bin'), path.join(root, 'node_modules', '.bin'), process.env.PATH ?? process.env.Path ?? ''].join(path.delimiter),
       LANG: process.env.LANG || 'C.UTF-8',
-    },
-  });
-  return c.json(result);
-});
-
-app.get('/api/workspace', async c => c.json({
-  dir: workspaceDir,
-  files: await listWorkspace(workspaceDir, { dir: c.req.query('dir') || undefined, skip: (c.req.queries('skip') ?? []).filter(Boolean) }),
-}));
-app.get('/api/workspace/file', async c => {
-  try {
-    const text = await readWorkspaceFile(workspaceDir, c.req.query('path') ?? '');
-    return text === null ? c.json({ error: 'not found' }, 404) : c.text(text);
-  } catch (err) {
-    if (err instanceof NotText) return c.json({ error: err.message }, 415);
-    throw err;
+  };
+  if (body?.background) {
+    if (typeof body.scratch !== 'string' || typeof body.chat !== 'string') return c.json({ error: 'a background command needs its chat and scratch folder' }, 400);
+    const task = tasks.start(command, {
+      cwd, env, shellPath: config.shellPath, scratch: absolute(body.scratch), chat: body.chat,
+      avatar: typeof body.avatar === 'string' ? body.avatar : undefined, file: typeof body.file === 'string' ? body.file : undefined,
+      description: typeof body.description === 'string' ? body.description : undefined,
+      notify: typeof body.notify === 'string' && body.notify.trim() ? body.notify : undefined,
+    });
+    return c.json({ task });
   }
-});
-// the file as it is, with its type: pictures for tools that show them to the model
-app.get('/api/workspace/raw', async c => {
-  const rel = c.req.query('path') ?? '';
-  const buf = await readWorkspaceBytes(workspaceDir, rel);
-  if (!buf) return c.json({ error: 'not found' }, 404);
-  return c.body(new Uint8Array(buf), 200, { 'Content-Type': contentTypeFor(rel), 'Cache-Control': 'no-cache' });
-});
-app.put('/api/workspace/file', async c => {
-  await writeWorkspaceFile(workspaceDir, c.req.query('path') ?? '', await c.req.text());
-  return c.json({ ok: true });
-});
-app.delete('/api/workspace/file', async c => c.json({ ok: await removeWorkspaceFile(workspaceDir, c.req.query('path') ?? '') }));
-app.post('/api/workspace/move', async c => {
-  const body = await c.req.json().catch(() => ({}));
-  await moveWorkspaceFile(workspaceDir, String(body?.from ?? ''), String(body?.to ?? ''));
-  return c.json({ ok: true });
+  const result = await runCommand(command, { cwd, trackCwd: true, timeout: Number(body?.timeout) || undefined, signal: c.req.raw.signal, shellPath: config.shellPath, env });
+  return c.json(result);
 });
 
 // ---- bootstrap ---------------------------------------------------------------
 
-app.get('/api/bootstrap', async c => {
-  return c.json({
-    st: { available: library.source.available, dir: config.stDataDir },
+/**
+ * The extension scripts and stylesheets and the ST modules they import that the user's last startup loaded
+ * (in any browser: which extensions are on is the user's setting). A browser opening the app for the first time
+ * asks for them all at once, instead of one import after another.
+ */
+const STARTUP_MODULE = /^\/(lib\.js|script\.js|scripts\/[^?#]+\.(m?js|css))$/;
+const THIRD_PARTY_URL = '/scripts/extensions/third-party/';
+/** An extension's update renames its bundled files: one that is gone would be asked for at every startup, for a 404. */
+const startupModuleExists = (p: string): boolean => {
+  if (!p.startsWith(THIRD_PARTY_URL)) return true;
+  try {
+    const rel = decodeURIComponent(p.slice(THIRD_PARTY_URL.length));
+    return [currentUser().extensionsDir, globalExtensionsDir].some(dir => { const full = resolveUnder(dir, rel); return !!full && fs.existsSync(full); });
+  } catch {
+    return false;
+  }
+};
+const readStartupModules = async (): Promise<string[]> => {
+  try {
+    const list = JSON.parse(await fsp.readFile(currentUser().startupModulesFile, 'utf8'));
+    return Array.isArray(list) ? list.filter((p: unknown) => typeof p === 'string' && STARTUP_MODULE.test(p) && startupModuleExists(p)) : [];
+  } catch {
+    return [];
+  }
+};
+app.put('/api/startup-modules', async c => {
+  const body = await c.req.json().catch(() => null);
+  const list = Array.isArray(body) ? [...new Set(body.filter((p: unknown) => typeof p === 'string' && STARTUP_MODULE.test(p) && startupModuleExists(p)))].slice(0, 300) : null;
+  if (!list) return c.json({ error: 'a list of paths' }, 400);
+  await fsp.writeFile(currentUser().startupModulesFile, JSON.stringify(list));
+  return c.json({ ok: true });
+});
+
+/**
+ * JSON with a validator: the browser keeps it and asks with `no-cache` (index.html), and an unchanged body is a
+ * 304 it answers from its copy. `tag` from what the body is made of, or else from the body itself.
+ */
+async function taggedJson(c: Context, body: () => Promise<string>, tag?: string): Promise<Response> {
+  const text = tag ? null : await body();
+  tag ??= `W/"${createHash('sha1').update(userSalt()).update(text!).digest('base64url')}"`;
+  const headers = { ETag: tag, 'Cache-Control': 'no-cache' };
+  if (c.req.header('if-none-match') === tag) return c.body(null, 304, headers);
+  return c.body(text ?? await body(), 200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+}
+
+app.get('/api/bootstrap', async c => taggedJson(c, async () => JSON.stringify({
+    // the machine owner's SillyTavern folder: its place is for admins (only the default user's library shows it)
+    st: { available: library.source.available, dir: isAdmin() ? config.stDataDir : '' },
+    // who is signed in, and whether as an admin (what the page may offer: commands, files, global extensions)
+    account: { enabled: accounts, handle: currentUser().handle, name: currentUser().profile.name, admin: isAdmin() },
     settings: await settings.publicView(),
-    characters: await library.listCharacters(),
+    // without the cards: the page reads each on its own, or with lazy loading the ones it opens
+    characters: await library.listCharacters({ shallow: lazyCharacters }),
+    lazyLoadCharacters: lazyCharacters,
+    // config.json extensions.autoUpdate (ST's): third-party extensions are updated when the followed ST version changes
+    enableExtensionsAutoUpdate: config.extensions.autoUpdate,
+    startupModules: await readStartupModules(),
     groups: await library.listGroups(),
     presets: await library.listPresets(),
-    // ST's openai_settings: every chat completion preset, which extensions read and change in place
-    presetData: await library.allPresets(),
     worlds: await library.listWorlds(),
     userAvatars: await library.listUserAvatars(),
     stUserName: 'User',
-  });
-});
+  })));
 
 // ---- characters ----------------------------------------------------------------
 
-app.get('/api/characters', async c => c.json(await library.listCharacters()));
+app.get('/api/characters', async c => c.json(await library.listCharacters({ shallow: lazyCharacters })));
+// many cards in one request, each `unchanged` or as /api/characters/:avatar reads it (card-batch.ts); one path
+// segment after /api/characters, so the /api/characters/:avatar/… routes never take it
+app.post('/api/characters/batch', async c => {
+  const cards = batchCards(await c.req.json().catch(() => null));
+  if (!Array.isArray(cards)) return c.json(cards, 400);
+  return ndjsonResponse(cardBatchLines(currentUser().library, userCode(), cards), c.req.header('accept-encoding'));
+});
 app.post('/api/characters/:avatar/rename', async c => {
   const avatar = c.req.param('avatar'), { name, chats = false } = await c.req.json();
   const next = await library.renameCharacter(avatar, String(name), !!chats);
@@ -793,14 +1057,18 @@ app.post('/api/groups', async c => {
 app.put('/api/groups/:id', async c => { const group = { ...(await c.req.json()), id: c.req.param('id') }; await library.saveGroup(group); return c.json(group); });
 app.delete('/api/groups/:id', async c => { await library.deleteGroup(c.req.param('id'), c.req.query('chats') !== '0'); return c.json({ ok: true }); });
 app.get('/api/groups/:id/chats', async c => c.json(await library.listGroupChats(c.req.param('id'))));
-app.get('/api/groups/:id/chats/:file', async c => c.json(await library.readGroupChat(c.req.param('id'), c.req.param('file'))));
+app.get('/api/groups/:id/chats/:file', async c => withChatVersion(c.json(await library.readGroupChat(c.req.param('id'), c.req.param('file'))), library.groupChatFile(c.req.param('file'))));
+app.patch('/api/groups/:id/chats/:file', c => {
+  const id = c.req.param('id'), file = c.req.param('file');
+  return patchChatFile(c, library.groupChatFile(file), () => library.readGroupChat(id, file), (header, messages) => library.writeGroupChat(id, file, header, messages));
+});
 app.get('/api/groups/:id/chats/:file/export', async c => {
   const chat = await library.readGroupChat(c.req.param('id'), c.req.param('file'));
   const txt = c.req.query('format') === 'txt';
   const body = txt ? chat.messages.filter(m => !m.is_system).map(m => `${m.name}: ${m.mes}`).join('\n\n') : [chat.header, ...chat.messages].map(x => JSON.stringify(x)).join('\n');
   return c.body(body, 200, { 'Content-Type': txt ? 'text/plain' : 'application/jsonl', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(c.req.param('file'))}.${txt ? 'txt' : 'jsonl'}` });
 });
-app.put('/api/groups/:id/chats/:file', async c => { const body = await c.req.json(); if (!body.header || !Array.isArray(body.messages)) return c.json({ error: 'header and messages required' }, 400); await library.writeGroupChat(c.req.param('id'), c.req.param('file'), body.header, body.messages); return c.json({ ok: true }); });
+app.put('/api/groups/:id/chats/:file', async c => { const body = await c.req.json(); if (!body.header || !Array.isArray(body.messages)) return c.json({ error: 'header and messages required' }, 400); await library.writeGroupChat(c.req.param('id'), c.req.param('file'), body.header, body.messages); return c.json({ ok: true, version: await chatVersion(library.groupChatFile(c.req.param('file'))) }); });
 app.post('/api/groups/:id/chats/:file/rename', async c => { const { name } = await c.req.json(); return c.json({ file: await library.renameGroupChat(c.req.param('id'), c.req.param('file'), name) }); });
 app.delete('/api/groups/:id/chats/:file', async c => { await library.deleteGroupChat(c.req.param('id'), c.req.param('file')); return c.json({ ok: true }); });
 
@@ -808,12 +1076,22 @@ app.get('/api/characters/:avatar', c => jsonFromFile(c, library.avatarPath(c.req
 
 app.get('/api/characters/:avatar/raw', async c => c.json(await library.readRawCard(c.req.param('avatar'))));
 
+const cardDoc = (avatar: string) => cardFile(currentUser().library, userCode(), avatar);
+const patchAnswer = (c: Context, answer: PatchAnswer) => c.json(answer.body, answer.status);
+
+/**
+ * `?reply=version`: the page has the card it sent, so it is told the version and what reading it back
+ * changed (versioned.ts) instead of being sent the whole card again, its embedded book and all.
+ */
 app.put('/api/characters/:avatar', async c => {
   const character = await c.req.json<Character>();
   if (!character?.data?.name) return c.json({ error: 'character name is required' }, 400);
   await library.saveCharacter(c.req.param('avatar'), character);
+  if (c.req.query('reply') === 'version') return c.json({ ok: true, ...(await savedVersion(cardDoc(c.req.param('avatar')), character)) });
   return c.json(await library.getCharacter(c.req.param('avatar')));
 });
+/** A change to a card (versioned.ts): `{ base, ops }`, answered `{ ok, version, fix }` or 409. */
+app.patch('/api/characters/:avatar', async c => patchAnswer(c, await patchDoc(cardDoc(c.req.param('avatar')), await c.req.json().catch(() => null))));
 
 app.post('/api/characters', async c => {
   const ctype = c.req.header('content-type') ?? '';
@@ -856,7 +1134,7 @@ async function avatarPng(image: Buffer, cropJson?: string): Promise<Buffer> {
 }
 /** An uploaded file of a multipart form, as bytes. */
 const formFile = async (value: unknown): Promise<Buffer | undefined> =>
-  value && typeof value === 'object' && 'arrayBuffer' in value ? Buffer.from(await (value as File).arrayBuffer()) : undefined;
+  value && typeof value === 'object' && 'arrayBuffer' in value && (value as File).size > 0 ? Buffer.from(await (value as File).arrayBuffer()) : undefined;
 
 // ST's character form (src/endpoints/characters.js), which extensions post themselves (Tavern Helper's
 // createCharacter / replaceCharacter): multipart fields as charaFormatData reads them
@@ -884,37 +1162,27 @@ app.post('/api/characters/edit', async c => {
 });
 
 /**
- * Import a card file (PNG with embedded data, or JSON). ST's form (`avatar`, `file_type`, `preserved_name`
- * to write over that card) answers { file_name } as ST does; myTavern's own (`file`) answers what it imported.
+ * Import a card file: PNG, JSON, YAML, CHARX or BYAF (card-import.ts, ST's importers). ST's form (`avatar`,
+ * `file_type`, `preserved_name` to write over that card, `user_name`) answers { file_name } as ST does;
+ * myTavern's own (`file`, its format by its extension) answers what it imported.
  */
 app.post('/api/characters/import', async c => {
-  if (c.req.header('content-type')?.includes('multipart/form-data')) {
-    const form = await c.req.raw.clone().formData();
-    if (form.has('file_type')) {
-      const buf = await formFile(form.get('avatar'));
-      if (!buf) return c.body(null, 400);
-      const format = String(form.get('file_type'));
-      try {
-        if (format !== 'png' && format !== 'json') throw new Error(`Unsupported format: ${format}`);
-        const raw = format === 'png' ? readCardFromPng(buf) : JSON.parse(buf.toString('utf8'));
-        const preserved = String(form.get('preserved_name') ?? '').replace(/\.[^.]*$/, '');
-        const character = normalizeCard(raw, 'import.png');
-        const name = preserved ? sanitizeFileName(preserved) : library.freeCardName(character.data.name || character.name || 'character');
-        const card = buildCardJson({ ...character, create_date: new Date().toISOString() });
-        const file = await library.writeRawCard(name, card, format === 'png' ? buf : await library.defaultAvatar());
-        return c.json({ file_name: file.replace(/\.png$/i, '') });
-      } catch (err) {
-        console.error(err);
-        return c.json({ error: true });
-      }
-    }
+  const form = await c.req.parseBody();
+  const stForm = form.file_type !== undefined;
+  const upload = stForm ? form.avatar : form.file;
+  const buf = await formFile(upload);
+  if (!buf) return stForm ? c.body(null, 400) : c.json({ error: 'no file' }, 400);
+  const format = stForm ? String(form.file_type) : cardFormat((upload as File).name ?? '', buf);
+  const preservedName = stForm ? String(form.preserved_name ?? '') : '';
+  try {
+    const { avatar, character } = await importCardFile(library, buf, format, { preservedName, userName: String(form.user_name ?? '') });
+    if (stForm) return c.json({ file_name: avatar.replace(/\.png$/i, '') });
+    // embedded world book: ST offers to import it; the client decides
+    return c.json({ avatar, name: character.name, hasBook: !!character.data.character_book?.entries?.length });
+  } catch (err) {
+    console.error(err);
+    return stForm ? c.json({ error: true }) : c.json({ error: (err as Error).message }, 400);
   }
-  const card = await readImportedCard(c);
-  if (!card) return c.json({ error: 'no file' }, 400);
-  const character = normalizeCard(card.raw, card.name);
-  const avatar = await library.createCharacter(character, card.image);
-  // embedded world book: ST offers to import it; the client decides
-  return c.json({ avatar, name: character.name, hasBook: !!character.data.character_book?.entries?.length });
 });
 
 /**
@@ -950,7 +1218,7 @@ app.delete('/api/characters/:avatar', async c => {
 });
 
 app.get('/api/characters/:avatar/image', async c => {
-  const res = await sendFile(c, library.avatarPath(c.req.param('avatar')), 'no-cache');
+  const res = await sendFile(c, library.avatarPath(c.req.param('avatar')), 'no-cache', undefined, userSalt());
   return res ?? c.text('not found', 404);
 });
 
@@ -996,7 +1264,7 @@ app.post('/api/avatars/delete', async c => {
   return c.json({ result: 'ok' });
 });
 app.get('/api/user-avatars/:file', async c => {
-  const res = await sendFile(c, library.userAvatarPath(c.req.param('file')), 'no-cache');
+  const res = await sendFile(c, library.userAvatarPath(c.req.param('file')), 'no-cache', undefined, userSalt());
   return res ?? c.text('not found', 404);
 });
 app.post('/api/user-avatars', async c => {
@@ -1011,13 +1279,28 @@ app.delete('/api/user-avatars/:file', async c => {
   return c.json({ ok: true });
 });
 
-/** Installed extensions with their manifests, and installing / updating / deleting them from Git. */
-app.get('/api/extensions', async c => c.json(await discoverExtensions(extensionsDir)));
+/** Installed extensions with their manifests (the user's, then the global ones), and installing / updating / deleting them from Git. */
+app.get('/api/extensions', async c => c.json(await discoverExtensions(currentUser().extensionsDir, globalExtensionsDir)));
+/**
+ * The folder that holds the extension `folder`: the user's, else the global one when only that has it, as ST
+ * serves them. ST's `global` names the global one.
+ */
+const extensionsRoot = (folder: string, global = false): string => {
+  const own = currentUser().extensionsDir;
+  if (global) return globalExtensionsDir;
+  return !fs.existsSync(path.join(own, folder)) && fs.existsSync(path.join(globalExtensionsDir, folder)) ? globalExtensionsDir : own;
+};
 
 // ---- SillyTavern server plugins: their routers answer /api/plugins/<id>/… ------------------------
-app.get('/api/server-plugins', c => c.json(serverPlugins.state()));
+// where the plugins are on this computer is for admins: the others see them by name
+app.get('/api/server-plugins', c => {
+  const state = serverPlugins.state();
+  if (isAdmin()) return c.json(state);
+  const hide = (text: string) => text.split(state.dir).join('plugins');
+  return c.json({ ...state, dir: '', plugins: state.plugins.map(p => ({ ...p, ...(p.error ? { error: hide(p.error) } : {}) })) });
+});
 // ---- ST's secrets and image generation (/api/secrets/…, /api/sd/…, …-generate-image) ------------------
-stSecrets.mount(app);
+mountSTSecrets(app, () => currentUser().stSecrets, config);
 app.on(['GET', 'POST'], ['/api/sd/*', '/api/openai/generate-image', '/api/openai/generate-video', '/api/google/generate-image', '/api/google/generate-video', '/api/openrouter/models/image', '/api/openrouter/image/generate'], c => {
   const { incoming, outgoing } = c.env as { incoming: import('node:http').IncomingMessage; outgoing: import('node:http').ServerResponse };
   imageGeneration(incoming as any, outgoing as any);
@@ -1028,47 +1311,78 @@ app.all('/api/plugins/*', c => {
   serverPlugins.handle(incoming, outgoing);
   return RESPONSE_ALREADY_SENT;
 });
+// ST's `global`: into the extensions every user has, which only an admin may install (ST's check and message)
 app.post('/api/extensions/install', async c => {
-  const { url, branch } = await c.req.json<{ url?: string; branch?: string }>();
-  return c.json(await installExtension(extensionsDir, String(url ?? ''), String(branch ?? '').trim()));
+  const { url, branch, global } = await c.req.json<{ url?: string; branch?: string; global?: unknown }>();
+  if (global && !isAdmin()) {
+    console.error(`User ${currentUser().handle} does not have permission to install global extensions.`);
+    return c.text('Forbidden: No permission to install global extensions.', 403);
+  }
+  return c.json(await installExtension(global ? globalExtensionsDir : currentUser().extensionsDir, String(url ?? ''), String(branch ?? '').trim()));
 });
-app.get('/api/extensions/:folder/version', async c => c.json(await extensionVersion(extensionsDir, c.req.param('folder'), c.req.query('fetch') === '1')));
+app.get('/api/extensions/:folder/version', async c => c.json(await extensionVersion(extensionsRoot(c.req.param('folder')), c.req.param('folder'), c.req.query('fetch') === '1')));
 // ST's update check, which extensions themselves call (xiaobaix does on load): body
 // { extensionName: '/LittleWhiteBox', global }, answered with ST's { currentBranchName, currentCommitHash, isUpToDate, remoteUrl }
 app.post('/api/extensions/version', async c => {
-  const body = await c.req.json<{ extensionName?: unknown }>().catch(() => null);
+  const body = await c.req.json<{ extensionName?: unknown; global?: unknown }>().catch(() => null);
   // ST's clients pass the folder with a leading slash; an empty name is a bad request, as in ST
   const raw = String(body?.extensionName ?? '').replace(/^\/+/, '').trim();
   if (!raw) return c.text('Bad Request: A valid extensionName is required in the request body.', 400);
-  return c.json(await stExtensionVersion(extensionsDir, sanitizeFileName(raw)));
+  const folder = sanitizeFileName(raw);
+  return c.json(await stExtensionVersion(extensionsRoot(folder, body?.global === true), folder));
 });
-/** The folder ST's extension endpoints name in { extensionName }: ST's clients pass it with a leading slash. */
-async function stExtensionFolder(c: Context): Promise<string | null> {
-  const body = await c.req.json<{ extensionName?: unknown }>().catch(() => null);
+/**
+ * The folder ST's extension endpoints name in { extensionName, global }: ST's clients pass it with a leading
+ * slash. With the folder holding it.
+ */
+async function stExtensionFolder(c: Context): Promise<{ folder: string; root: string; global: boolean } | null> {
+  const body = await c.req.json<{ extensionName?: unknown; global?: unknown }>().catch(() => null);
   if (typeof body?.extensionName !== 'string') return null;
-  return sanitizeFileName(body.extensionName.replace(/^\/+/, '').trim()) || null;
+  const folder = sanitizeFileName(body.extensionName.replace(/^\/+/, '').trim());
+  return folder ? { folder, root: extensionsRoot(folder, body.global === true), global: !!body.global } : null;
 }
+/**
+ * ST's check before changing a global extension: only an admin may (its 403 text). A user's own extension of
+ * the same name is the user's to change; one only in the global folder (extensionsRoot's fallback) is global.
+ */
+const globalRefusal = (c: Context, root: string, what: string): Response | null => {
+  if (root !== globalExtensionsDir || isAdmin()) return null;
+  console.error(`User ${currentUser().handle} does not have permission to ${what} global extensions.`);
+  return c.text(`Forbidden: No permission to ${what} global extensions.`, 403);
+};
+/** An extension's folder as the response names it: where it is on this computer is for admins. */
+const shownPath = (full: string): string => (isAdmin() ? full : path.relative(config.dataDir, full).replaceAll('\\', '/'));
 const BAD_EXTENSION_NAME = 'Bad Request: A valid extensionName is required in the request body.';
 // ST's update and delete (src/endpoints/extensions.js), which extensions call themselves (Tavern Helper's updateExtension)
 app.post('/api/extensions/update', async c => {
-  const folder = await stExtensionFolder(c);
-  if (!folder) return c.text(BAD_EXTENSION_NAME, 400);
-  const extensionPath = path.join(extensionsDir, folder);
-  if (!fs.existsSync(extensionPath)) return c.text(`Directory does not exist at ${extensionPath}`, 404);
-  const updated = await updateExtension(extensionsDir, folder);
-  return c.json({ shortCommitHash: updated.commit, extensionPath, isUpToDate: updated.isUpToDate, remoteUrl: updated.remoteUrl });
+  const named = await stExtensionFolder(c);
+  if (!named) return c.text(BAD_EXTENSION_NAME, 400);
+  const refused = globalRefusal(c, named.root, 'update');
+  if (refused) return refused;
+  const extensionPath = path.join(named.root, named.folder);
+  if (!fs.existsSync(extensionPath)) return c.text(`Directory does not exist at ${shownPath(extensionPath)}`, 404);
+  const updated = await updateExtension(named.root, named.folder);
+  return c.json({ shortCommitHash: updated.commit, extensionPath: shownPath(extensionPath), isUpToDate: updated.isUpToDate, remoteUrl: updated.remoteUrl });
 });
 app.post('/api/extensions/delete', async c => {
-  const folder = await stExtensionFolder(c);
-  if (!folder) return c.text(BAD_EXTENSION_NAME, 400);
-  const extensionPath = path.join(extensionsDir, folder);
-  if (!fs.existsSync(extensionPath)) return c.text(`Directory does not exist at ${extensionPath}`, 404);
-  await deleteExtension(extensionsDir, folder);
-  return c.text(`Extension has been deleted at ${extensionPath}`);
+  const named = await stExtensionFolder(c);
+  if (!named) return c.text(BAD_EXTENSION_NAME, 400);
+  const refused = globalRefusal(c, named.root, 'delete');
+  if (refused) return refused;
+  const extensionPath = path.join(named.root, named.folder);
+  if (!fs.existsSync(extensionPath)) return c.text(`Directory does not exist at ${shownPath(extensionPath)}`, 404);
+  await deleteExtension(named.root, named.folder);
+  return c.text(`Extension has been deleted at ${shownPath(extensionPath)}`);
 });
-app.post('/api/extensions/:folder/update', async c => c.json(await updateExtension(extensionsDir, c.req.param('folder'))));
+app.post('/api/extensions/:folder/update', async c => {
+  const root = extensionsRoot(c.req.param('folder'));
+  return globalRefusal(c, root, 'update') ?? c.json(await updateExtension(root, c.req.param('folder')));
+});
 app.delete('/api/extensions/:folder', async c => {
-  await deleteExtension(extensionsDir, c.req.param('folder'));
+  const root = extensionsRoot(c.req.param('folder'));
+  const refused = globalRefusal(c, root, 'delete');
+  if (refused) return refused;
+  await deleteExtension(root, c.req.param('folder'));
   return c.json({ ok: true });
 });
 
@@ -1082,6 +1396,19 @@ app.post('/api/backgrounds/upload', async c => {
   const file = (await c.req.parseBody()).avatar; // ST's upload field name
   if (!file || typeof file === 'string' || !BACKGROUND_FILE.test(file.name)) return c.text('Bad Request', 400);
   return c.text(await library.saveBackground(file.name, Buffer.from(await file.arrayBuffer())));
+});
+// ST's delete ({ bg }) and rename ({ old_bg, new_bg }), answered 'ok' or 400 as ST does
+app.post('/api/backgrounds/delete', async c => {
+  const { bg } = await c.req.json<{ bg?: unknown }>().catch(() => ({ bg: undefined }));
+  if (typeof bg !== 'string' || !bg) return c.body(null, 400);
+  if (bg !== sanitizeFilenamePackage(bg)) return c.body(null, 403);
+  return (await library.deleteBackground(bg)) ? c.text('ok') : c.body(null, 400);
+});
+app.post('/api/backgrounds/rename', async c => {
+  const body = await c.req.json<{ old_bg?: unknown; new_bg?: unknown }>().catch(() => ({ old_bg: undefined, new_bg: undefined }));
+  const from = sanitizeFilenamePackage(String(body.old_bg ?? '')), to = sanitizeFilenamePackage(String(body.new_bg ?? ''));
+  if (!from || !to) return c.body(null, 400);
+  return (await library.renameBackground(from, to)) ? c.text('ok') : c.body(null, 400);
 });
 app.get('/api/themes', async c => c.json(await library.listJsonDir('themes')));
 app.put('/api/themes/:name', async c => {
@@ -1119,13 +1446,56 @@ app.get('/api/characters/:avatar/chats', async c => c.json(await library.listCha
 app.get('/api/stats', async c => c.json(await library.usageStats()));
 app.get('/api/recent-chats', async c => c.json(await library.recentChats(Math.min(1000, Math.max(1, Number(c.req.query('limit')) || 15)))));
 
-app.get('/api/chats/:avatar/:file', async c => c.json(await library.readChat(c.req.param('avatar'), c.req.param('file'))));
+// tagged by the file: opening a chat this browser read before and that did not change since is a 304
+/**
+ * A chat file's version: its time and size, which every write changes ('' when there is no file). The page
+ * gets it with the chat (X-Chat-Version) and from every save, and names it when it saves a change.
+ */
+const chatVersion = async (file: string): Promise<string> => {
+  const stat = await fsp.stat(file).catch(() => null);
+  return stat ? `${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}` : '';
+};
+const withChatVersion = async (res: Response, file: string): Promise<Response> => {
+  res.headers.set('X-Chat-Version', await chatVersion(file));
+  return res;
+};
+/**
+ * Saving a change to a chat (core/json-patch.ts): { base, ops }, the operations on { header, messages } as
+ * version `base` has it. Any other version on disk, or operations that do not fit, answer 409: the page then
+ * sends the whole chat, as it always did.
+ */
+async function patchChatFile(c: Context, file: string, read: () => Promise<ChatFile>, write: (header: ChatHeader, messages: ChatMessage[]) => Promise<void>): Promise<Response> {
+  const body = await c.req.json<{ base?: string; ops?: PatchOp[] }>();
+  const version = await chatVersion(file);
+  if (!version || body?.base !== version || !Array.isArray(body.ops)) return c.json({ error: 'another version', version }, 409);
+  const chat = await read();
+  let next: { header: ChatHeader; messages: ChatMessage[] };
+  try {
+    next = applyPatch({ header: chat.header, messages: chat.messages }, body.ops);
+  } catch (err) {
+    if (err instanceof PatchError) return c.json({ error: err.message, version }, 409);
+    throw err;
+  }
+  if (!next.header || typeof next.header !== 'object' || !Array.isArray(next.messages)) return c.json({ error: 'header and messages required', version }, 409);
+  await write(next.header, next.messages);
+  return c.json({ ok: true, version: await chatVersion(file) });
+}
+
+app.get('/api/chats/:avatar/:file', async c => {
+  const file = library.chatFile(c.req.param('avatar'), c.req.param('file'));
+  return withChatVersion(await jsonFromFile(c, file, () => library.readChat(c.req.param('avatar'), c.req.param('file'))), file);
+});
 
 app.put('/api/chats/:avatar/:file', async c => {
   const body = await c.req.json<{ header: ChatHeader; messages: ChatMessage[] }>();
   if (!body?.header || !Array.isArray(body.messages)) return c.json({ error: 'header and messages required' }, 400);
-  await library.writeChat(c.req.param('avatar'), c.req.param('file'), body.header, body.messages, chatBackupDir);
-  return c.json({ ok: true });
+  await library.writeChat(c.req.param('avatar'), c.req.param('file'), body.header, body.messages, currentUser().chatBackupDir);
+  return c.json({ ok: true, version: await chatVersion(library.chatFile(c.req.param('avatar'), c.req.param('file'))) });
+});
+
+app.patch('/api/chats/:avatar/:file', c => {
+  const avatar = c.req.param('avatar'), file = c.req.param('file');
+  return patchChatFile(c, library.chatFile(avatar, file), () => library.readChat(avatar, file), (header, messages) => library.writeChat(avatar, file, header, messages, currentUser().chatBackupDir));
 });
 
 app.post('/api/chats/:avatar/:file/rename', async c => {
@@ -1152,12 +1522,39 @@ app.delete('/api/chats/:avatar/:file', async c => {
 // ---- lore & presets -------------------------------------------------------------------
 
 app.get('/api/worlds', async c => c.json(await library.listWorlds()));
-app.get('/api/worlds/:name', c => jsonFromFile(c, library.worldFile(c.req.param('name')), () => library.getWorld(c.req.param('name'))));
-/** `?backup=0`: no backup of the book it replaces (a build tool installing its card again and again). */
-app.put('/api/worlds/:name', async c => {
-  await library.saveWorld(c.req.param('name'), await c.req.json(), { backup: c.req.query('backup') !== '0' });
-  return c.json({ ok: true });
+// Which books have folders, for the World Info tree: the page need not download every book (MB each) to draw
+// its arrows. A book is read again only when its file changed. What is known is kept per user: two users may
+// have books of the same name.
+app.get('/api/world-folders', async c => {
+  const { worldFolders } = currentUser();
+  const out: Record<string, boolean> = {};
+  for (const name of await library.listWorlds()) {
+    const file = library.worldFile(name);
+    const stat = file ? await fsp.stat(file).catch(() => null) : null;
+    const stamp = stat ? `${file}:${stat.mtimeMs}:${stat.size}` : null;
+    let known = stamp ? worldFolders.get(name) : undefined;
+    if (!known || known.stamp !== stamp) {
+      const book = await library.getWorld(name).catch(() => null);
+      known = { stamp: stamp ?? '', folders: foldersOf(Object.values(book?.entries ?? {})).length > 0 };
+      if (stamp) worldFolders.set(name, known);
+    }
+    out[name] = known.folders;
+  }
+  return c.json(out);
 });
+app.get('/api/worlds/:name', c => jsonFromFile(c, library.worldFile(c.req.param('name')), () => library.getWorld(c.req.param('name'))));
+const worldDoc = (name: string, backup: boolean) => worldFile(currentUser().library, userCode(), name, backup);
+/**
+ * `?backup=0`: no backup of the book it replaces (a build tool installing its card again and again).
+ * `?reply=version`: also the version saved, for the page's next save to be a change (versioned.ts).
+ */
+app.put('/api/worlds/:name', async c => {
+  const name = c.req.param('name'), backup = c.req.query('backup') !== '0', book = await c.req.json();
+  await library.saveWorld(name, book, { backup });
+  return c.json(c.req.query('reply') === 'version' ? { ok: true, ...(await savedVersion(worldDoc(name, backup), book)) } : { ok: true });
+});
+/** A change to a world book (versioned.ts): `{ base, ops }`, answered `{ ok, version, fix }` or 409. */
+app.patch('/api/worlds/:name', async c => patchAnswer(c, await patchDoc(worldDoc(c.req.param('name'), c.req.query('backup') !== '0'), await c.req.json().catch(() => null))));
 app.post('/api/worlds/:name/rename', async c => {
   const { name } = await c.req.json<{ name: string }>();
   return c.json({ name: await library.renameWorld(c.req.param('name'), name) });
@@ -1168,6 +1565,14 @@ app.delete('/api/worlds/:name', async c => {
 });
 
 app.get('/api/presets', async c => c.json(await library.listPresets()));
+// ST's openai_settings: every chat completion preset, which extensions read and change in place. Apart from
+// the bootstrap, which the first screen waits for: presets can be MB and the page needs them only after it
+app.get('/api/preset-data', async c => {
+  // tagged by the files' names, times and sizes (and the code that reads them): an unchanged set is a 304
+  // without reading and completing every preset again
+  const tag = `W/"${createHash('sha1').update(userCode()).update(await library.presetStamp()).digest('base64url')}"`;
+  return taggedJson(c, async () => JSON.stringify(await library.allPresets()), tag);
+});
 app.get('/api/templates/:kind', async c => {
   const kind = c.req.param('kind'); if (!['instruct', 'context', 'reasoning', 'sysprompt', 'movingUI'].includes(kind)) return c.json({ error: 'unknown template kind' }, 400);
   // SillyTavern's templates show through; a myTavern copy of the same name wins
@@ -1178,7 +1583,15 @@ app.get('/api/presets/:name', async c => {
   const p = await library.getPreset(c.req.param('name'));
   return p ? c.json(p) : c.json({ error: 'not found' }, 404);
 });
-app.put('/api/presets/:name', async c => c.json({ name: await library.savePreset(c.req.param('name'), await c.req.json()) }));
+const presetDoc = (name: string) => presetFile(currentUser().library, userCode(), name);
+/** `?reply=version`: also the version saved, for the page's next save to be a change (versioned.ts). */
+app.put('/api/presets/:name', async c => {
+  const preset = await c.req.json();
+  const name = await library.savePreset(c.req.param('name'), preset);
+  return c.json(c.req.query('reply') === 'version' && name === c.req.param('name') ? { name, ...(await savedVersion(presetDoc(name), preset)) } : { name });
+});
+/** A change to a preset file (versioned.ts): `{ base, ops }`, answered `{ ok, version, fix }` or 409. */
+app.patch('/api/presets/:name', async c => patchAnswer(c, await patchDoc(presetDoc(c.req.param('name')), await c.req.json().catch(() => null))));
 app.post('/api/presets/:name/rename', async c => {
   const { name } = await c.req.json<{ name: string }>();
   return c.json({ name: await library.renamePreset(c.req.param('name'), name) });
@@ -1190,10 +1603,59 @@ app.delete('/api/presets/:name', async c => {
 
 // ---- settings ---------------------------------------------------------------------------
 
-app.get('/api/settings', async c => c.json(await settings.publicView()));
+// ?keys=a,b: only those settings (a page taking in what another page saved)
+app.get('/api/settings', async c => {
+  const view = await settings.publicView();
+  const keys = c.req.query('keys');
+  return c.json(keys === undefined ? view : Object.fromEntries(keys.split(',').filter(k => k in view).map(k => [k, (view as any)[k]])));
+});
 
-app.patch('/api/settings', async c => {
-  const patch = await c.req.json<Partial<AppSettings>>();
+// Re-importing from SillyTavern (st-import.ts): GET says what would be added and overwritten (settings.json
+// only); POST, once the user confirmed, reads settings.json and secrets.json again and applies it
+async function stImportPlan() {
+  return planSTImport(await library.source.rawSettings(), settings.data.profiles.map(p => p.name), await library.listPresets());
+}
+app.get('/api/st-import', async c => {
+  if (!isAdmin()) return c.json({ error: ADMINS_ONLY }, 403);
+  if (!library.source.available) return c.json({ error: 'No SillyTavern data folder is configured' }, 404);
+  return c.json((await stImportPlan()).preview);
+});
+app.post('/api/st-import', async c => {
+  if (!isAdmin()) return c.json({ error: ADMINS_ONLY }, 403);
+  if (!library.source.available) return c.json({ error: 'No SillyTavern data folder is configured' }, 404);
+  const plan = await stImportPlan();
+  const { profiles, secrets, patch } = applySTImport(plan, await library.source.rawSecrets());
+  // persona pictures myTavern does not have yet (its own of the same name are kept)
+  for (const persona of plan.personas) {
+    try {
+      const theirs = safeJoin(library.source.dir('User Avatars'), persona.avatar);
+      if (fs.existsSync(theirs) && !fs.existsSync(library.userAvatarPath(persona.avatar))) await library.saveUserAvatar(persona.avatar, await fsp.readFile(theirs));
+    } catch (err) {
+      console.warn(`[st-import] persona picture ${persona.avatar} not copied:`, (err as Error).message);
+    }
+  }
+  settings.addSecrets(secrets);
+  settings.update({ ...patch, profiles: [...settings.data.profiles, ...profiles] });
+  // the other pages read the settings again rather than saving their old copy back
+  live.publish('settings', { keys: ['profiles', ...Object.keys(patch)] }, c.req.header(PAGE_HEADER));
+  return c.json({ added: profiles.map(p => p.name), keys: Object.keys(secrets).length, settings: await settings.publicView() });
+});
+
+app.patch('/api/settings', async c => saveSettingsPatch(c, await c.req.json<Partial<AppSettings>>()));
+/**
+ * Settings of which some are saved as changes (versioned.ts applySettingChanges): `{ set, changes }`, `set`
+ * whole values as PATCH /api/settings takes them, `changes` by key `{ base, ops }`. When any change does not
+ * fit the value the server has, nothing is saved: 409 with those keys, and the page sends them whole.
+ */
+app.patch('/api/settings/changes', async c => {
+  const body = await c.req.json<{ set?: Partial<AppSettings>; changes?: unknown }>().catch(() => null);
+  const result = applySettingChanges(settings.data as unknown as Record<string, unknown>, body?.changes);
+  if ('conflict' in result) return c.json({ error: 'another version', keys: result.conflict }, 409);
+  const set = body?.set && typeof body.set === 'object' ? body.set : {};
+  return saveSettingsPatch(c, { ...set, ...result.values } as Partial<AppSettings>, Object.keys(result.values));
+});
+/** `changed`: the settings saved as changes, of which the answer gives the hashes as now kept. */
+async function saveSettingsPatch(c: Context, patch: Partial<AppSettings>, changed: string[] = []): Promise<Response> {
   delete (patch as any).version;
   delete patch.proxyPresets;
   delete patch.vectorKeyRefs;
@@ -1203,10 +1665,13 @@ app.patch('/api/settings', async c => {
   }
   if (patch.cacheRules !== undefined) patch.cacheRules = normalizeUserCacheRules(patch.cacheRules);
   settings.update(patch);
-  if (patch.cacheRules !== undefined) setUserCacheRules(settings.data.cacheRules);
+  if (patch.cacheRules !== undefined) currentUser().updateCacheRules();
   if (!settings.data.profiles.some(p => p.id === settings.data.activeProfile)) settings.update({ activeProfile: settings.data.profiles[0].id });
-  return c.json(await settings.publicView());
-});
+  // ?reply=profiles: the page has everything it sent; it only takes the profiles back (their key references)
+  const view = await settings.publicView();
+  const hashes = changed.length ? { hashes: settingHashes(settings.data as unknown as Record<string, unknown>, changed) } : {};
+  return c.json(c.req.query('reply') === 'profiles' ? { profiles: view.profiles, ...hashes } : { ...view, ...hashes });
+}
 
 
 app.post('/api/profiles/:id/key', async c => {
@@ -1307,7 +1772,9 @@ function streamFor(profile: ConnectionProfile, key: string | null, req: LLMReque
 /** Pass a provider stream through while recording its usage in the ledger. */
 async function* recorded(events: AsyncGenerator<LLMStreamEvent>, profile: ConnectionProfile, req: LLMRequest, meta: { source?: string; chat?: string; character?: string } | undefined, signal: AbortSignal): AsyncGenerator<LLMStreamEvent> {
   const collector = new UsageCollector();
-  const log = genLog?.start({ source: meta?.source ?? 'chat', provider: profile.source ?? profile.provider, model: req.model || profile.model, profile: profile.name, messages: req.messages, tools: req.tools });
+  // the requesting user's log and ledger, taken now: the stream may outlast the request (a background reply)
+  const user = currentUser();
+  const log = user.genLog?.start({ source: meta?.source ?? 'chat', provider: profile.source ?? profile.provider, model: req.model || profile.model, profile: profile.name, messages: req.messages, tools: req.tools });
   try {
     for await (const ev of events) {
       collector.event(ev);
@@ -1322,7 +1789,7 @@ async function* recorded(events: AsyncGenerator<LLMStreamEvent>, profile: Connec
     log?.end(signal.aborted);
     const str = (v: unknown, n = 200) => (typeof v === 'string' && v ? v.slice(0, n) : undefined);
     const connection = identifyConnection(profile, req.model || profile.model);
-    void usageLedger.append(collector.record({
+    void user.usageLedger.append(collector.record({
       source: str(meta?.source, 40) ?? 'chat', profileId: profile.id, profile: profile.name, provider: profile.source ?? profile.provider,
       ...(connection.service !== 'unknown' ? { service: connection.service } : {}), ...(connection.host ? { host: connection.host } : {}),
       model: req.model || profile.model, chat: str(meta?.chat), character: str(meta?.character),
@@ -1374,7 +1841,19 @@ function plainChunk(ev: LLMStreamEvent): Record<string, unknown> | null {
  * recorded in the usage ledger, and answer in ST's wire form: streamed as SSE chunks, or one message.
  * `own` is myTavern's page, which also gets usage, pictures and the finish reason in `mytavern` fields.
  */
-async function runGeneration(c: Context, profile: ConnectionProfile, key: string | null, request: LLMRequest, source: { source?: string; chat?: string; character?: string }, streamed: boolean, own: boolean): Promise<Response> {
+/**
+ * A comment line now and then while the provider is silent (a long think before the first token, or a provider
+ * asked not to stream): a proxy in front, Cloudflare's tunnel above all, answers 524 after 100 s without a byte.
+ * SSE readers skip comment lines. Returns what stops it.
+ */
+const STREAM_KEEPALIVE_MS = 20_000;
+function keepStreamAlive(stream: { write(data: string): Promise<unknown> }): () => void {
+  const timer = setInterval(() => void stream.write(': keepalive\n\n').catch(() => {}), STREAM_KEEPALIVE_MS);
+  return () => clearInterval(timer);
+}
+
+async function runGeneration(c: Context, profile: ConnectionProfile, key: string | null, request: LLMRequest, source: { source?: string; chat?: string; character?: string }, streamed: boolean, own: boolean, job?: JobSpec): Promise<Response> {
+  if (job) return runJob(c, profile, key, request, source, streamed, job);
   const controller = new AbortController();
   c.req.raw.signal.addEventListener('abort', () => controller.abort());
   const signal = controller.signal;
@@ -1383,6 +1862,7 @@ async function runGeneration(c: Context, profile: ConnectionProfile, key: string
   if (streamed) {
     return streamSSE(c, async stream => {
       stream.onAbort(() => controller.abort());
+      const stopKeepalive = keepStreamAlive(stream);
       try {
         const prepared = await prepare();
         for await (const ev of recorded(streamFor(profile, key, prepared, signal), profile, prepared, source, signal)) {
@@ -1391,38 +1871,106 @@ async function runGeneration(c: Context, profile: ConnectionProfile, key: string
         }
       } catch (err) {
         if (!signal.aborted) await stream.writeSSE({ data: JSON.stringify({ error: { message: (err as Error).message } }) });
+      } finally {
+        stopKeepalive();
       }
       await stream.writeSSE({ data: '[DONE]' });
     });
   }
-  let content = '', reasoning = '', signature = '', finish = 'stop';
-  const calls: any[] = [], images: string[] = [];
-  let usage: Record<string, unknown> | undefined;
+  const answer = new Answer();
   try {
     const prepared = await prepare();
     for await (const ev of recorded(streamFor(profile, key, prepared, signal), profile, prepared, source, signal)) {
-      if (ev.type === 'text') content += ev.delta;
-      else if (ev.type === 'reasoning') reasoning += ev.delta;
-      else if (ev.type === 'signature') signature += ev.delta;
-      else if (ev.type === 'image') images.push(ev.url);
-      else if (ev.type === 'usage') { const { type: _t, ...rest } = ev; usage = { ...usage, ...rest }; }
-      else if (ev.type === 'done') finish = ev.finishReason ?? 'stop';
-      else if (ev.type === 'error') return c.json({ error: { message: ev.message, ...(ev.status ? { status: ev.status } : {}) } }, 502);
-      else if (ev.type === 'tool_call') {
-        const call = (calls[ev.index] ??= { id: ev.id, type: 'function', function: { name: '', arguments: '' } });
-        if (ev.id) call.id = ev.id;
-        call.function.name += ev.name ?? '';
-        call.function.arguments += ev.argsDelta ?? '';
-      }
+      answer.add(ev);
+      if (answer.error) return c.json({ error: answer.error }, 502);
     }
   } catch (err) {
     return c.json({ error: { message: (err as Error).message } }, 502);
   }
-  if (calls.filter(Boolean).length) finish = 'tool_calls';
-  return c.json({
-    choices: [{ index: 0, message: { role: 'assistant', content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(signature ? { signature } : {}), ...(calls.filter(Boolean).length ? { tool_calls: calls.filter(Boolean) } : {}) }, finish_reason: finish }],
-    ...(usage ? { usage: { prompt_tokens: usage.input, completion_tokens: usage.output } } : {}),
-    ...(own && (usage || images.length) ? { mytavern: { ...(usage ? { usage } : {}), ...(images.length ? { images } : {}) } } : {}),
+  return c.json(answer.body(own));
+}
+
+/** A whole answer made of a provider's events, for a request that did not ask to stream. */
+class Answer {
+  private content = '';
+  private reasoning = '';
+  private signature = '';
+  private finish = 'stop';
+  private calls: any[] = [];
+  private images: string[] = [];
+  private usage: Record<string, unknown> | undefined;
+  /** the provider's error, which is the answer */
+  error: { message: string; status?: number } | undefined;
+
+  add(ev: LLMStreamEvent): void {
+    if (this.error) return;
+    if (ev.type === 'text') this.content += ev.delta;
+    else if (ev.type === 'reasoning') this.reasoning += ev.delta;
+    else if (ev.type === 'signature') this.signature += ev.delta;
+    else if (ev.type === 'image') this.images.push(ev.url);
+    else if (ev.type === 'usage') { const { type: _t, ...rest } = ev; this.usage = { ...this.usage, ...rest }; }
+    else if (ev.type === 'done') this.finish = ev.finishReason ?? 'stop';
+    else if (ev.type === 'error') this.error = { message: ev.message, ...(ev.status ? { status: ev.status } : {}) };
+    else if (ev.type === 'tool_call') {
+      const call = (this.calls[ev.index] ??= { id: ev.id, type: 'function', function: { name: '', arguments: '' } });
+      if (ev.id) call.id = ev.id;
+      call.function.name += ev.name ?? '';
+      call.function.arguments += ev.argsDelta ?? '';
+    }
+  }
+
+  body(own: boolean): Record<string, unknown> {
+    const { content, reasoning, signature, usage, images } = this;
+    const calls = this.calls.filter(Boolean);
+    return {
+      choices: [{ index: 0, message: { role: 'assistant', content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(signature ? { signature } : {}), ...(calls.length ? { tool_calls: calls } : {}) }, finish_reason: calls.length ? 'tool_calls' : this.finish }],
+      ...(usage ? { usage: { prompt_tokens: usage.input, completion_tokens: usage.output } } : {}),
+      ...(own && (usage || images.length) ? { mytavern: { ...(usage ? { usage } : {}), ...(images.length ? { images } : {}) } } : {}),
+    };
+  }
+}
+
+/**
+ * A chat reply's step (core/generation-job.ts): the answer is received to the end and kept as a job
+ * (generations.ts), whether or not the page that asked is still there; that page is sent it while it is.
+ * Only its stop (POST /api/generations/:id/stop) or the job's removal ends the request early.
+ */
+async function runJob(c: Context, profile: ConnectionProfile, key: string | null, request: LLMRequest, source: { source?: string; chat?: string; character?: string }, streamed: boolean, spec: JobSpec): Promise<Response> {
+  const controller = new AbortController();
+  // the requesting user's jobs: the answer is received on after the request has gone
+  const { generations } = currentUser();
+  const job = generations.start(spec, controller);
+  if (typeof job === 'string') return c.json({ error: { message: job, status: 409 } }, 409);
+  const signal = controller.signal;
+  const answer = new Answer();
+  const received = (async () => {
+    try {
+      const prepared = await withLogitBias(profile, await prepareMedia(profile, request));
+      for await (const ev of recorded(streamFor(profile, key, prepared, signal), profile, prepared, source, signal)) {
+        if (!streamed) answer.add(ev);
+        generations.push(job, JSON.stringify(wireChunk(ev)));
+      }
+    } catch (err) {
+      if (!signal.aborted) {
+        if (!streamed) answer.add({ type: 'error', message: (err as Error).message });
+        generations.push(job, JSON.stringify({ error: { message: (err as Error).message } }));
+      }
+    }
+    generations.end(job, signal.aborted ? 'stopped' : 'done');
+  })();
+  if (!streamed) {
+    await received;
+    return answer.error ? c.json({ error: answer.error }, 502) : c.json(answer.body(true));
+  }
+  return streamSSE(c, async stream => {
+    const gone = stream.aborted ? Promise.resolve() : new Promise<void>(resolve => stream.onAbort(resolve));
+    const stopKeepalive = keepStreamAlive(stream);
+    try {
+      await generations.follow(job, 0, chunk => stream.writeSSE({ data: chunk }), gone);
+    } finally {
+      stopKeepalive();
+    }
+    if (!stream.aborted) await stream.writeSSE({ data: '[DONE]' });
   });
 }
 
@@ -1462,7 +2010,8 @@ async function stApiGenerate(c: Context, body: any): Promise<Response> {
   const request = fromSTWire(body);
   // ST chat-completions.js: the request's own prompt post-processing (none when it names none), never the connection's
   if (typeof body.custom_prompt_post_processing === 'string' && body.custom_prompt_post_processing) {
-    request.messages = postProcess(request.messages, body.custom_prompt_post_processing as PostProcessing, { charName: String(body.char_name || ''), userName: String(body.user_name || '') }, true);
+    // the breakpoints fromSTWire placed come off first: messages are not merged across one, and they are placed anew
+    request.messages = placeCacheBreakpoints(postProcess(request.messages.map(({ cache: _cache, cacheShort: _short, ...m }) => m), body.custom_prompt_post_processing as PostProcessing, { charName: String(body.char_name || ''), userName: String(body.user_name || '') }, true));
   }
   if (request.max_tokens === undefined && typeof body.max_completion_tokens === 'number') request.max_tokens = body.max_completion_tokens;
   if (body.enable_web_search) request.web_search = true;
@@ -1483,10 +2032,21 @@ async function stWireGenerate(c: Context, body: any): Promise<Response> {
   if (!profile) return c.json({ error: { message: 'unknown connection profile' } }, 400);
   const key = await settings.resolveKey(profile);
   const { mytavern: _meta, chat_completion_source: _source, ...wire } = body;
-  const untouched = typeof meta.fingerprint === 'string' && wireFingerprint(wire) === meta.fingerprint;
-  const request: LLMRequest = untouched ? (meta.request as LLMRequest) : fromSTWire(wire);
+  // (a page loaded before the fingerprint became a hash still sends the body's text)
+  const untouched = typeof meta.fingerprint === 'string' && (wireFingerprint(wire) === meta.fingerprint || stableStringify(wire) === meta.fingerprint);
+  // the page leaves out of `request` what the wire form holds exactly (slimRequest): put back before either use
+  const original = restoreRequest(meta.request ?? {}, untouched ? meta.fromWire : undefined, wire);
+  const request: LLMRequest = untouched ? original : fromSTWire(wire, original);
   const source = { source: meta.meta?.source ?? 'chat', chat: meta.meta?.chat, character: meta.meta?.character };
-  return runGeneration(c, profile, key, request, source, wire.stream !== false, true);
+  return runGeneration(c, profile, key, request, source, wire.stream !== false, true, jobSpec(meta.job));
+}
+
+/** The job a chat reply step's request names (core/generation-job.ts), when it is one. */
+function jobSpec(job: any): JobSpec | undefined {
+  if (!job || typeof job !== 'object') return undefined;
+  const ok = typeof job.id === 'string' && /^[\w-]{8,64}$/.test(job.id) && typeof job.chat === 'string' && job.chat
+    && typeof job.page === 'string' && job.resume && typeof job.resume === 'object';
+  return ok ? { id: job.id, chat: job.chat, page: job.page, resume: job.resume } : undefined;
 }
 
 app.get('/api/usage', async c => {
@@ -1498,17 +2058,21 @@ app.delete('/api/usage', async c => {
   return c.json({ removed: await usageLedger.clear(Number.isFinite(before) && before > 0 ? before : undefined) });
 });
 
-app.get('/api/pricing', c => c.json({ pricing: pricing.data, path: pricing.file }));
-app.put('/api/pricing', async c => c.json({ pricing: await pricing.save(await c.req.json()), path: pricing.file }));
-app.post('/api/pricing/reload', c => c.json({ pricing: pricing.reload(), path: pricing.file }));
+// the price file is the server's: everyone reads it, admins write it and see where it is
+const pricingPath = () => (isAdmin() ? pricing.file : '');
+app.get('/api/pricing', c => c.json({ pricing: pricing.data, path: pricingPath() }));
+app.put('/api/pricing', async c => (isAdmin() ? c.json({ pricing: await pricing.save(await c.req.json()), path: pricingPath() }) : c.json({ error: ADMINS_ONLY }, 403)));
+app.post('/api/pricing/reload', c => c.json({ pricing: pricing.reload(), path: pricingPath() }));
 app.post('/api/pricing/sync', async c => {
+  if (!isAdmin()) return c.json({ error: ADMINS_ONLY }, 403);
   try {
-    return c.json({ ...(await pricing.sync(await usedModels())), path: pricing.file });
+    return c.json({ ...(await pricing.sync(await usedModels())), path: pricingPath() });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 502);
   }
 });
 app.post('/api/pricing/open', c => {
+  if (!isAdmin()) return c.json({ error: ADMINS_ONLY }, 403);
   pricing.openFolder();
   return c.json({ ok: true });
 });
@@ -1671,6 +2235,7 @@ app.post('/api/llm/stream', async c => {
   c.req.raw.signal.addEventListener('abort', () => controller.abort());
   return streamSSE(c, async stream => {
     stream.onAbort(() => controller.abort());
+    const stopKeepalive = keepStreamAlive(stream);
     try {
       const request = await withLogitBias(profile, await prepareMedia(profile, body.request));
       for await (const ev of recorded(streamFor(profile, key, request, controller.signal), profile, body.request, body.meta, controller.signal)) {
@@ -1678,6 +2243,8 @@ app.post('/api/llm/stream', async c => {
       }
     } catch (err) {
       if (!controller.signal.aborted) await stream.writeSSE({ data: JSON.stringify({ type: 'error', message: (err as Error).message }) });
+    } finally {
+      stopKeepalive();
     }
   });
 });
@@ -1771,27 +2338,31 @@ app.get('/api/llm/openrouter/credits', async c => {
 
 // ---- Vector Storage (ST /api/vector) --------------------------------------------------------------
 
-registerVectorRoutes(app, settings, config);
+registerVectorRoutes(app, settings, config, () => currentUser().vectors);
 
 // ---- myTavern UI (production build) ------------------------------------------------------------
 
-const webDir = path.resolve('dist/web');
 if (fs.existsSync(webDir)) {
   app.get('*', async (c, next) => {
     const rel = decodeURIComponent(new URL(c.req.url).pathname);
     if (rel.startsWith('/api/')) return next();
-    const res = await sendFile(c, resolveUnder(webDir, rel), rel.startsWith('/mt-assets/') ? 'max-age=31536000, immutable' : 'no-cache');
-    return res ?? next();
+    const full = resolveUnder(webDir, rel);
+    const res = rel.startsWith('/mt-assets/') ? await sendBuiltFile(c, full, 'max-age=31536000, immutable') : await sendFile(c, full, 'no-cache');
+    // a file of public/ that a build from before it lacks (the login page's stylesheet: loginPage falls back to
+    // public/login.html the same way)
+    return res ?? (await sendFile(c, resolveUnder(publicDir, rel), 'no-cache')) ?? next();
   });
   // an unknown API path is an error, not the app page (a page parsed as JSON hides the real problem)
   app.get('*', c => (c.req.path.startsWith('/api/') ? c.json({ error: `unknown API ${c.req.path}` }, 404) : c.html(fs.readFileSync(path.join(webDir, 'index.html'), 'utf8'))));
 }
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, info => {
+  // the headless browser's pages open the app where it listens (a wildcard host is reached on loopback)
+  browser.setBase(`http://${['0.0.0.0', '::', ''].includes(config.host) ? '127.0.0.1' : config.host.includes(':') ? `[${config.host}]` : config.host}:${info.port}`);
   console.log(`myTavern server on http://${config.host}:${info.port}${config.auth ? ' (password required)' : ''}`);
-  console.log(`myTavern data: ${library.root}`);
-  if (library.source.available) console.log(`SillyTavern characters, world books and presets (read-only): ${config.stDataDir}`);
-  console.log(`Generation log: ${config.logGenerations}${config.logGenerations === 'off' ? '' : `, full prompts in ${genLogDir}`} (logGenerations in config.json: summary / full / off)`);
+  console.log(`myTavern data: ${defaultUser.root}`);
+  if (defaultUser.library.source.available) console.log(`SillyTavern characters, world books and presets (read-only): ${config.stDataDir}`);
+  console.log(`Generation log: ${config.logGenerations}${config.logGenerations === 'off' ? '' : `, full prompts in ${defaultUser.genLogDir}`} (logGenerations in config.json: summary / full / off)`);
 });
 if (config.enableServerPlugins) {
   // ST's exitProcess: the plugins' exit functions run before the process ends
@@ -1805,6 +2376,7 @@ if (config.enableServerPlugins) {
   process.on('SIGINT', exitProcess);
   process.on('SIGTERM', exitProcess);
 }
+attachPreviewSockets(server as Server, previewOptions);
 server.on('error', (err: NodeJS.ErrnoException) => {
   console.error(err.code === 'EADDRINUSE'
     ? `Port ${config.port} is already in use - is myTavern already running? Close it or change "port" in config.json.`

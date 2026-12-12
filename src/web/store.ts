@@ -3,7 +3,7 @@ import { nextBranchName } from './st/st-parity';
 import { recordItemizedPrompt, deleteItemizedPromptForMessage, swapItemizedPrompts } from './st/itemized-prompts';
 import { installTokenizers, activeTokenizerModel, preloadTokenizer, preloadTokenizerAfter } from './st/tokenizers';
 import { countOffThread } from './st/token-counts';
-import { finishStartup } from './first-paint';
+import { finishStartup, preloadModules } from './first-paint';
 import { branchMessages } from '@core/st/history';
 /**
  * App controller. Boots myTavern, opens chats the way SillyTavern does (getChat → printMessages →
@@ -13,6 +13,7 @@ import { branchMessages } from '@core/st/history';
  */
 import { create } from 'zustand';
 import { debounce, isEqual } from 'lodash-es';
+import { diff, textHash, type PatchOp } from '@core/json-patch';
 import { ChatSession, createGreetingMessage, type SessionConfig, type SessionDeps } from '@core/session';
 import { presetSourceParams, sourceOf } from '@core/llm/connections';
 import { convertCharacterBook, normalizeCard } from '@core/st/card';
@@ -26,18 +27,22 @@ import { substituteMacros } from '@core/macros/engine';
 import { DEFAULT_WI_SETTINGS, type LoreBookRef } from '@core/worldinfo/scan';
 import type { PostProcessing } from '@core/prompt/postprocess';
 import { RegexPlacement, type Character, type CharacterSummary, type ChatFile, type ChatSummary, type Preset } from '@core/st/types';
-import { api, hasClosingSaves, onOtherPageWrite, trackClosingSave, type AppSettings, type Profile } from './api';
+import { api, ChatBusyError, hasClosingSaves, onOtherPageWrite, trackClosingSave, type AppSettings, type Profile } from './api';
+import type { LLMStreamEvent } from '@core/llm/types';
+import { chatBusy, ownChat, replyJob, replySaved, takeUpReply, watchGenerations } from './st/generations';
 import { st, extensionSettings, setOpenCharacter, syncCharacters, currentPersona } from './st/state';
 import { eventSource, event_types } from './st/bus';
 import { chatRenderer, type ChatActions } from './st/chat-dom';
 import { attachReplyImages } from './st/message-media';
 import { customMacros, scriptAgentTools, chatCompletionSettings } from './st/context';
 import { executeSlashCommands } from './st/slash';
-import { setWorldNames, setPresetNames, setPresetObjects, loadPresetData, savePresetData, loadWorldInfo, getCharacterFull, invalidatePreset } from './st/data';
+import { setWorldNames, setPresetNames, presetsArriving, readCharacters, loadPresetData, savePresetData, loadWorldInfo, getCharacterFull, invalidatePreset } from './st/data';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from './st/popup';
 import { accountStorage } from './st/account-storage';
 import { escapeHtml, uuidv4 } from './st/util';
 import { installGlobals } from './st/globals';
+import { initAccount, userKey } from './account';
+import { initUserControls } from './st/user';
 import { applyTheme } from './st/theme';
 import { extensionEnabled, generationInterceptors, loadExtensions } from './st/extensions';
 import { contextInterceptor } from './st/context-manager';
@@ -49,6 +54,7 @@ import { takeOpenRouterCode } from './openrouter-oauth';
 import { setUserCacheRules } from '@core/context/cache-rules';
 import { offerRollback, type ChatVars } from './st/changes';
 import { capturedStream, previewCapture, TAB } from './st/tab-page';
+import { onLiveSettings } from './st/live';
 // asks before AI tool calls read or change cards, books and presets, run commands or change messages
 import './st/permissions';
 
@@ -83,7 +89,7 @@ export const useApp = create<AppState>(() => ({
   editing: null,
 }));
 
-const bump = () => useApp.setState(s => ({ version: s.version + 1 }));
+export const bump = () => useApp.setState(s => ({ version: s.version + 1 }));
 
 /** A toast; fixed English texts (from core and the server too) are looked up in the locale. */
 export function notify(kind: 'info' | 'error' | 'success' | 'warning', text: string, title?: string): void {
@@ -96,24 +102,73 @@ let pending: Partial<AppSettings> = {};
 let pendingWaiters: Array<() => void> = [];
 let settingsWrite: Promise<void> = Promise.resolve();
 let settingsWriteError: Error | null = null;
+/**
+ * Each setting as the server has it, serialized: as loaded, adopted or last saved. Extensions save every setting
+ * (ST's saveSettings) after normalizing theirs at load, mostly to what it was: a setting equal to the server's is
+ * not sent again, which over a remote link is most of each save.
+ */
+const serverSettings = new Map<string, string | undefined>();
+function rememberServerSettings(values: Partial<AppSettings>): void {
+  for (const [key, value] of Object.entries(values)) serverSettings.set(key, JSON.stringify(value));
+}
+/** Settings the server takes only whole (it rewrites them on the way in, or they are small): server/versioned.ts. */
+const WHOLE_SETTINGS = new Set(['version', 'profiles', 'activeProfile', 'proxyPresets', 'vectorKeyRefs', 'cacheRules']);
+/**
+ * A setting sent as the change to the value the server has (server/versioned.ts applySettingChanges), when that
+ * is the smaller thing to send: extensionSettings is often MB (extensions keep scripts and data in it), of which
+ * a save mostly changes one value. `base` names the server's value by its hash; the server checks it.
+ */
+function settingChange(key: string, serverText: string | undefined, text: string | undefined): { base: string; ops: PatchOp[] } | null {
+  if (WHOLE_SETTINGS.has(key) || !serverText || !text || text.length < 2048) return null;
+  const from = JSON.parse(serverText), to = JSON.parse(text);
+  if (!from || typeof from !== 'object' || !to || typeof to !== 'object') return null;
+  const change = { base: textHash(serverText), ops: diff(from, to) };
+  return JSON.stringify(change).length < text.length * 0.6 ? change : null;
+}
 const flushSettings = debounce(() => {
-  const patch = pending;
+  const queued = pending;
   const profileList = st.settings?.profiles;
   const waiters = pendingWaiters;
   pending = {};
   pendingWaiters = [];
   // Serialize writes and never replace a newer local profile edit with an older response.
   settingsWrite = settingsWrite.then(async () => {
+    // compared when it goes out: the values are live objects, and what is sent is what they hold now
+    const patch: Partial<AppSettings> = {};
+    const sent = new Map<string, string | undefined>();
+    const changes: Record<string, { base: string; ops: PatchOp[] }> = {};
+    for (const [key, value] of Object.entries(queued)) {
+      const text = JSON.stringify(value);
+      if (serverSettings.has(key) && serverSettings.get(key) === text) continue;
+      const change = settingChange(key, serverSettings.get(key), text);
+      if (change) changes[key] = change;
+      else (patch as any)[key] = value;
+      sent.set(key, text);
+    }
     try {
-      const saved = await api.patchSettings(patch);
-      settingsWriteError = null;
-      if (st.settings && !pending.profiles && st.settings.profiles === profileList) {
-        st.settings.profiles = saved.profiles;
-        bump();
+      if (sent.size) {
+        let saved: Awaited<ReturnType<typeof api.patchSettingChanges>> = null;
+        if (Object.keys(changes).length) {
+          saved = await api.patchSettingChanges(patch, changes);
+          // the server has other values (another page saved them): those go whole after all, as they were when compared
+          if (!saved) for (const key of Object.keys(changes)) (patch as any)[key] = JSON.parse(sent.get(key)!);
+        }
+        saved ??= await api.patchSettings(patch);
+        for (const [key, text] of sent) serverSettings.set(key, text);
+        // a value the server's copy of came out differently (the order of its keys): its next save is whole
+        for (const [key, hash] of Object.entries(saved.hashes ?? {})) if (hash !== textHash(sent.get(key) ?? '')) serverSettings.delete(key);
+        // the server's public view of them (key references made `hasKey`), and it may choose another active one
+        if (patch.profiles) { serverSettings.set('profiles', JSON.stringify(saved.profiles)); serverSettings.delete('activeProfile'); }
+        if (st.settings && !pending.profiles && st.settings.profiles === profileList) {
+          st.settings.profiles = saved.profiles;
+          bump();
+        }
       }
+      settingsWriteError = null;
     } catch (err) {
       settingsWriteError = err as Error;
-      pending = { ...patch, ...pending };
+      // the live objects again, as they are when the save is retried
+      pending = { ...Object.fromEntries([...sent.keys()].map(key => [key, (queued as any)[key]])), ...pending };
       notify('error', t`Could not save settings: ${(err as Error).message}`);
     }
     for (const w of waiters) w();
@@ -133,12 +188,32 @@ export async function persistSettings(): Promise<void> {
 export async function adoptSettings(saved: AppSettings): Promise<void> {
   if (!st.settings) return;
   const target = st.settings;
+  rememberServerSettings(saved);
   for (const [key, value] of Object.entries(saved)) {
     if (['extensionSettings', 'powerUser', 'tagMap'].includes(key) && value && typeof value === 'object' && (target as any)[key]) Object.assign((target as any)[key], value);
     else (target as any)[key] = value;
   }
   useApp.setState({ settings: target }); await refreshSession(); bump();
   syncConnectionManager();
+}
+
+/**
+ * Another page changed these settings (st/live.ts): take in the saved values, but not of those this page
+ * is about to save itself. Otherwise this page's next save of a whole setting (extensionSettings) would put
+ * back what it had: another tab's global variables, another device's extension switches.
+ */
+async function adoptOtherPageSettings(keys: string[]): Promise<void> {
+  if (!st.settings) return;
+  // this page's save of those goes out even if it equals what the server had: it now has something else
+  for (const k of keys) serverSettings.delete(k);
+  const wanted = keys.filter(k => !(k in pending));
+  if (!wanted.length) return;
+  const saved = await api.settings(wanted);
+  const picked = Object.fromEntries(wanted.filter(k => k in saved && !(k in pending)).map(k => [k, (saved as any)[k]])) as Partial<AppSettings>;
+  if (!Object.keys(picked).length) return;
+  await adoptSettings(picked as AppSettings);
+  void import('./st/st-modules').then(m => m.syncModuleBindings());
+  if ('regex' in picked || 'extensionSettings' in picked) globalRegexMemo = null;
 }
 
 export async function saveSettings(patch: Partial<AppSettings>, opts: { reload?: boolean } = {}): Promise<void> {
@@ -291,6 +366,40 @@ function buildConfig(character: Character, preset: Preset, presetName: string): 
 
 const persistGlobalVars = debounce(() => void saveSettings({ extensionSettings: extensionSettings() }), 1000);
 
+/** SPreset's OutputPreprocessing over a reply's events: either the text form over the stream, or consumeToolCalls. */
+async function* replyOutput(events: AsyncIterable<LLMStreamEvent>): AsyncGenerator<LLMStreamEvent> {
+  const consume = spresetConsumeToolCallsAvailable();
+  const formatter = consume ? await createSpresetToolCallFormatter() : null;
+  const processor = consume ? null : await createSpresetOutputProcessor();
+  const calls: Array<{ id?: string; name?: string; arguments: string }> = [];
+  let pendingDone: { type: 'done'; finishReason?: string } | null = null;
+  for await (const ev of events) {
+    if (ev.type === 'tool_call') {
+      if (!consume) { yield ev; continue; }
+      const call = (calls[ev.index] ??= { arguments: '' });
+      if (ev.id) call.id = ev.id;
+      if (ev.name) call.name = ev.name;
+      if (ev.argsDelta) call.arguments += ev.argsDelta;
+      continue;
+    }
+    if (ev.type === 'done' && (consume || processor)) { pendingDone = ev; continue; }
+    if (ev.type === 'text' && processor) { const out = await processor(ev.delta, false); if (out) yield { type: 'text', delta: out }; continue; }
+    yield ev;
+  }
+  if (processor) { const tail = await processor('', true); if (tail) yield { type: 'text', delta: tail }; }
+  if (consume && calls.filter(Boolean).length) {
+    const text = formatter ? await formatter(calls.filter(Boolean) as Array<{ id?: string; name?: string; arguments: string }>) : '';
+    if (text) yield { type: 'text', delta: text };
+  }
+  if (pendingDone) yield pendingDone;
+}
+
+/** A save refused because another page writes a reply into the chat: told once, and the chat read again after (st/generations.ts). */
+const refusedSave = (session: ChatSession) => (err: unknown): never => {
+  if (err instanceof ChatBusyError) chatBusy(session);
+  throw err;
+};
+
 /** ST chat_completion_source of the active connection: the generation wire carries it for extensions. */
 function stStSource(): string | undefined {
   const s = st.settings;
@@ -306,37 +415,15 @@ function sessionDeps(avatar: string): SessionDeps {
       const squashed = await applySpresetChatSquash(req);
       const injected = applySpresetMessageInjections(squashed);
       const prepared = await applySpresetFinalRequest(injected);
-      const events = api.stream(st.settings!.activeProfile, prepared, signal, false, { source: TAB ? 'tab' : meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName, stSource: stStSource() });
-      // SPreset's OutputPreprocessing: either the text form over the stream, or consumeToolCalls
-      const consume = spresetConsumeToolCallsAvailable();
-      const formatter = consume ? await createSpresetToolCallFormatter() : null;
-      const processor = consume ? null : await createSpresetOutputProcessor();
-      const calls: Array<{ id?: string; name?: string; arguments: string }> = [];
-      let pendingDone: { type: 'done'; finishReason?: string } | null = null;
-      for await (const ev of events) {
-        if (ev.type === 'tool_call') {
-          if (!consume) { yield ev; continue; }
-          const call = (calls[ev.index] ??= { arguments: '' });
-          if (ev.id) call.id = ev.id;
-          if (ev.name) call.name = ev.name;
-          if (ev.argsDelta) call.arguments += ev.argsDelta;
-          continue;
-        }
-        if (ev.type === 'done' && (consume || processor)) { pendingDone = ev; continue; }
-        if (ev.type === 'text' && processor) { const out = await processor(ev.delta, false); if (out) yield { type: 'text', delta: out }; continue; }
-        yield ev;
-      }
-      if (processor) { const tail = await processor('', true); if (tail) yield { type: 'text', delta: tail }; }
-      if (consume && calls.filter(Boolean).length) {
-        const text = formatter ? await formatter(calls.filter(Boolean) as Array<{ id?: string; name?: string; arguments: string }>) : '';
-        if (text) yield { type: 'text', delta: text };
-      }
-      if (pendingDone) yield pendingDone;
+      // a chat reply's step: the server receives its answer to the end, should this page go (st/generations.ts)
+      const job = !TAB && meta?.source === 'chat' && meta.reply ? replyJob(meta.reply) : undefined;
+      yield* replyOutput(api.stream(st.settings!.activeProfile, prepared, signal, false, { source: TAB ? 'tab' : meta?.source ?? 'chat', chat: st.session?.file || undefined, character: st.session?.charName, stSource: stStSource(), job }));
     },
     persist: async session => {
       if (session.closed || !session.file) return;
-      await api.saveChat(avatar, session.file, session.header, session.messages);
+      await api.saveChat(avatar, session.file, session.header, session.messages).catch(refusedSave(session));
     },
+    replySaved,
     events: eventSource,
     saveReplyImages: (message, urls) => attachReplyImages(message, urls),
     countMissing: misses => countOffThread(misses),
@@ -466,10 +553,10 @@ let openSeq = 0;
 
 function rememberLast(avatar: string, file: string) {
   try {
-    localStorage.setItem('mytavern:last', JSON.stringify({ avatar, file }));
-    const map = JSON.parse(localStorage.getItem('mytavern:lastChats') ?? '{}');
+    localStorage.setItem(userKey('mytavern:last'), JSON.stringify({ avatar, file }));
+    const map = JSON.parse(localStorage.getItem(userKey('mytavern:lastChats')) ?? '{}');
     map[avatar] = file;
-    localStorage.setItem('mytavern:lastChats', JSON.stringify(map));
+    localStorage.setItem(userKey('mytavern:lastChats'), JSON.stringify(map));
   } catch {
     /* storage unavailable */
   }
@@ -477,7 +564,7 @@ function rememberLast(avatar: string, file: string) {
 
 function lastChatOf(avatar: string): string | undefined {
   try {
-    return JSON.parse(localStorage.getItem('mytavern:lastChats') ?? '{}')[avatar];
+    return JSON.parse(localStorage.getItem(userKey('mytavern:lastChats')) ?? '{}')[avatar];
   } catch {
     return undefined;
   }
@@ -501,16 +588,18 @@ async function closeCurrent(): Promise<void> {
 }
 
 /** ST selectCharacterById: open the character's most recent chat, or start one. */
-export async function selectCharacter(avatar: string): Promise<void> {
-  if (st.character?.avatar === avatar && st.session) return;
+export async function selectCharacter(avatar: string): Promise<void> {  if (st.character?.avatar === avatar && st.session) return;
   const chats = await api.chats(avatar).catch(() => [] as ChatSummary[]);
   const remembered = lastChatOf(avatar);
   const file = chats.find(c => c.file === remembered)?.file ?? [...chats].sort((a, b) => b.lastDate - a.lastDate)[0]?.file;
-  await openChat(avatar, file);
+  await openChat(avatar, file, { chats });
 }
 
-/** Open (or with no `file`, create) a chat of `avatar`. */
-export async function openChat(avatar: string, file?: string): Promise<void> {
+/**
+ * Open (or with no `file`, create) a chat of `avatar`. `chats`: the character's chat list, when the caller has
+ * just read it to choose the chat; the list is not asked for again (over a remote link a round trip each).
+ */
+export async function openChat(avatar: string, file?: string, opts: { chats?: ChatSummary[] } = {}): Promise<void> {
   const seq = ++openSeq;
   useApp.setState({ opening: true });
   try {
@@ -545,6 +634,7 @@ export async function openChat(avatar: string, file?: string): Promise<void> {
     const books = await loadBooks(character, chat.header.chat_metadata);
     const config = buildConfig(character, preset, presetName);
     const session = new ChatSession(character, chat.header, chat.messages, file, books, config, sessionDeps(avatar));
+    ownChat(session, { avatar });
     if (isNew) {
       const regexAll = session.regexScripts();
       const greeting = createGreetingMessage(
@@ -574,8 +664,12 @@ export async function openChat(avatar: string, file?: string): Promise<void> {
     }
     await eventSource.emit(event_types.CHAT_LOADED);
     if (isNew) await session.flush();
+    // a reply a page that closed left in the chat is taken up (st/generations.ts), then the background tasks
+    // that ended while no page had the chat open are told
+    if (!TAB && !isNew) void takeUpReply(session, replyOutput).then(() => import('./st/tasks')).then(m => m.deliverPendingTasks(session)).catch(() => {});
     rememberLast(avatar, session.file);
-    useApp.setState({ chats: await api.chats(avatar).catch(() => []) });
+    // a new chat is not in a list read before it was made
+    useApp.setState({ chats: !isNew && opts.chats ? opts.chats : await api.chats(avatar).catch(() => []) });
   } catch (err) {
     console.error(err);
     notify('error', t`Could not open the chat: ${(err as Error).message}`);
@@ -628,7 +722,7 @@ export async function openTemporaryChat(chat?: ChatFile): Promise<void> {
     st.session = session;
     session.subscribe(() => { if (st.session === session) { useApp.setState({ generating: session.generating }); scheduleBump(); } });
     useApp.setState({ session, chats: [], editing: null });
-    localStorage.removeItem('mytavern:last');
+    localStorage.removeItem(userKey('mytavern:last'));
     chatRenderer.attach(session);
     await eventSource.emit(event_types.CHAT_CHANGED, undefined);
     if (!chat) await eventSource.emit(event_types.CHAT_CREATED);
@@ -671,7 +765,7 @@ export async function closeChat(): Promise<void> {
   st.groupId = null;
   setOpenCharacter(null);
   await eventSource.emit(event_types.CHAT_CHANGED, undefined);
-  localStorage.removeItem('mytavern:last');
+  localStorage.removeItem(userKey('mytavern:last'));
   useApp.setState({ chats: [], opening: false });
   bump();
 }
@@ -758,10 +852,13 @@ export function applyLiveEdits(): void {
   bump();
 }
 
+/** ST getCharacters: the list, then each card in full (one that did not change is a 304). */
 export async function refreshCharacters(): Promise<void> {
   const list = await api.characters();
   syncCharacters(list);
   useApp.setState({ characters: list });
+  await readCharacters();
+  bump();
 }
 
 export async function refreshGroups(): Promise<void> {
@@ -797,7 +894,8 @@ export async function openGroupChat(id: string, file?: string): Promise<void> {
     if (seq !== openSeq) return;
     st.character = character; st.thisChid = undefined;
     const { preset, name } = await loadPreset(st.settings!.presetName); st.preset = preset; st.presetName = name;
-    const session = new ChatSession(character, chat.header, chat.messages, file, [], buildConfig(character, preset, name), { ...sessionDeps(''), persist: async s => { if (!s.closed) await api.saveGroupChat(group.id, s.file, s.header, s.messages); } });
+    const session = new ChatSession(character, chat.header, chat.messages, file, [], buildConfig(character, preset, name), { ...sessionDeps(''), persist: async s => { if (!s.closed) await api.saveGroupChat(group.id, s.file, s.header, s.messages).catch(refusedSave(s)); } });
+    ownChat(session, { group: group.id });
     await configureSessionCharacter(session, character);
     const { generateGroup } = await import('./st/groups');
     session.groupGenerate = (type, opts) => generateGroup(session, group.id, type, opts);
@@ -817,8 +915,10 @@ export async function openGroupChat(id: string, file?: string): Promise<void> {
     chatRenderer.attach(session); await eventSource.emit(event_types.CHAT_CHANGED, file);
     if (isNew) { await eventSource.emit(event_types.CHAT_CREATED); await eventSource.emit(event_types.GROUP_CHAT_CREATED); await session.flush(); }
     await eventSource.emit(event_types.CHAT_LOADED);
+    // a member's reply a page that closed left in the chat is taken up (st/generations.ts)
+    if (!TAB && !isNew) void takeUpReply(session, replyOutput).catch(() => {});
     useApp.setState({ chats: await api.groupChats(group.id) });
-    localStorage.setItem('mytavern:last', JSON.stringify({ groupId: group.id, file }));
+    localStorage.setItem(userKey('mytavern:last'), JSON.stringify({ groupId: group.id, file }));
   } catch (err) { notify('error', (err as Error).message, t('Could not open the group chat')); }
   finally { if (seq === openSeq) useApp.setState({ opening: false }); bump(); }
 }
@@ -926,10 +1026,23 @@ export async function boot(): Promise<void> {
   const firstScreen = new Promise<void>(resolve => { firstScreenDone = resolve; });
   try {
     installTokenizers();
-    const [b] = await Promise.all([api.bootstrap(), loadLocale()]);
+    // every preset (ST's openai_settings) can be MB: it downloads alongside (index.html asked for both at once)
+    // and the first screen waits only for the bootstrap; whatever reads a preset waits for them (st/data.ts)
+    const presets = presetsArriving(api.presetData());
+    presets.catch(err => console.warn('[myTavern] the presets did not load at once; each is read when needed', err));
+    // a browser's first visit: the extensions' files, asked for as soon as the bootstrap names them (not after
+    // the locale) rather than one import after another
+    const bootstrap = api.bootstrap();
+    bootstrap.then(boot => preloadModules(boot.startupModules), () => {});
+    const [b] = await Promise.all([bootstrap, loadLocale()]);
     applyLocale();
     st.boot = b;
+    // who is signed in, before anything reads a user's keys in this browser (account.ts), and ST's user.js
+    initAccount(b.account);
+    initUserControls(b.account);
     st.settings = b.settings;
+    // before any extension normalizes its settings in place
+    rememberServerSettings(b.settings);
     // a few MB that a remote link takes many seconds over: after the first screen, and out of the way of a card
     // being opened (a request that needs counts loads it at once); panels then redraw with real counts
     void preloadTokenizerAfter(firstScreen.then(() => noChatOpeningFor(12000))).then(bump);
@@ -941,11 +1054,17 @@ export async function boot(): Promise<void> {
     st.refreshSession = refreshSession;
     setWorldNames(b.worlds);
     setPresetNames(b.presets);
-    setPresetObjects(b.presetData ?? {});
     syncCharacters(b.characters);
     st.groups.splice(0, st.groups.length, ...(b.groups ?? []));
     installGlobals();
     syncConnectionManager();
+    applyTheme();
+    applyToastrPosition();
+    // the first screen; the panels show the preset once it is in
+    useApp.setState({ ready: true, settings: b.settings, characters: b.characters });
+    // every card in full by APP_READY, as ST reads them after the extensions: the ones this browser keeps cost
+    // little (`unchanged`) and go alongside them; new ones (a first visit's MB) only after, not to hold the extensions up
+    const keptCards = readCharacters('kept');
     try {
       const { preset, name } = await loadPreset(b.settings.presetName);
       st.preset = preset;
@@ -953,12 +1072,20 @@ export async function boot(): Promise<void> {
     } catch (err) {
       notify('warning', (err as Error).message);
     }
-    applyTheme();
-    applyToastrPosition();
-    useApp.setState({ ready: true, settings: b.settings, characters: b.characters });
+    bump();
     if (openRouterCode !== null) void import('./ui/api-panel').then(m => m.finishOpenRouterAuth(openRouterCode));
     // third-party extensions, like ST: after the settings, before the app is announced and a chat opens
     await loadExtensions();
+    await keptCards;
+    await readCharacters('rest');
+    // background tasks of the open chat that end: the event for apps, and their notices to its model (st/tasks.ts)
+    if (!TAB) (await import('./st/tasks')).watchTasks();
+    // replies other pages write into the open chat: taken up, or the chat read again, when they end (st/generations.ts)
+    if (!TAB) watchGenerations();
+  // the workbench beside the chat: its folders, editor, diffs, preview and commands
+  if (!TAB) (await import('./st/workbench')).installWorkbench();
+    // a tool's tab keeps its settings to itself (st/tab-page.ts)
+    if (!TAB) onLiveSettings(keys => void adoptOtherPageSettings(keys).catch(err => console.warn('[myTavern] settings changed in another page could not be taken in', err)));
     // a card, world book or preset another page of the app wrote: this page reads it again
     onOtherPageWrite(w => void (async () => {
       if (await (await import('./st/data')).otherPageWrote(w)) await refreshSession({ reloadPreset: w.kind === 'preset' });
@@ -975,14 +1102,14 @@ export async function boot(): Promise<void> {
     if (openSeq !== opensBefore) return;
     let last: { avatar: string; file: string; groupId?: string } | null = null;
     try {
-      last = JSON.parse(localStorage.getItem('mytavern:last') ?? 'null');
+      last = JSON.parse(localStorage.getItem(userKey('mytavern:last')) ?? 'null');
     } catch {
       last = null;
     }
     if (last?.groupId && b.settings.powerUser.auto_load_chat !== false && st.groups.some(g => g.id === last!.groupId)) await openGroupChat(last.groupId, last.file);
     else if (last && b.settings.powerUser.auto_load_chat !== false && b.characters.some(c => c.avatar === last!.avatar)) {
       const chats = await api.chats(last.avatar).catch(() => []);
-      await openChat(last.avatar, chats.some(c => c.file === last!.file) ? last.file : undefined);
+      await openChat(last.avatar, chats.some(c => c.file === last!.file) ? last.file : undefined, { chats });
     }
   } catch (err) {
     console.error(err);
@@ -1009,11 +1136,32 @@ export async function generate(type: 'normal' | 'regenerate' | 'swipe' | 'contin
     } else {
       if (type === 'regenerate' && !(await offerRollback(s.regenerateTarget(), { action: t('regenerate'), swipes: true }))) return;
       await s.generate(type, type === 'normal' ? { userInput: text, userExtra: extra } : {});
+      await sendQueued(s);
     }
   } catch (err) {
     notify('error', (err as Error).message, t('Generation failed'));
   }
   if (s.lastError) notify('error', s.lastError, t('Generation failed'));
+}
+
+/**
+ * A message sent while a reply is generated: queued, for the model before the reply's next step
+ * (ChatSession.queued).
+ */
+export async function queueMessage(text: string, extra?: Record<string, unknown>): Promise<void> {
+  const s = st.session;
+  if (!s) return;
+  s.queueUserMessage(text, extra);
+}
+
+/** What a reply ended before taking: sent now, the last of it with a reply. */
+export async function sendQueued(s: ChatSession): Promise<void> {
+  while (!s.closed && !s.generating && s.queued.length) {
+    const items = s.takeQueued();
+    for (const q of items.slice(0, -1)) await s.sendUserMessage(q.text, { extra: q.extra });
+    const last = items.at(-1)!;
+    await s.generate('normal', { userInput: last.text, userExtra: last.extra });
+  }
 }
 
 export function stopGeneration(): void {

@@ -41,8 +41,8 @@ export interface AssembleInput {
   groupNames?: string[];
   promptReasoning?: PromptReasoningSettings;
   /**
-   * Stored reasoning sent back natively with the history's replies. all: every reply's (Interleaved Thinking
-   * All Messages), signedOnly where the API takes only signed thinking (Claude); signatures: the replies'
+   * Stored reasoning sent back natively with the history's replies. all: every reply's (APIs that sign their
+   * thinking), signedOnly: only signed thinking (Claude, OpenRouter's reasoning_details); signatures: the replies'
    * signatures (ST isReasoningSignatureSupported: Google, Gemini through OpenRouter).
    */
   replayReasoning?: { all?: boolean; signedOnly?: boolean; signatures?: boolean };
@@ -300,7 +300,7 @@ export function assemble(input: AssembleInput): AssembleResult {
   const unitOf = new Map(depths.units.flatMap((unit, u) => unit.map(i => [i, u] as const)));
   const core = depths.units.flat().map(i => ({ m: chat[i], i }));
   // Stored reasoning goes back natively for the current turn (tool steps after the latest user message);
-  // earlier replies' with All Messages. Signatures only to the model and API that made them.
+  // earlier replies' where the API signs its thinking. Signatures only to the model and API that made them.
   const replay = input.replayReasoning ?? {};
   const lastUser = chat.findLastIndex(m => m.is_user && !m.is_system);
   const otherModel = (m: ChatMessage) => !!((input.model && m.extra?.model && m.extra.model !== input.model) || (input.api && m.extra?.api && m.extra.api !== input.api));
@@ -370,7 +370,9 @@ export function assemble(input: AssembleInput): AssembleResult {
     (chat[h.index].extra?.mytavern?.historyEntries ?? [])
       .filter(e => e.lifecycle === 'persistent' || h.index === latestInput?.index)
       .map(entry => ({ owner: h.index, entry, fresh: false })));
-  const currentEntries = new Set(historyEntries.filter(e => e.owner === latestInput?.index).map(e => e.entry.key));
+  // what this input already has, and the world entries the history still holds (persistent ones of earlier turns):
+  // neither is added again
+  const currentEntries = new Set(historyEntries.filter(e => e.owner === latestInput?.index || e.entry.key.startsWith('lore:')).map(e => e.entry.key));
   const addHistoryEntry = (key: string, label: string, role: Role, content: string, depth: number, order: number, kind: HistoryEntry['kind'], config: { [key: string]: unknown; mytavern?: unknown }) => {
     if (currentEntries.has(key)) return;
     const done = historyUnits.filter(u => u[0].depth >= 0);
@@ -397,9 +399,10 @@ export function assemble(input: AssembleInput): AssembleResult {
   const books = input.prepareBooks ? input.prepareBooks(input.books) : input.books;
   const lore: WIScanResult = prepared ? noLore(prepared.worldInfoBefore, prepared.worldInfoAfter) : checkWorldInfo({
     reuseConditional: input.reuseConditional,
+    // entries the history still holds keep the text they were sent with
     frozenConditional: Object.fromEntries(history.flatMap(h => [...(h.attachedLore ?? []), ...(h.injectedLore ?? [])]
-      .filter(l => h.index === latestInput?.index || l.via === 'tool' || !l.lifecycle)).map(l => [l.id, l.content])),
-    frozenInChat: Object.fromEntries(historyEntries.filter(e => e.owner === latestInput?.index && e.entry.key.startsWith('lore:'))
+      .filter(l => h.index === latestInput?.index || l.via === 'tool' || l.lifecycle !== 'turn')).map(l => [l.id, l.content])),
+    frozenInChat: Object.fromEntries(historyEntries.filter(e => e.entry.key.startsWith('lore:'))
       .map(e => [e.entry.key.slice(5), e.entry.messages.map(m => m.content).join('\n')])),
     books,
     chat: chatForWI,

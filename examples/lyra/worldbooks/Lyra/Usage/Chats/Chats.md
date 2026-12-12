@@ -4,7 +4,7 @@ strategy:
 ---
 Purpose: chat files, temporary chats, swipes and editing, branches and checkpoints, import and export, storage and backups
 
-Every conversation with a character is saved as a chat file, and a character can have many chats. Opening a character opens its most recent chat; "Start new chat" in the options menu begins another with the first message, and "Manage chat files" lists all of the character's chats to open, rename, export or delete. The welcome page lists recent chats across all characters, where they can also be pinned, renamed and deleted.
+Every conversation with a character is saved as a chat file, and a character can have many chats. Opening a character opens its most recent chat; "Start new chat" in the options menu begins another with the first message, and "Manage chat files" lists all of the character's chats to open, rename, export or delete. Its "Import Chat" adds chat files as new chats: SillyTavern's JSONL chats (Chub's exports too), and the JSON chats of KoboldAI Lite, CAI Tools, oobabooga, Agnai and RisuAI; a group chat takes only SillyTavern's JSONL. The welcome page lists recent chats across all characters, where they can also be pinned, renamed and deleted.
 
 ## Temporary chats
 
@@ -28,4 +28,4 @@ Chats export as JSONL, which keeps everything, or as TXT, which keeps only the t
 
 ## Storage and backups
 
-Chats are JSONL files in data/library/chats/<character>/, and group chats in data/library/group chats/, the same layout SillyTavern uses. Tool calls are kept in each message's extra.tool_invocations, and worldbook snapshots and picture attachments in extra.mytavern. Before a chat file is overwritten, the previous version is copied to data/backups/, where backups are kept for 7 days. The same chat should not be open in two tabs or two programs at once, since the last save wins.
+Chats are JSONL files in data/default-user/chats/<character>/, and group chats in data/default-user/group chats/, the same layout SillyTavern uses. Tool calls are kept in each message's extra.tool_invocations, and worldbook snapshots and picture attachments in extra.mytavern. Before a chat file is overwritten, the previous version is copied to data/default-user/backups/, where backups are kept for 7 days. The same chat should not be open in two tabs or two programs at once, since the last save wins.

@@ -9,9 +9,24 @@ import type { LLMMessage, LLMRequest, LLMStreamEvent, LLMToolCall } from '../llm
 import type { AgentStep, AgentToolCall } from '../st/types';
 import { toolGuide, toLLMTools, toolResultBlocks, toolResultOf, type AgentTool, type ToolHost } from './tools';
 import { countMessagesTokens, countTokens } from '../tokens';
+import type { ReplyStep } from '../generation-job';
 
-/** `meta.source` tags the request in the usage ledger (chat, quiet, impersonate, script …). */
-export type StreamFn = (req: LLMRequest, signal?: AbortSignal, meta?: { source?: string }) => AsyncIterable<LLMStreamEvent>;
+/**
+ * `meta.source` tags the request in the usage ledger (chat, quiet, impersonate, script …). `meta.step` is
+ * what runAgent tells of the step it asks for; `meta.reply` is a chat reply's step, as the session tells it
+ * (a job of the server: core/generation-job.ts).
+ */
+export type StreamFn = (req: LLMRequest, signal?: AbortSignal, meta?: { source?: string; step?: StepInfo; reply?: ReplyStep }) => AsyncIterable<LLMStreamEvent>;
+
+/** The step a request of runAgent is for. */
+export interface StepInfo {
+  index: number;
+  toolMode: 'native' | 'text' | 'off';
+  /** the tools offered */
+  tools: string[];
+  /** usage of the run's steps before this one */
+  usage: AgentRunResult['usage'];
+}
 
 export type AgentEvent =
   | { type: 'text'; delta: string }
@@ -40,7 +55,15 @@ export interface AgentRunOptions {
   onEvent?: (e: AgentEvent) => void;
   prepareStep?: (index: number) => Promise<{ messages: LLMMessage[]; tools: AgentTool[]; request: Omit<LLMRequest, 'messages' | 'tools'> }>;
   onStep?: (step: AgentStep, index: number) => Promise<void>;
+  /** a step that calls tools, once its text is complete and before the tools run (ST finalizeIntermediaryMessage) */
+  beforeTools?: (step: AgentStep, index: number) => Promise<void>;
   onTool?: (call: AgentToolCall) => Promise<void>;
+  /**
+   * Re-enter the run at a step whose request was sent before (by a page that has gone): its answer comes
+   * from `events` (as the server received it) and no request is sent for it; the steps after it run as
+   * usual. The step offered `tools`; `usage` is that of the steps before it.
+   */
+  resume?: { step: number; events: (signal: AbortSignal) => AsyncIterable<LLMStreamEvent>; tools: AgentTool[]; usage?: AgentRunResult['usage'] };
 }
 
 export interface AgentRunResult {
@@ -203,9 +226,9 @@ export function stepRequest(base: Omit<LLMRequest, 'messages' | 'tools'>, messag
       if (m.role === 'tool') {
         const content = `<tool_result id=${JSON.stringify(m.tool_call_id)}>\n${m.content}\n</tool_result>`;
         const images = m.blocks?.filter(b => b.type === 'image_url');
-        return { role: 'user' as const, content, cache: m.cache, ...(images?.length ? { blocks: [{ type: 'text', text: content }, ...images] } : {}) };
+        return { role: 'user' as const, content, cache: m.cache, cacheShort: m.cacheShort, ...(images?.length ? { blocks: [{ type: 'text', text: content }, ...images] } : {}) };
       }
-      if (m.tool_calls?.length) return { role: 'assistant' as const, content: [m.content, ...m.tool_calls.map(c => `<tool_call>{"name":${JSON.stringify(c.name)},"arguments":${c.arguments}}</tool_call>`)].filter(Boolean).join('\n'), cache: m.cache };
+      if (m.tool_calls?.length) return { role: 'assistant' as const, content: [m.content, ...m.tool_calls.map(c => `<tool_call>{"name":${JSON.stringify(c.name)},"arguments":${c.arguments}}</tool_call>`)].filter(Boolean).join('\n'), cache: m.cache, cacheShort: m.cacheShort };
       return m;
     });
     if (available.length) req.messages = [{ role: 'system', content: toolGuide(available), sourceId: TOOL_GUIDE_ID }, ...req.messages];
@@ -251,27 +274,33 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
   let toolMode = opts.toolMode;
   let messages = [...opts.messages];
   const steps: AgentStep[] = [];
-  const usage: AgentRunResult['usage'] = {};
+  const usage: AgentRunResult['usage'] = { ...opts.resume?.usage };
   let finishReason: string | undefined;
   const emit = opts.onEvent ?? (() => {});
   let available = opts.tools;
   let retryPrepared: Awaited<ReturnType<NonNullable<AgentRunOptions['prepareStep']>>> | undefined;
   let emptyRetries = 0;
+  let resuming = opts.resume;
+  // a run re-entered after its first step: every step before it called tools (the loop goes on only then)
+  const earlierTools = (opts.resume?.step ?? 0) > 0;
 
-  for (let stepIndex = 0; stepIndex < maxSteps; stepIndex++) {
+  for (let stepIndex = resuming?.step ?? 0; stepIndex < maxSteps; stepIndex++) {
     if (opts.signal?.aborted) break;
-    const prepared = retryPrepared ?? await opts.prepareStep?.(stepIndex);
+    const prepared = resuming ? undefined : retryPrepared ?? await opts.prepareStep?.(stepIndex);
     retryPrepared = undefined;
     if (prepared) { messages = prepared.messages; available = prepared.tools; }
+    if (resuming) available = resuming.tools;
     if (opts.signal?.aborted) break;
     const toolsByName = new Map(available.map(t => [t.name, t]));
     emit({ type: 'step', index: stepIndex });
     const isLast = stepIndex === maxSteps - 1;
     const req = stepRequest(prepared?.request ?? opts.request, messages, available, toolMode, isLast);
     const tokenizerModel = req.model === opts.request.model ? opts.tokenizerModel ?? req.model : req.model;
-    if (opts.contextLimit && countMessagesTokens(req.messages, tokenizerModel) + (req.tools?.length ? countTokens(JSON.stringify(req.tools), tokenizerModel) : 0) + (req.max_tokens ?? 0) > opts.contextLimit) {
+    if (!resuming && opts.contextLimit && countMessagesTokens(req.messages, tokenizerModel) + (req.tools?.length ? countTokens(JSON.stringify(req.tools), tokenizerModel) : 0) + (req.max_tokens ?? 0) > opts.contextLimit) {
       throw new Error('Encoded prompt and tools exceed the context budget');
     }
+    const replayed = resuming;
+    resuming = undefined;
 
     let text = '';
     let reasoning = '';
@@ -286,7 +315,10 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
     if (opts.signal?.aborted) controller.abort();
 
     try {
-      for await (const ev of opts.stream(req, controller.signal)) {
+      const events = replayed
+        ? replayed.events(controller.signal)
+        : opts.stream(req, controller.signal, { step: { index: stepIndex, toolMode, tools: available.map(t => t.name), usage: { ...usage } } });
+      for await (const ev of events) {
         if (opts.signal?.aborted) break;
         if (ev.type === 'text') {
           text += ev.delta;
@@ -331,6 +363,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
       if (controller.signal.aborted && !opts.signal?.aborted && toolMode === 'text') {
         // we aborted on purpose after a complete <tool_call>
       } else if (
+        !replayed &&
         toolMode === 'native' &&
         stepIndex === 0 &&
         !text &&
@@ -368,7 +401,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
     }
 
     const step: AgentStep = { text: text || undefined, reasoning: reasoning || undefined, signature: signature || undefined, reasoningTokens: reasoningTokens || undefined, ...(images.length ? { images } : {}) };
-    if (!calls.length && !text.trim() && !images.length && steps.some(s => s.toolCalls?.length) && emptyRetries < MAX_EMPTY_RETRIES) {
+    if (!calls.length && !text.trim() && !images.length && (earlierTools || steps.some(s => s.toolCalls?.length)) && emptyRetries < MAX_EMPTY_RETRIES) {
       // some models (Gemini) end the turn with an empty answer right after tool results: ask again
       emptyRetries++;
       retryPrepared = prepared;
@@ -381,6 +414,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
       await opts.onStep?.(step, stepIndex);
       break;
     }
+    await opts.beforeTools?.(step, stepIndex);
 
     // execute tools: in the order written, a run of read-only calls at the same time
     const records: AgentToolCall[] = [];

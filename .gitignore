@@ -4,3 +4,10 @@ data/
 config.json
 
 *.log
+
+# docs site (VitePress)
+docs/.vitepress/cache/
+
+# Docker: the compose file's volumes and password
+docker/
+.env

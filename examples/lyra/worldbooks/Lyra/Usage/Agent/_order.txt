@@ -1,4 +1,7 @@
 Tools and the Agent panel.md
 Permissions.md
 Undoing tool changes.md
-Commands on this computer.md
+Files and commands on this computer.md
+The workbench.md
+Previews.md
+Background generation.md

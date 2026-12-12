@@ -85,8 +85,8 @@ try {
   const echoed = await echo.json();
   assert.deepEqual(echoed.body, { a: [1, 2], b: '中文' });
   assert.equal(echoed.handle, 'default-user');
-  assert.equal(path.resolve(echoed.characters), path.join(appDir, 'library', 'characters'));
-  assert.equal(path.resolve(echoed.files), path.join(appDir, 'library', 'user', 'files'));
+  assert.equal(path.resolve(echoed.characters), path.join(appDir, 'default-user', 'characters'));
+  assert.equal(path.resolve(echoed.files), path.join(appDir, 'default-user', 'user', 'files'));
   const form = await fetch(`${server.url}/api/plugins/demo/echo`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'x=1&y[z]=2' }).then(r => r.json());
   assert.deepEqual(form.body, { x: '1', y: { z: '2' } }, 'urlencoded bodies are parsed extended, as in ST');
   assert.equal(await fetch(`${server.url}/api/plugins/esm/hello?who=ST`).then(r => r.text()), 'hello ST');

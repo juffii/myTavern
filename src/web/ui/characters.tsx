@@ -11,13 +11,14 @@ import { TokenCount, useTokenCounts } from './token-count';
 import type { Character, CharacterSummary } from '@core/st/types';
 import { api } from '../api';
 import { t } from '../i18n';
-import { st, powerUser, chatMetadata } from '../st/state';
+import { st, powerUser, chatMetadata, name1 } from '../st/state';
 import { saveCharacterDebounced, worldNames } from '../st/data';
 import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { escapeHtml, pickFile, download } from '../st/util';
 import { setCurrentCharLorebooks } from '../st/lorebook-binding';
 import { importEmbeddedWorld, offerEmbeddedImports } from '../st/embedded';
 import { createPersona } from '../st/personas';
+import { importFromExternalUrl } from '../st/st-compat';
 import { useApp, selectCharacter, refreshCharacters, closeChat, notify, saveSettings, refreshSession } from '../store';
 import { Modal, Select2, useLocalStorage, useVersion } from './kit';
 import { openDrawerById } from './shell';
@@ -47,7 +48,7 @@ async function importCharacters(): Promise<void> {
   const files = await pickFile('.json,image/png,.yaml,.yml,.charx,.byaf', true);
   for (const f of files) {
     try {
-      const r = await api.importCharacter(f, f.name);
+      const r = await api.importCharacter(f, f.name, name1());
       notify('success', t('Character Created: ${0}').replace('${0}', r.name));
       await offerEmbeddedImports(r);
     } catch (err) {
@@ -57,7 +58,31 @@ async function importCharacters(): Promise<void> {
   await refreshCharacters();
 }
 
-const useCharTokens = (d: Character['data'] | undefined, name = '') => {
+/** ST's #external_import_button: links or IDs, one per line, each imported as a card or lorebook (templates/importCharacters.html). */
+async function importFromUrls(): Promise<void> {
+  const source = (text: string, example: string, more = '') => `<li><span>${text}</span><br><span>${t('char_import_example', 'Example:')}</span> <tt>${escapeHtml(example)}</tt>${more}</li>`;
+  const html = `<h3>${t('Import Characters')}</h3>
+<h4>${t('Enter the URL of the content to import')}</h4>
+<div class="sources_list justifyLeft">
+  <span>${t('Supported sources:')}</span><br>
+  <ul class="marginTop5 li-padding-bot5">
+    ${source(t('char_import_1', 'Chub Character (Direct Link or ID)'), 'Anonymous/example-character')}
+    ${source(t('char_import_2', 'Chub Lorebook (Direct Link or ID)'), 'lorebooks/bartleby/example-lorebook')}
+    ${source(t('char_import_3', 'JanitorAI Character (Direct Link or UUID)'), 'ddd1498a-a370-4136-b138-a8cd9461fdfe_character-aqua-the-useless-goddess')}
+    ${source(t('char_import_4', 'Pygmalion.chat Character (Direct Link or UUID)'), 'a7ca95a1-0c88-4e23-91b3-149db1e78ab9')}
+    ${source(t('char_import_5', 'AICharacterCards.com Character (Direct Link or ID)'), 'AICC/aicharcards/the-game-master')}
+    ${source(t('Direct link to a PNG or JSON character card, or a JSON lorebook, on any site'), 'https://files.catbox.moe/notarealfile.png')}
+    ${source(t('char_import_8', 'RisuRealm Character (Direct Link)'), 'https://realm.risuai.net/character/3ca54c71-6efe-46a2-b9d0-4f62df23d712')}
+    ${source(t('char_import_10', 'Perchance Character (Direct Link or UUID + .gz)'), 'https://perchance.org/ai-character-chat?data=Loreena~cb3a1b531477378db7cad0148ba62d71.gz', `<br><span>${t('char_import_example', 'Example:')}</span> <tt>Loreena~cb3a1b531477378db7cad0148ba62d71.gz</tt>`)}
+  </ul>
+</div>
+<small><span>${t('Supports importing multiple characters.')}</span> <span>${t('Write each URL or ID into a new line.')}</span></small>`;
+  const input = await callGenericPopup(html, POPUP_TYPE.INPUT, '', { allowVerticalScrolling: true, wider: true, okButton: t('popup-button-import', 'Import'), rows: 4 });
+  if (!input) return;
+  for (const url of String(input).split('\n').map(x => x.trim()).filter(Boolean)) await importFromExternalUrl(url);
+}
+
+const useCharTokens =(d: Character['data'] | undefined, name = '') => {
   const depth = String((d?.extensions?.depth_prompt as any)?.prompt ?? '');
   const [permanent, other] = useTokenCounts(d ? [
     { text: [name, d.description, d.personality, d.scenario, depth].join('\n') },
@@ -137,6 +162,7 @@ function CharacterList() {
           <div id="rm_button_create" title={t('Create New Character')} className="menu_button fa-solid fa-user-plus" onClick={() => useApp.setState({ editing: NEW })}></div>
           <button type="button" id="rm_button_group_chats" title={t('Create New Group')} aria-label="Create New Group" className="menu_button fa-solid fa-users" onClick={() => void createGroup()} />
           <div id="character_import_button" title={t('Import Character from File')} className="menu_button fa-solid fa-file-import" onClick={() => void importCharacters()}></div>
+          <div id="external_import_button" title={t('Import content from external URL')} className="menu_button fa-solid fa-cloud-arrow-down" onClick={() => void importFromUrls()}></div>
           <div id="rm_buttons_container"></div>
           <select id="character_sort_order" className="flex1 text_pole textarea_compact" title={t('Characters sorting order')} value={sort} onChange={e => setSort(e.target.value)}>
             {Object.entries(SORTS).map(([k, v]) => (
@@ -655,7 +681,7 @@ function CharacterEditor({ avatar }: { avatar: string }) {
   const connected = (st.settings?.personas ?? []).filter(p => (p.connections ?? []).some(c => c.type === 'character' && c.id === avatar));
   return (
     <div id="rm_ch_create_block" className="right_menu flex-container flexFlowColumn" style={{ display: 'flex' }}>
-      <form id="form_create" onSubmit={e => e.preventDefault()}>
+      <form id="mt_form_create" onSubmit={e => e.preventDefault()}>
         <div id="avatar-and-name-block">
           <div id="name_div" style={{ display: creating ? '' : 'none' }}>
             <input
@@ -776,7 +802,7 @@ function CharacterEditor({ avatar }: { avatar: string }) {
                     <span className="fa-solid fa-circle-question note-link-span"></span>
                   </a>
                 </div>
-                <div className="menu_button menu_button_icon open_alternate_greetings margin0" title={t('Click to set additional greeting messages')} onClick={() => setModal('greetings')}>
+                <div className="menu_button menu_button_icon margin0" title={t('Click to set additional greeting messages')} onClick={() => setModal('greetings')}>
                   <span>{t('Alt. Greetings')}</span>
                   {d.alternate_greetings?.length ? <span>({d.alternate_greetings.length})</span> : null}
                 </div>

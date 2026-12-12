@@ -20,12 +20,12 @@ export function hasUpstream(...names) {
   return !!dir && names.every(name => fs.existsSync(path.join(dir, name, 'manifest.json')));
 }
 
-/** Copies the extensions `names` into the fixture's extension folder (`<appDir>/extensions`), without their Git data. */
+/** Copies the extensions `names` into the fixture's default user's extension folder (`<appDir>/default-user/extensions`), without their Git data. */
 export function installUpstream(appDir, ...names) {
   const dir = upstreamDir();
   for (const name of names) {
     const from = path.join(dir, name);
-    fs.cpSync(from, path.join(appDir, 'extensions', name), {
+    fs.cpSync(from, path.join(appDir, 'default-user', 'extensions', name), {
       recursive: true,
       filter: source => !source.split(path.sep).some(part => part === '.git' || part === 'node_modules'),
     });

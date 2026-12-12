@@ -30,9 +30,10 @@ import { assemble, type ScriptInjection, type AssembleInput, type AssembleResult
 import type { GenerationType, PromptPlan } from './prompt/plan';
 import { layoutPrompt, loreId, type LayoutMode, type LayoutResult } from './prompt/layout';
 import { dropEmptyMessages, postProcess, postProcessingAllowsTools, type PostProcessing } from './prompt/postprocess';
-import { runAgent, stepRequest, type AgentEvent, type StreamFn } from './agent/loop';
+import { runAgent, stepRequest, type AgentEvent, type StepInfo, type StreamFn } from './agent/loop';
+import type { ReplyStep } from './generation-job';
 import { toolGuide, type AgentTool, type ToolHost } from './agent/tools';
-import type { LLMMessage, LLMRequest } from './llm/types';
+import type { LLMMessage, LLMRequest, LLMStreamEvent } from './llm/types';
 import { messageContext, isActiveMessage, replyRecords } from './st/history';
 import { CHAT_VARS, diffValues, recordChange } from './agent/changes';
 import { countMessagesTokens, countTokens, estimateMisses, getTokenizerModel, type TokenMisses } from './tokens';
@@ -128,6 +129,11 @@ export interface SessionDeps {
    * countTokens finds them. Prompt building then counts nothing itself, as ST's asynchronous counting.
    */
   countMissing?: (misses: TokenMisses) => Promise<void>;
+  /**
+   * The chat is saved with the reply's last step in it (or its end): the server's copy of that step's answer
+   * (a job, core/generation-job.ts) can go.
+   */
+  replySaved?: (session: ChatSession) => void;
 }
 
 /** ST interceptor signature: may edit `chat` (this prompt's copy of the messages); `abort()` cancels the generation. */
@@ -152,6 +158,8 @@ export interface StreamingState {
   type: GenerationType;
   /** text the reply continues (continue generation) */
   base: string;
+  /** the step's text is saved and received (its tools run now): the message shows what listeners made of it */
+  committed?: boolean;
 }
 
 /** One world info scan's trace (core/worldinfo/scan.ts). */
@@ -172,6 +180,11 @@ export interface PromptSnapshot {
   plan: PromptPlan;
   result: LayoutResult;
   messages: LLMMessage[];
+  /**
+   * The messages as built, before request hooks (CHAT_COMPLETION_PROMPT_READY and on) edit them: what a
+   * dry run (a preview) gives, so a preview compares with a sent request like with like.
+   */
+  built: LLMMessage[];
   tools: string[];
   availableTools?: AgentTool[];
   at: number;
@@ -207,6 +220,18 @@ export interface GenerateOptions {
   skipWIAN?: boolean;
   signal?: AbortSignal;
   jsonSchema?: unknown;
+  /** re-enter a reply at a step its page left (see ResumedReply) */
+  resume?: ResumedReply;
+}
+
+/**
+ * A reply whose page went while a step's answer was being received: the server received it (a job,
+ * core/generation-job.ts), and the page that opens the chat next carries the reply on from that step.
+ * `events` is the step's answer as the server has it; no request is sent for that step.
+ */
+export interface ResumedReply {
+  reply: ReplyStep;
+  events: (signal: AbortSignal) => AsyncIterable<LLMStreamEvent>;
 }
 
 /** ST world info "entries loaded" payload entry: a world entry tagged with its book. */
@@ -235,6 +260,8 @@ export interface PreparedOpenAIMessages {
   messageExamples?: Array<Array<{ role?: string; content?: string; name?: string }>>;
 }
 const roleOf = (n: number): Role => (n === 1 ? 'user' : n === 2 ? 'assistant' : 'system');
+/** The tools of a request as the text their size in the context window is counted on. */
+const toolDefinitionsText = (tools: AgentTool[]) => JSON.stringify(tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters })));
 
 export class ChatSession {
   groupGenerate?: (type: GenerationType, options: GenerateOptions) => Promise<string>;
@@ -258,6 +285,8 @@ export class ChatSession {
   private listeners = new Set<() => void>();
   private forcedLore: Array<{ world: string; uid: number; content?: string }> = [];
   private persistDebounced: (() => void) & { flush: () => void; cancel: () => void };
+  /** a save is scheduled (persistDebounced) and not made yet */
+  private savePending = false;
   private notifyScheduled = false;
   private saving: Promise<void> = Promise.resolve();
   private settled: Promise<void> = Promise.resolve();
@@ -308,7 +337,7 @@ export class ChatSession {
 
   private fork(): ChatSession {
     const copy = new ChatSession(cloneDeep(this.character), cloneDeep(this.header), cloneDeep(this.messages), this.file,
-      cloneDeep(this.books), cloneDeep(this.config), { ...this.deps, persist: async () => {}, ui: undefined, varsChanged: undefined });
+      cloneDeep(this.books), cloneDeep(this.config), { ...this.deps, persist: async () => {}, ui: undefined, varsChanged: undefined, replySaved: undefined });
     copy.vars = this.vars.fork(copy.messages, copy.header.chat_metadata);
     copy.extensionPrompts = { ...this.extensionPrompts };
     copy.isolated = true;
@@ -378,7 +407,13 @@ export class ChatSession {
   /** mark chat dirty: notify UI and schedule a save */
   touch(): void {
     this.notify();
-    if (!this.closed) this.persistDebounced();
+    if (!this.closed) { this.savePending = true; this.persistDebounced(); }
+  }
+
+  /** The chat as it is is on disk: a scheduled save is made now, one under way waited for. */
+  async settle(): Promise<void> {
+    if (this.savePending) await this.flush();
+    else await this.saving.catch(() => {});
   }
 
   /** A reply's pictures (data URLs) as its media; the app stores them as files (saveReplyImages). */
@@ -392,6 +427,12 @@ export class ChatSession {
   async flush(): Promise<void> {
     if (this.closed) return;
     this.persistDebounced.cancel();
+    this.savePending = false;
+    // nothing changed since the last write (a step that only read, a save an extension asked for): nothing to
+    // send; the write that carries this content, if still under way, is waited for
+    const content = JSON.stringify([this.file, this.header, this.messages]);
+    if (content === this.written) return this.saving.catch(() => {});
+    this.written = content;
     const snapshot = Object.create(this) as ChatSession;
     snapshot.header = cloneDeep(this.header);
     snapshot.messages = cloneDeep(this.messages);
@@ -399,15 +440,21 @@ export class ChatSession {
     const write = this.saving.catch(() => {}).then(() => this.deps.persist(snapshot));
     this.saving = write;
     this.writes++;
-    try { await write; } finally { this.writes--; }
+    try { await write; } catch (err) {
+      // not on disk: the next save sends it again
+      if (this.written === content) this.written = '';
+      throw err;
+    } finally { this.writes--; }
   }
 
+  /** what the last write of the chat held (flush) */
+  private written = '';
   private writes = 0;
   /** ST `isChatSaving`: a write of the chat file is under way. */
   get isSaving(): boolean { return this.writes > 0; }
 
   /** ST `cancelDebouncedChatSave`: drops the save scheduled by the last change (nothing is written for it). */
-  cancelPendingSave(): void { this.persistDebounced.cancel(); }
+  cancelPendingSave(): void { this.persistDebounced.cancel(); this.savePending = false; }
 
   // ---- regex & macro helpers -------------------------------------------------
 
@@ -627,12 +674,16 @@ export class ChatSession {
     return this.config.completionSource ?? (this.config.api === 'anthropic' ? 'claude' : this.config.api === 'gemini' ? 'makersuite' : 'custom');
   }
 
-  /** Which stored reasoning the history sends back natively: Interleaved Thinking, and ST's signature sources. */
+  /**
+   * Which stored reasoning the history sends back natively: every reply's signed thinking where the API signs
+   * it (Claude, OpenRouter's reasoning_details), and ST's signature sources.
+   */
   private get replayReasoning(): AssembleInput['replayReasoning'] {
     const source = this.completionSource;
+    const signed = source === 'claude' || source === 'openrouter';
     return {
-      all: this.config.request.tool_reasoning === 'all',
-      signedOnly: source === 'claude',
+      all: signed,
+      signedOnly: signed,
       signatures: source === 'makersuite' || source === 'vertexai' || (source === 'openrouter' && /google\/gemini/i.test(this.config.model)),
     };
   }
@@ -713,6 +764,12 @@ export class ChatSession {
       isDryRun: dryRun,
       // ST WORLDINFO_SCAN_DONE, writable: listeners add or remove activated entries and the prompt follows
       onLoreScan: dryRun || ahead ? undefined : (lore: WIScanResult) => {
+        // ST's "Alert On Overflow" (world_info_overflow_alert)
+        if (lore.overflowed && (this.config.wi as { overflowAlert?: boolean }).overflowAlert) {
+          const message = `World info budget reached after ${lore.activated.length} entries.`;
+          console.warn(`[WI] ${message}`);
+          (globalThis as { toastr?: { warning(text: string, title?: string, options?: object): void } }).toastr?.warning(message, 'World Info', { preventDuplicates: true });
+        }
         if (!this.events.has(tavern_events.WORLDINFO_SCAN_DONE)) return;
         const keyOf = (entry: WIScanResult['activated'][number]) => `${entry.world}#${entry.uid}\u0000${entry.promptContent ?? entry.content}`;
         const before = [...lore.activated];
@@ -739,6 +796,8 @@ export class ChatSession {
       mode: 'conversation' as const,
       continuePrefill: this.config.continuePrefill,
       sendIfEmpty: this.config.sendIfEmpty,
+      // counted as the request's check counts them (generate's prepareStep)
+      ...(tools.length ? { toolDefinitions: toolDefinitionsText(tools) } : {}),
     };
     const aroundOf = (plan: AssembleResult['plan']) => {
       for (const a of around) plan.aroundMain.push({ position: a.position, role: a.role, content: a.content, label: `Extension: ${a.key}`, key: a.key });
@@ -761,6 +820,7 @@ export class ChatSession {
     let messages = result.messages;
     const prefix = ['normal', 'regenerate', 'swipe'].includes(type) ? assembled.substitute(this.config.replyPrefix ?? '') : '';
     if (prefix) messages.push({ role: 'assistant', content: prefix });
+    const built = [...messages];
     if (!dryRun) {
       // extensions get ST's messages (pictures as content parts) and may rewrite them
       const ready = { chat: messages.map(toSTMessage), dryRun };
@@ -770,7 +830,7 @@ export class ChatSession {
       messages = afterData.prompt.map(fromSTMessage);
     }
     // Preview does not run arbitrary extension/template code in the live browser host.
-    return { type, layout: 'conversation', plan, result, messages, tools: toolNames, availableTools: tools, at: Date.now(), assembled };
+    return { type, layout: 'conversation', plan, result, messages, built, tools: toolNames, availableTools: tools, at: Date.now(), assembled };
   }
 
   /**
@@ -1061,6 +1121,23 @@ export class ChatSession {
     return id;
   }
 
+  /**
+   * Messages the user sent while a reply was generated: they go to the model before its next step (the
+   * reply's tool loop), or, when it ends first, the app sends them after it (`takeQueued`).
+   */
+  queued: Array<{ text: string; extra?: Record<string, unknown> }> = [];
+
+  queueUserMessage(text: string, extra?: Record<string, unknown>): void {
+    this.queued.push({ text, ...(extra ? { extra } : {}) });
+    this.notify();
+  }
+
+  takeQueued(): Array<{ text: string; extra?: Record<string, unknown> }> {
+    const taken = this.queued.splice(0);
+    if (taken.length) this.notify();
+    return taken;
+  }
+
   /** Send a message and generate a reply. Empty text just triggers a reply. */
   async send(text: string): Promise<void> {
     if (this.generating) return;
@@ -1091,7 +1168,9 @@ export class ChatSession {
     const externalAbort = () => this.abort?.abort();
     opts.signal?.addEventListener('abort', externalAbort);
     if (opts.signal?.aborted) externalAbort();
-    const started = new Date().toISOString();
+    const resume = opts.resume;
+    const started = resume?.reply.started ?? new Date().toISOString();
+    let snapshot: PromptSnapshot | undefined;
     let targetIndex = -1;
     let swipeId = 0;
     let continueBase = '';
@@ -1113,118 +1192,129 @@ export class ChatSession {
     this.notify();
 
     try {
-      releasePreparation = this.beginPromptPreparation();
-      await this.events.emit(tavern_events.GENERATION_STARTED, type, stOptions, false);
-      const input = opts.userInput ?? '';
-      if (input.trim().startsWith('/') && type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && this.deps.hooks?.processCommands) {
-        if (await this.deps.hooks.processCommands(input, this)) return '';
-      }
-      await this.events.emit(tavern_events.GENERATION_AFTER_COMMANDS, type, stOptions, false);
-      this.header.chat_metadata.tainted = true;
+      if (resume) {
+        // a reply re-entered at the step its page left (the server received the step's answer meanwhile:
+        // core/generation-job.ts); the chat has the step's message, saved when the step was asked for
+        await this.events.emit(tavern_events.GENERATION_STARTED, type, stOptions, false);
+        ({ index: targetIndex, swipe: swipeId, base: continueBase, original: continueOriginal } = resume.reply);
+      } else {
+        releasePreparation = this.beginPromptPreparation();
+        await this.events.emit(tavern_events.GENERATION_STARTED, type, stOptions, false);
+        const input = opts.userInput ?? '';
+        if (input.trim().startsWith('/') && type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && this.deps.hooks?.processCommands) {
+          if (await this.deps.hooks.processCommands(input, this)) return '';
+        }
+        await this.events.emit(tavern_events.GENERATION_AFTER_COMMANDS, type, stOptions, false);
+        this.header.chat_metadata.tainted = true;
 
-      // regenerate: like ST, the last reply is deleted and a fresh one generated
-      const replaced = new Set(type === 'regenerate' ? this.regenerateTarget() : []);
-      if (replaced.size) {
-        this.dropMessages(m => replaced.has(m));
-        this.touch();
-        this.ui?.reloaded();
-        await this.events.emit(tavern_events.MESSAGE_DELETED, this.messages.length);
-      }
+        // regenerate: like ST, the last reply is deleted and a fresh one generated
+        const replaced = new Set(type === 'regenerate' ? this.regenerateTarget() : []);
+        if (replaced.size) {
+          this.dropMessages(m => replaced.has(m));
+          this.touch();
+          this.ui?.reloaded();
+          await this.events.emit(tavern_events.MESSAGE_DELETED, this.messages.length);
+        }
 
-      // an attachment is sent even without text, as in ST
-      if ((input || opts.userExtra) && type !== 'quiet' && type !== 'impersonate' && type !== 'swipe' && type !== 'regenerate') {
-        await this.sendUserMessage(input, { extra: opts.userExtra });
-      } else if (!input && type === 'normal' && this.config.sendIfEmpty?.trim() && !opts.automatic_trigger) {
+        // an attachment is sent even without text, as in ST
+        if ((input || opts.userExtra) && type !== 'quiet' && type !== 'impersonate' && type !== 'swipe' && type !== 'regenerate') {
+          await this.sendUserMessage(input, { extra: opts.userExtra });
+        } else if (!input && type === 'normal' && this.config.sendIfEmpty?.trim() && !opts.automatic_trigger) {
+          const last = this.messages[this.messages.length - 1];
+          if (last && !last.is_user) await this.sendUserMessage(this.config.sendIfEmpty.trim());
+        }
+
+        // the greeting follows settings changes (ST substitutes chat[0] before every generation)
+        if (this.messages.length && !this.messages[0].is_user) {
+          const m0 = this.messages[0];
+          const sub = this.substitute(m0.mes);
+          if (sub !== m0.mes) {
+            m0.mes = sub;
+            syncSwipe(m0);
+          }
+        }
+
         const last = this.messages[this.messages.length - 1];
-        if (last && !last.is_user) await this.sendUserMessage(this.config.sendIfEmpty.trim());
-      }
-
-      // the greeting follows settings changes (ST substitutes chat[0] before every generation)
-      if (this.messages.length && !this.messages[0].is_user) {
-        const m0 = this.messages[0];
-        const sub = this.substitute(m0.mes);
-        if (sub !== m0.mes) {
-          m0.mes = sub;
-          syncSwipe(m0);
+        const swiping = type === 'swipe' && !!last && !last.is_user;
+        const swipedId = swiping ? messageContext(last).id : undefined;
+        const chatForPrompt = await this.intercept(swiping ? this.messages.slice(0, -1).filter(m => m.extra?.mytavern?.responseId !== swipedId) : this.messages, type);
+        if (!chatForPrompt) return '';
+        // ST asks the PromptManager for the request's prompts here: an extension that wrapped
+        // getPromptCollection (xiaobaix's prompt injection, and others like it) adds its injections
+        try { await this.deps.promptManagerInjections?.(type); } catch (err) { console.error('[session] prompt manager injections failed', err); }
+        if (swiping) {
+          targetIndex = this.messages.length - 1;
+          swipeId = addSwipe(last!, '', { api: this.config.api, model: this.config.model });
+          messageContext(last!).id = swipedId!;
+          // the steps and tool floors of the swipe shown until now are hidden from here on
+          if (this.messages.some(m => m.extra?.mytavern?.intermediate && m.extra.mytavern.responseId === swipedId)) this.ui?.reloaded();
+          else this.ui?.updated(targetIndex);
+        } else if (type === 'continue' && last && !last.is_user) {
+          targetIndex = this.messages.length - 1;
+          swipeId = swipeIndex(last);
+          continueOriginal = last.mes;
+          continueBase = last.mes && !/\s$/.test(last.mes) ? last.mes + (this.config.continuePostfix ?? '') : last.mes;
         }
-      }
 
-      const last = this.messages[this.messages.length - 1];
-      const swiping = type === 'swipe' && !!last && !last.is_user;
-      const swipedId = swiping ? messageContext(last).id : undefined;
-      const chatForPrompt = await this.intercept(swiping ? this.messages.slice(0, -1).filter(m => m.extra?.mytavern?.responseId !== swipedId) : this.messages, type);
-      if (!chatForPrompt) return '';
-      // ST asks the PromptManager for the request's prompts here: an extension that wrapped
-      // getPromptCollection (xiaobaix's prompt injection, and others like it) adds its injections
-      try { await this.deps.promptManagerInjections?.(type); } catch (err) { console.error('[session] prompt manager injections failed', err); }
-      if (swiping) {
-        targetIndex = this.messages.length - 1;
-        swipeId = addSwipe(last!, '', { api: this.config.api, model: this.config.model });
-        messageContext(last!).id = swipedId!;
-        // the steps and tool floors of the swipe shown until now are hidden from here on
-        if (this.messages.some(m => m.extra?.mytavern?.intermediate && m.extra.mytavern.responseId === swipedId)) this.ui?.reloaded();
-        else this.ui?.updated(targetIndex);
-      } else if (type === 'continue' && last && !last.is_user) {
-        targetIndex = this.messages.length - 1;
-        swipeId = swipeIndex(last);
-        continueOriginal = last.mes;
-        continueBase = last.mes && !/\s$/.test(last.mes) ? last.mes + (this.config.continuePostfix ?? '') : last.mes;
-      }
+        snapshot = await this.buildPrompt(type, chatForPrompt, { quietPrompt: opts.quietPrompt, skipWIAN: opts.skipWIAN });
+        this.lastPrompt = snapshot;
+        try { await this.deps.promptBuilt?.({ snapshot, type, mesId: targetIndex >= 0 ? targetIndex : this.messages.length, session: this }); } catch (err) { console.error('[session] promptBuilt failed', err); }
 
-      const snapshot = await this.buildPrompt(type, chatForPrompt, { quietPrompt: opts.quietPrompt, skipWIAN: opts.skipWIAN });
-      this.lastPrompt = snapshot;
-      try { await this.deps.promptBuilt?.({ snapshot, type, mesId: targetIndex >= 0 ? targetIndex : this.messages.length, session: this }); } catch (err) { console.error('[session] promptBuilt failed', err); }
-
-      if (type === 'impersonate' || type === 'quiet') {
-        const { messages, request } = await this.settingsReady(snapshot.messages, type, opts.jsonSchema, undefined, {
-          ...(opts.responseLength && opts.responseLength > 0 ? { max_tokens: opts.responseLength } : {}),
-          ...(opts.stoppingStrings ? { stop: [...(this.config.request.stop ?? []), ...opts.stoppingStrings] } : {}),
-        });
-        if (opts.prefill) messages.push({ role: 'assistant', content: this.substitute(opts.prefill) });
-        releasePreparation(); releasePreparation = undefined;
-        const res = await runAgent({
-          tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
-          messages: postProcess(messages, this.config.postProcessing, { charName: this.charName, userName: this.config.userName }, false),
-          tools: [],
-          toolMode: 'off',
-          host: this.toolHost(),
-          stream: (req, sig) => this.deps.stream(req, sig, { source: type }),
-          request,
-          signal,
-        });
-        if (opts.trimToSentence) { const { trimToEndSentence } = await import('./stscript-values'); res.text = trimToEndSentence(res.text); }
-        if (type === 'impersonate') await this.events.emit(tavern_events.IMPERSONATE_READY, res.text);
-        if (type === 'quiet' && opts.quietToLoud && res.text) {
-          await this.addMessage({ name: this.charName, is_user: false, is_system: false, send_date: new Date().toISOString(), mes: res.text, extra: { api: this.config.api, model: this.config.model } }, { type: 'quiet' });
+        if (type === 'impersonate' || type === 'quiet') {
+          const { messages, request } = await this.settingsReady(snapshot.messages, type, opts.jsonSchema, undefined, {
+            ...(opts.responseLength && opts.responseLength > 0 ? { max_tokens: opts.responseLength } : {}),
+            ...(opts.stoppingStrings ? { stop: [...(this.config.request.stop ?? []), ...opts.stoppingStrings] } : {}),
+          });
+          if (opts.prefill) messages.push({ role: 'assistant', content: this.substitute(opts.prefill) });
+          releasePreparation(); releasePreparation = undefined;
+          const res = await runAgent({
+            tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
+            messages: postProcess(messages, this.config.postProcessing, { charName: this.charName, userName: this.config.userName }, false),
+            tools: [],
+            toolMode: 'off',
+            host: this.toolHost(),
+            stream: (req, sig) => this.deps.stream(req, sig, { source: type }),
+            request,
+            signal,
+          });
+          if (opts.trimToSentence) { const { trimToEndSentence } = await import('./stscript-values'); res.text = trimToEndSentence(res.text); }
+          if (type === 'impersonate') await this.events.emit(tavern_events.IMPERSONATE_READY, res.text);
+          if (type === 'quiet' && opts.quietToLoud && res.text) {
+            await this.addMessage({ name: this.charName, is_user: false, is_system: false, send_date: new Date().toISOString(), mes: res.text, extra: { api: this.config.api, model: this.config.model } }, { type: 'quiet' });
+          }
+          return res.text;
         }
-        return res.text;
-      }
 
-      // create the target message for a normal generation
-      if (targetIndex === -1) {
-        const msg: ChatMessage = {
-          name: this.charName,
-          ...(this.config.messageAvatar ? { original_avatar: this.config.messageAvatar, force_avatar: `/thumbnail?type=avatar&file=${encodeURIComponent(this.config.messageAvatar)}` } : {}),
-          is_user: false,
-          is_system: false,
-          send_date: started,
-          mes: '',
-          extra: { api: this.config.api, model: this.config.model, ...(this.config.generationId ? { gen_id: this.config.generationId } : {}) },
-          swipes: [''],
-          swipe_id: 0,
-          swipe_info: [{ send_date: started, gen_started: started, extra: {} }],
-        };
-        this.messages.push(msg);
-        targetIndex = this.messages.length - 1;
-        swipeId = 0;
-        this.ui?.added(targetIndex);
+        // create the target message for a normal generation
+        if (targetIndex === -1) {
+          const msg: ChatMessage = {
+            name: this.charName,
+            ...(this.config.messageAvatar ? { original_avatar: this.config.messageAvatar, force_avatar: `/thumbnail?type=avatar&file=${encodeURIComponent(this.config.messageAvatar)}` } : {}),
+            is_user: false,
+            is_system: false,
+            send_date: started,
+            mes: '',
+            extra: { api: this.config.api, model: this.config.model, ...(this.config.generationId ? { gen_id: this.config.generationId } : {}) },
+            swipes: [''],
+            swipe_id: 0,
+            swipe_info: [{ send_date: started, gen_started: started, extra: {} }],
+          };
+          this.messages.push(msg);
+          targetIndex = this.messages.length - 1;
+          swipeId = 0;
+          this.ui?.added(targetIndex);
+        }
+
+        if (type !== 'continue') continueBase = this.substitute(opts.prefill ?? this.config.replyPrefix ?? '');
       }
 
       const target = this.messages[targetIndex];
-      const tools = snapshot.availableTools ?? [];
-
-      if (type !== 'continue') continueBase = this.substitute(opts.prefill ?? this.config.replyPrefix ?? '');
-      this.streaming = { index: targetIndex, swipe: swipeId, text: '', reasoning: '', steps: [], type, base: continueBase };
+      const tools = resume
+        ? (await this.tools(resume.reply.step ? 'normal' : type)).filter(t => resume.reply.tools.includes(t.name))
+        : snapshot?.availableTools ?? [];
+      // the step's text follows the base in the reply's first step only
+      const stepBase = resume && resume.reply.step > 0 ? '' : continueBase;
+      this.streaming = { index: targetIndex, swipe: swipeId, text: '', reasoning: '', steps: [], type, base: stepBase };
       this.notify();
 
       const onEvent = (e: AgentEvent) => {
@@ -1261,12 +1351,13 @@ export class ChatSession {
         this.notify();
       };
 
-      const operationId = type === 'continue' ? messageContext(target).operationId ?? crypto.randomUUID() : crypto.randomUUID();
+      const operationId = type === 'continue' || resume ? messageContext(target).operationId ?? crypto.randomUUID() : crypto.randomUUID();
       const responseId = messageContext(target).id;
       Object.assign(messageContext(target), { operationId, responseId });
       let currentTarget = target;
-      let currentBase = continueBase;
-      let currentSnapshot = snapshot;
+      let currentBase = stepBase;
+      // (a re-entered reply builds the prompt of its next step before it reads this)
+      let currentSnapshot = snapshot as PromptSnapshot;
       const commitLore = (snap: PromptSnapshot, sent: LLMMessage[]) => {
         const user = this.messages.findLast(m => m.is_user && !m.is_system);
         if (!user) return;
@@ -1287,12 +1378,53 @@ export class ChatSession {
         }
       };
       const varsBefore = new WeakMap<AgentToolCall, unknown>();
+      const setStepText = async (step: AgentStep) => {
+        // an empty continuation leaves the message without the added postfix
+        currentTarget.mes = this.regexed(step.text ? currentBase + step.text : currentBase === continueBase ? continueOriginal : currentBase, RegexPlacement.AI_OUTPUT);
+        currentTarget.extra ??= {};
+        currentTarget.extra.reasoning = step.reasoning;
+        if (step.signature) currentTarget.extra.reasoning_signature = step.signature;
+        // pictures the model made go with the step's message, as ST saves them (the message's media)
+        if (step.images?.length) await this.attachReplyImages(currentTarget, step.images);
+      };
+      // ST finalizeIntermediaryMessage: a step's text is saved and received before its tools run, so listeners
+      // (variable updates, status bars) act on it while a tool waits, for the user's answer say.
+      type CommittedStep = { hasText: boolean; carried?: Pick<ChatMessage, 'swipes' | 'swipe_info' | 'swipe_id' | 'variables'> };
+      let committedStep: CommittedStep | undefined;
+      const commitToolStep = async (step: AgentStep): Promise<CommittedStep> => {
+        if (committedStep) return committedStep;
+        await setStepText(step);
+        const hasText = !!currentTarget.mes || !!step.images?.length;
+        // The reply's other swipes (a swipe, or continuing a swiped reply) move on to its final message:
+        // a step keeps only its own text, so the candidates have a single owner.
+        const carried = (currentTarget.swipes?.length ?? 0) > 1
+          ? { swipes: currentTarget.swipes, swipe_info: currentTarget.swipe_info, swipe_id: currentTarget.swipe_id, variables: cloneDeep(currentTarget.variables) }
+          : undefined;
+        committedStep = { hasText, carried };
+        if (!hasText) return committedStep;
+        Object.assign(messageContext(currentTarget), { id: crypto.randomUUID(), responseId, operationId, intermediate: true });
+        if (carried) keepCurrentSwipe(currentTarget); else syncSwipe(currentTarget);
+        if (this.streaming) this.streaming.committed = true;
+        // Each completed model/tool step is durable before its tools run.
+        await this.flush();
+        await this.events.emit(tavern_events.MESSAGE_RECEIVED, targetIndex, type);
+        this.ui?.updated(targetIndex);
+        await this.events.emit(tavern_events.CHARACTER_MESSAGE_RENDERED, targetIndex, type);
+        return committedStep;
+      };
+      const replyLore = () => resume?.reply.lore ?? snapshot?.plan.lore.activated.map(loreId) ?? [];
+      // what a page needs to take the step up again, should it go before the answer is in (core/generation-job.ts)
+      const replyStep = (step: StepInfo): ReplyStep => ({
+        type, step: step.index, message: messageContext(currentTarget).id, index: targetIndex, swipe: swipeId,
+        base: continueBase, original: continueOriginal, started, lore: replyLore(), usage: step.usage, toolMode: step.toolMode, tools: step.tools,
+      });
       const result = await runAgent({
         tokenizerModel: this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api),
-        messages: snapshot.messages, tools, toolMode: this.config.toolMode,
+        messages: snapshot?.messages ?? [], tools, toolMode: resume?.reply.toolMode ?? this.config.toolMode,
         textGuide: tools.length ? toolGuide(tools) : undefined,
-        host: { signal }, stream: (req, sig) => this.deps.stream(req, sig, { source: 'chat' }), request: this.config.request,
+        host: { signal }, stream: (req, sig, meta) => this.deps.stream(req, sig, { source: 'chat', ...(meta?.step ? { reply: replyStep(meta.step) } : {}) }), request: this.config.request,
         maxSteps: this.config.maxSteps, contextLimit: this.config.maxContext, signal, onEvent,
+        resume: resume && { step: resume.reply.step, events: resume.events, tools, usage: resume.reply.usage },
         onTool: async call => {
           // the chat's variables the call changed (writes to books, presets and cards are recorded by the app)
           const vars = () => this.header.chat_metadata.variables ?? {};
@@ -1302,7 +1434,8 @@ export class ChatSession {
             varsBefore.delete(call);
             if (values.length) recordChange(call, { resource: CHAT_VARS, type: 'edit', values });
           }
-          currentTarget.mes = currentBase + (this.streaming?.text ?? '');
+          // a committed step's text is what its listeners made of it
+          if (!this.streaming?.committed) currentTarget.mes = currentBase + (this.streaming?.text ?? '');
           const audit = messageContext(currentTarget).audit ??= [];
           const at = audit.findIndex(c => c.id === call.id);
           if (at < 0) audit.push(cloneDeep(call)); else audit[at] = cloneDeep(call);
@@ -1310,6 +1443,12 @@ export class ChatSession {
         },
         prepareStep: async index => {
           if (index > 0) {
+            // what the user sent while the reply ran comes in before its next step, as messages of theirs
+            if (this.queued.length) {
+              for (const q of this.takeQueued()) await this.sendUserMessage(q.text, { insertAt: this.messages.indexOf(currentTarget), extra: q.extra });
+              targetIndex = this.messages.indexOf(currentTarget);
+              if (this.streaming) this.streaming.index = targetIndex;
+            }
             releasePreparation = this.beginPromptPreparation();
             await this.events.emit(tavern_events.GENERATION_AFTER_COMMANDS, 'normal', { ...stOptions, depth: index }, false);
             signal.throwIfAborted();
@@ -1331,40 +1470,25 @@ export class ChatSession {
           const tokenizerModel = ready.request.model === this.config.model
             ? this.config.tokenizerModel ?? getTokenizerModel(this.config.model, this.config.api)
             : getTokenizerModel(ready.request.model, this.config.api);
-          const count = countMessagesTokens(sent, tokenizerModel) + (available.length ? countTokens(JSON.stringify(available.map(t => ({ name: t.name, description: t.description, parameters: t.parameters }))), tokenizerModel) : 0);
+          const count = countMessagesTokens(sent, tokenizerModel) + (available.length ? countTokens(toolDefinitionsText(available), tokenizerModel) : 0);
           if (count + (ready.request.max_tokens ?? this.config.maxTokens) > this.config.maxContext) throw new Error('Final prompt and tools exceed the context budget');
           commitLore(currentSnapshot, ready.messages);
           this.lastPrompt = { ...currentSnapshot, messages: sent };
           this.lastPromptModel = ready.request.model ?? '';
-          await this.flush();
+          // the chat is saved while the request is on its way, not before it: over a slow link the upload
+          // of a long chat held every request back. A failed save is tried again by the step's next one
+          void this.flush().catch(() => {});
           releasePreparation?.(); releasePreparation = undefined;
           return { messages: sent, tools: available, request: ready.request };
         },
+        beforeTools: async step => { await commitToolStep(step); },
         onStep: async (step, index) => {
-          // an empty continuation leaves the message without the added postfix
-          currentTarget.mes = this.regexed(step.text ? currentBase + step.text : currentBase === continueBase ? continueOriginal : currentBase, RegexPlacement.AI_OUTPUT);
-          currentTarget.extra ??= {};
-          currentTarget.extra.reasoning = step.reasoning;
-          if (step.signature) currentTarget.extra.reasoning_signature = step.signature;
-          // pictures the model made go with the step's message, as ST saves them (the message's media)
-          if (step.images?.length) await this.attachReplyImages(currentTarget, step.images);
           const calls = step.toolCalls ?? [];
-          if (!calls.length) { syncSwipe(currentTarget); this.touch(); return; }
+          if (!calls.length) { await setStepText(step); syncSwipe(currentTarget); this.touch(); return; }
+          const { hasText, carried } = await commitToolStep(step);
+          committedStep = undefined;
           delete messageContext(currentTarget).audit; // transferred to the tool record below
-          // Each completed model/tool step is durable before requesting the next step.
-          const hasText = !!currentTarget.mes || !!step.images?.length;
-          // The reply's other swipes (a swipe, or continuing a swiped reply) move on to its final message:
-          // a step keeps only its own text, so the candidates have a single owner.
-          const carried = (currentTarget.swipes?.length ?? 0) > 1
-            ? { swipes: currentTarget.swipes, swipe_info: currentTarget.swipe_info, swipe_id: currentTarget.swipe_id, variables: cloneDeep(currentTarget.variables) }
-            : undefined;
-          if (hasText) {
-            Object.assign(messageContext(currentTarget), { id: crypto.randomUUID(), responseId, operationId, intermediate: true });
-            if (carried) keepCurrentSwipe(currentTarget); else syncSwipe(currentTarget);
-            await this.events.emit(tavern_events.MESSAGE_RECEIVED, targetIndex, type);
-            this.ui?.updated(targetIndex);
-            await this.events.emit(tavern_events.CHARACTER_MESSAGE_RENDERED, targetIndex, type);
-          } else { this.messages.splice(targetIndex, 1); this.ui?.removed(targetIndex, 1); }
+          if (!hasText) { this.messages.splice(targetIndex, 1); this.ui?.removed(targetIndex, 1); }
           const ordinary = calls.filter(c => !c.stealth);
           if (ordinary.length && !calls.some(c => c.stealth)) {
             const invocations = ordinary.map(c => ({ id: c.id, name: c.name, parameters: JSON.stringify(c.args), result: c.result ?? 'Error: result unavailable', ...(c.images?.length ? { images: c.images } : {}), error: !!c.error, reasoning: step.reasoning, signature: step.signature, reasoningTokens: step.reasoningTokens }));
@@ -1394,6 +1518,8 @@ export class ChatSession {
           this.ui?.added(targetIndex);
           this.streaming = { index: targetIndex, swipe: swipeId, text: '', reasoning: '', steps: [], type, base: '' };
           await this.flush();
+          // the step is in the chat on disk: what the server kept of its answer is not needed any more
+          this.deps.replySaved?.(this);
         },
       });
       if (result.toolMode !== this.config.toolMode && this.config.toolMode === 'native') this.config.toolMode = result.toolMode;
@@ -1404,7 +1530,7 @@ export class ChatSession {
         final.extra ??= {};
         // An empty reply (stopped, or ended by a stealth tool) is hidden, unless it holds other swipes to go back to.
         if (!text && !final.extra.inline_image && (final.swipes?.length ?? 0) <= 1) { final.is_system = true; final.name = 'SillyTavern System'; }
-        final.extra.agent = { layout: 'conversation', usage: result.usage, lore: snapshot.plan.lore.activated.map(loreId) };
+        final.extra.agent = { layout: 'conversation', usage: result.usage, lore: replyLore() };
         final.gen_started = started; final.gen_finished = new Date().toISOString();
         syncSwipe(final);
       }
@@ -1414,7 +1540,7 @@ export class ChatSession {
         await this.events.emit(tavern_events.MESSAGE_RECEIVED, targetIndex, type);
         this.ui?.updated(targetIndex);
         await this.events.emit(tavern_events.CHARACTER_MESSAGE_RENDERED, targetIndex, type);
-      }
+      } else this.ui?.updated(targetIndex); // drawn while it streamed: now hidden, or what it holds
       await this.flush();
       return text;
     } catch (err) {
@@ -1422,7 +1548,8 @@ export class ChatSession {
       if (!aborted) this.lastError = (err as Error).message;
       // keep partial output when stopped; drop the empty placeholder on failure
       const s = this.streaming;
-      if (s && targetIndex >= 0) {
+      // a committed step was saved and received before its tools ran: it stays as it is
+      if (s && targetIndex >= 0 && !s.committed) {
         const target = this.messages[targetIndex];
         if (s.text.trim()) {
           target.mes = s.base + s.text;
@@ -1462,6 +1589,7 @@ export class ChatSession {
       this.ui?.generating(false);
       try {
         await this.flush();
+        if (!this.isolated) this.deps.replySaved?.(this);
         if (type !== 'quiet') await this.events.emit(tavern_events.GENERATION_ENDED, this.messages.length);
       } finally { finishOperation(); }
     }

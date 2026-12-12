@@ -28,7 +28,7 @@ Most options are switches that work as in SillyTavern. Some of the commonly used
 
 ## Backgrounds
 
-The Backgrounds panel shows the available backgrounds. Clicking one sets the background for all chats, and right-clicking locks it to the current chat; the button at the top unlocks the chat's background again. Fit chooses how the picture fills the window: Classic, Cover, Contain, Stretch or Center. Backgrounds can be pictures (png, jpg, webp, gif, bmp) or videos (mp4, webm), and they are the files in data/library/backgrounds.
+The Backgrounds panel shows the available backgrounds. Clicking one sets the background for all chats, and right-clicking locks it to the current chat; the button at the top unlocks the chat's background again. Fit chooses how the picture fills the window: Classic, Cover, Contain, Stretch or Center. Backgrounds can be pictures (png, jpg, webp, gif, bmp) or videos (mp4, webm), and they are the files in data/default-user/backgrounds. "Add Background" uploads files there and makes the last one the global background; the buttons on a background lock or unlock it for the chat, rename it (the extension stays) or delete it, a copy going to the backups.
 
 ## The welcome page
 

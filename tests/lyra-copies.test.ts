@@ -37,18 +37,18 @@ describe('search lines', () => {
 
 describe('copy paths', () => {
   it('keeps ordinary names and replaces what a file name cannot hold', () => {
-    expect(copyPathOf('worldbooks/道渊/人物/陆师弟.md')).toBe('tree/worldbooks/道渊/人物/陆师弟.md');
+    expect(copyPathOf('worldbooks/道渊/人物/陆师弟.md')).toBe('worldbooks/道渊/人物/陆师弟.md');
     expect(safeName('Who? <A>: "B"|*')).toBe('Who？ ＜A＞： ＂B＂｜＊');
     expect(safeName('ends.')).toBe('ends._');
     expect(safeName('NUL.txt')).toBe('NUL.txt_');
-    expect(treePathOf('tree/worldbooks/B/new.md')).toBe('worldbooks/B/new.md');
+    expect(treePathOf('worldbooks/B/new.md')).toBe('worldbooks/B/new.md');
   });
 
   it('gives names that would share a file their own', () => {
     expect(assignCopyPaths(['worldbooks/B/a.txt', 'worldbooks/B/A.txt', 'worldbooks/B/a?.txt', 'worldbooks/B/a？.txt'])).toEqual([
-      'tree/worldbooks/B/a.txt', 'tree/worldbooks/B/A~2.txt', 'tree/worldbooks/B/a？.txt', 'tree/worldbooks/B/a？~2.txt',
+      'worldbooks/B/a.txt', 'worldbooks/B/A~2.txt', 'worldbooks/B/a？.txt', 'worldbooks/B/a？~2.txt',
     ]);
-    expect(assignCopyPaths(['worldbooks/B/a.txt'], ['tree/worldbooks/B/A.txt'])).toEqual(['tree/worldbooks/B/a~2.txt']);
+    expect(assignCopyPaths(['worldbooks/B/a.txt'], ['worldbooks/B/A.txt'])).toEqual(['worldbooks/B/a~2.txt']);
   });
 });
 
@@ -57,35 +57,35 @@ describe('import plan', () => {
   const scope = 'worldbooks/B';
 
   it('writes what the copy changed, creates what it added and leaves the rest', () => {
-    const manifest = m({ 'tree/worldbooks/B/a.txt': ['worldbooks/B/a.txt', 'A'], 'tree/worldbooks/B/b.txt': ['worldbooks/B/b.txt', 'B'] });
+    const manifest = m({ 'worldbooks/B/a.txt': ['worldbooks/B/a.txt', 'A'], 'worldbooks/B/b.txt': ['worldbooks/B/b.txt', 'B'] });
     const plan = planImport(
-      [{ copy: 'tree/worldbooks/B/a.txt', text: 'A2' }, { copy: 'tree/worldbooks/B/b.txt', text: 'B' }, { copy: 'tree/worldbooks/B/dir/c.md', text: 'C' }],
+      [{ copy: 'worldbooks/B/a.txt', text: 'A2' }, { copy: 'worldbooks/B/b.txt', text: 'B' }, { copy: 'worldbooks/B/dir/c.md', text: 'C' }],
       [{ path: 'worldbooks/B/a.txt', text: 'A' }, { path: 'worldbooks/B/b.txt', text: 'B' }], manifest, scope);
     expect(plan.unchanged).toBe(1);
     expect(plan.steps).toEqual([
-      { kind: 'update', copy: 'tree/worldbooks/B/a.txt', path: 'worldbooks/B/a.txt', text: 'A2' },
-      { kind: 'create', copy: 'tree/worldbooks/B/dir/c.md', path: 'worldbooks/B/dir/c.md', text: 'C' },
+      { kind: 'update', copy: 'worldbooks/B/a.txt', path: 'worldbooks/B/a.txt', text: 'A2' },
+      { kind: 'create', copy: 'worldbooks/B/dir/c.md', path: 'worldbooks/B/dir/c.md', text: 'C' },
     ]);
   });
 
   it('maps a changed name back through the manifest', () => {
-    const manifest = m({ 'tree/worldbooks/B/a？.txt': ['worldbooks/B/a?.txt', 'A'] });
-    const plan = planImport([{ copy: 'tree/worldbooks/B/a？.txt', text: 'A2' }], [{ path: 'worldbooks/B/a?.txt', text: 'A' }], manifest, scope);
-    expect(plan.steps).toEqual([{ kind: 'update', copy: 'tree/worldbooks/B/a？.txt', path: 'worldbooks/B/a?.txt', text: 'A2' }]);
+    const manifest = m({ 'worldbooks/B/a？.txt': ['worldbooks/B/a?.txt', 'A'] });
+    const plan = planImport([{ copy: 'worldbooks/B/a？.txt', text: 'A2' }], [{ path: 'worldbooks/B/a?.txt', text: 'A' }], manifest, scope);
+    expect(plan.steps).toEqual([{ kind: 'update', copy: 'worldbooks/B/a？.txt', path: 'worldbooks/B/a?.txt', text: 'A2' }]);
   });
 
   it('puts a new file in a renamed folder under the folder\'s real name, and takes its own name as written', () => {
-    const manifest = m({ 'tree/worldbooks/B/D1｜/x.md': ['worldbooks/B/D1|/x.md', 'X'] });
+    const manifest = m({ 'worldbooks/B/D1｜/x.md': ['worldbooks/B/D1|/x.md', 'X'] });
     const plan = planImport(
-      [{ copy: 'tree/worldbooks/B/D1｜/新：条目.md', text: 'N' }, { copy: 'tree/worldbooks/B/D1｜/sub/y.md', text: 'Y' }, { copy: 'tree/worldbooks/B/D2｜/z.md', text: 'Z' }],
-      [{ path: 'worldbooks/B/D1|/x.md', text: 'X' }], manifest, scope, false, ['tree/worldbooks/B/D1｜/x.md']);
+      [{ copy: 'worldbooks/B/D1｜/新：条目.md', text: 'N' }, { copy: 'worldbooks/B/D1｜/sub/y.md', text: 'Y' }, { copy: 'worldbooks/B/D2｜/z.md', text: 'Z' }],
+      [{ path: 'worldbooks/B/D1|/x.md', text: 'X' }], manifest, scope, false, ['worldbooks/B/D1｜/x.md']);
     expect(plan.steps.map(s => s.path)).toEqual(['worldbooks/B/D1|/新：条目.md', 'worldbooks/B/D1|/sub/y.md', 'worldbooks/B/D2｜/z.md']);
   });
 
   it('does not write over what changed in myTavern since the export', () => {
-    const manifest = m({ 'tree/worldbooks/B/a.txt': ['worldbooks/B/a.txt', 'A'], 'tree/worldbooks/B/b.txt': ['worldbooks/B/b.txt', 'B'], 'tree/worldbooks/B/c.txt': ['worldbooks/B/c.txt', 'C'] });
+    const manifest = m({ 'worldbooks/B/a.txt': ['worldbooks/B/a.txt', 'A'], 'worldbooks/B/b.txt': ['worldbooks/B/b.txt', 'B'], 'worldbooks/B/c.txt': ['worldbooks/B/c.txt', 'C'] });
     const plan = planImport(
-      [{ copy: 'tree/worldbooks/B/a.txt', text: 'mine' }, { copy: 'tree/worldbooks/B/b.txt', text: 'mine' }, { copy: 'tree/worldbooks/B/c.txt', text: 'same' }, { copy: 'tree/worldbooks/B/d.txt', text: 'new' }],
+      [{ copy: 'worldbooks/B/a.txt', text: 'mine' }, { copy: 'worldbooks/B/b.txt', text: 'mine' }, { copy: 'worldbooks/B/c.txt', text: 'same' }, { copy: 'worldbooks/B/d.txt', text: 'new' }],
       [{ path: 'worldbooks/B/a.txt', text: 'theirs' }, { path: 'worldbooks/B/c.txt', text: 'same' }, { path: 'worldbooks/B/d.txt', text: 'there already' }], manifest, scope);
     expect(plan.steps.map(s => [s.kind, s.path, (s as { why?: string }).why])).toEqual([
       ['conflict', 'worldbooks/B/a.txt', 'changed in myTavern since the export'],
@@ -94,21 +94,21 @@ describe('import plan', () => {
     ]);
     // both sides made the same change: nothing to write, and the manifest follows
     expect(plan.unchanged).toBe(1);
-    expect(plan.adopt).toEqual({ 'tree/worldbooks/B/c.txt': { path: 'worldbooks/B/c.txt', hash: hashText('same') } });
+    expect(plan.adopt).toEqual({ 'worldbooks/B/c.txt': { path: 'worldbooks/B/c.txt', hash: hashText('same') } });
   });
 
   it('fills a file that is empty in myTavern without calling it a conflict', () => {
-    const plan = planImport([{ copy: 'tree/characters/C/description.txt', text: 'text' }], [{ path: 'characters/C/description.txt', text: '' }], {}, 'characters/C');
+    const plan = planImport([{ copy: 'characters/C/description.txt', text: 'text' }], [{ path: 'characters/C/description.txt', text: '' }], {}, 'characters/C');
     expect(plan.steps.map(s => s.kind)).toEqual(['update']);
   });
 
   it('reports copies that are gone, and deletes them only when asked and unchanged in myTavern', () => {
     const manifest = m({
-      'tree/worldbooks/B/a.txt': ['worldbooks/B/a.txt', 'A'], 'tree/worldbooks/B/b.txt': ['worldbooks/B/b.txt', 'B'],
-      'tree/worldbooks/B/kept.txt': ['worldbooks/B/kept.txt', 'K'], 'tree/worldbooks/Other/x.txt': ['worldbooks/Other/x.txt', 'X'],
+      'worldbooks/B/a.txt': ['worldbooks/B/a.txt', 'A'], 'worldbooks/B/b.txt': ['worldbooks/B/b.txt', 'B'],
+      'worldbooks/B/kept.txt': ['worldbooks/B/kept.txt', 'K'], 'worldbooks/Other/x.txt': ['worldbooks/Other/x.txt', 'X'],
     });
     const tree = [{ path: 'worldbooks/B/a.txt', text: 'A' }, { path: 'worldbooks/B/b.txt', text: 'changed' }, { path: 'worldbooks/B/kept.txt', text: 'K' }];
-    expect(planImport([], tree, manifest, scope, false, ['tree/worldbooks/B/kept.txt'])).toMatchObject({ unchanged: 1, steps: [{ kind: 'missing', path: 'worldbooks/B/a.txt' }, { kind: 'missing', path: 'worldbooks/B/b.txt' }] });
-    expect(planImport([], tree, manifest, scope, true, ['tree/worldbooks/B/kept.txt']).steps.map(s => [s.kind, s.path])).toEqual([['delete', 'worldbooks/B/a.txt'], ['conflict', 'worldbooks/B/b.txt']]);
+    expect(planImport([], tree, manifest, scope, false, ['worldbooks/B/kept.txt'])).toMatchObject({ unchanged: 1, steps: [{ kind: 'missing', path: 'worldbooks/B/a.txt' }, { kind: 'missing', path: 'worldbooks/B/b.txt' }] });
+    expect(planImport([], tree, manifest, scope, true, ['worldbooks/B/kept.txt']).steps.map(s => [s.kind, s.path])).toEqual([['delete', 'worldbooks/B/a.txt'], ['conflict', 'worldbooks/B/b.txt']]);
   });
 });

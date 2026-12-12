@@ -11,7 +11,7 @@ const { prepareFixture } = await import('./prepare.ts');
 const { stDir, appDir } = await prepareFixture('data/browser-st-parity');
 // a second lorebook to move entries into
 fs.writeFileSync(path.join(stDir, 'worlds', 'OtherWorld.json'), JSON.stringify({ entries: { 0: { uid: 0, key: ['x'], content: 'OTHER', displayIndex: 3 } } }));
-fs.rmSync(path.join(appDir, 'settings.json'), { force: true });
+fs.rmSync(path.join(appDir, 'default-user', 'settings.json'), { force: true });
 
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -25,7 +25,7 @@ try {
     child.once('exit', code => reject(Error('server exited ' + code)));
     child.stdout.on('data', b => { const m = String(b).match(/server on (http:\/\/[^\s]+)/); if (m) { clearTimeout(timer); resolve(m[1]); } });
   });
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default' }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', presetName: 'Default' }) });
   const executablePath = process.env.BROWSER_EXECUTABLE || ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium'].find(p => fs.existsSync(p));
   assert(executablePath, 'A Chromium browser is required');
   browser = await chromium.launch({ executablePath, headless: true });
@@ -211,7 +211,7 @@ try {
   let saved;
   for (let i = 0; i < 40 && saved?.accountStorage?.ParityKey !== '42'; i++) {
     await new Promise(res => setTimeout(res, 250));
-    saved = JSON.parse(fs.readFileSync(path.join(appDir, 'settings.json'), 'utf8'));
+    saved = JSON.parse(fs.readFileSync(path.join(appDir, 'default-user', 'settings.json'), 'utf8'));
   }
   assert.equal(saved?.accountStorage?.ParityKey, '42');
   console.log('PASS ST parity exports: macros, world info scans, prompt collection, account storage, itemized prompts, branches, abort, STscript classes');

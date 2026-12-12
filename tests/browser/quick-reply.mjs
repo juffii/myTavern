@@ -16,7 +16,7 @@ const fixture = fs.mkdtempSync(path.resolve('data/browser-qr-'));
 const stDir = path.join(fixture, 'st');
 const data = new STData(stDir);
 // quick reply sets are myTavern's own; the character and preset come from SillyTavern's directory
-const library = new Library(path.join(fixture, 'app', 'library'), undefined, stDir);
+const library = new Library(path.join(fixture, 'app', 'default-user'), undefined, stDir);
 await data.createCharacter(normalizeCard({ name: 'QRTest', first_mes: 'Hello.' }, 'QRTest.png'));
 await data.savePreset('Default', { prompts: [
   { identifier: 'script_a', name: 'Shared', content: 'Alpha', role: 'system' },
@@ -47,7 +47,7 @@ try {
   const bootstrap = await fetch(`${url}/api/bootstrap`).then(r => r.json());
   assert.equal(path.resolve(bootstrap.st.dir), stDir);
   await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-    activeProfile: 'mock', permissionMode: 'allow', presetName: 'Default', extensionSettings: { variables: { global: {} }, quickReplyV2: {
+    activeProfile: 'mock', presetName: 'Default', extensionSettings: { variables: { global: {} }, quickReplyV2: {
       isEnabled: true, isCombined: false, showPopoutButton: true, isPopout: false,
       config: { setList: [{ set: 'Main', isVisible: true }, { set: 'Auto', isVisible: false }] }, characterConfigs: {},
     } },

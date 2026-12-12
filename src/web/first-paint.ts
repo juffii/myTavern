@@ -12,6 +12,23 @@ export function finishStartup(): void {
   early()?.done();
 }
 
+/**
+ * The extensions' files the last startup loaded (the server's list, from the bootstrap), asked for at once:
+ * a browser opening the app for the first time has no list of its own for index.html to start them with.
+ * Preloads only download; the extensions run when the app loads them.
+ */
+export function preloadModules(paths: readonly string[] = []): void {
+  const have = new Set([...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"], link[rel="preload"][as="style"]')].map(link => new URL(link.href).pathname));
+  for (const path of paths) {
+    if (have.has(path) || !/^\/(lib\.js|script\.js|scripts\/[^?#]+\.(m?js|css))$/.test(path)) continue;
+    const link = document.createElement('link');
+    if (path.endsWith('.css')) Object.assign(link, { rel: 'preload', as: 'style' });
+    else link.rel = 'modulepreload';
+    link.href = path;
+    document.head.appendChild(link);
+  }
+}
+
 let touched = false;
 
 /** Keeps the page and scripts on this device, and moves to a new build unless the user is already at work. */

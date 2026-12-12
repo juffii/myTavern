@@ -5,7 +5,7 @@
  * Manager) and its context manager. They are always present and stand in for the extensions they
  * port: an installed copy of one of those is never loaded.
  *
- * Third-party: extensions installed in myTavern's own folder (data/extensions, independent of
+ * Third-party: extensions installed in myTavern's own folder (data/default-user/extensions, independent of
  * SillyTavern's), installed, updated and deleted from Git like in ST. Each loads from its
  * manifest.json at startup, in `loading_order`, unless disabled or its requirements are not met; a
  * newly installed one loads right away. Its ST imports are served by myTavern (st-modules.ts). Like
@@ -17,8 +17,9 @@ import { st, extensionSettings } from './state';
 import { eventSource, event_types } from './bus';
 import { api } from '../api';
 import { addLocaleData, currentLanguage } from '../i18n';
-import { planExtensions, sameExtension, type ExtensionEntry, type ExtensionVersion, type PlanState } from '@core/st/extensions';
+import { extensionsToAutoUpdate, planExtensions, sameExtension, type ExtensionEntry, type ExtensionVersion, type PlanState } from '@core/st/extensions';
 import { t } from '../i18n';
+import { isAdminUser } from '../account';
 
 export interface BuiltinExtension {
   /** SillyTavern's internal name of the extension this ports (`third-party/<folder>` or `<folder>`) */
@@ -174,6 +175,25 @@ function plan(entries: ExtensionEntry[], disabled: string[]): ExtensionRecord[] 
     .map(({ state, reason, ...entry }) => ({ ...entry, status: state === 'load' ? 'loading' : state, ...(reason ? { error: reason } : {}) }));
 }
 
+/**
+ * ST autoUpdateExtensions(false): the extensions given are pulled from Git together, a minute at most each,
+ * under ST's banner. Whether any of them changed.
+ */
+async function autoUpdateExtensions(candidates: ExtensionRecord[]): Promise<boolean> {
+  const toastr = (window as any).toastr;
+  const banner = toastr?.info(t('Auto-updating extensions. This may take several minutes.'), t('Please wait...'), { timeOut: 10000, extendedTimeOut: 10000 });
+  const results = await Promise.allSettled(candidates.map(r => Promise.race([
+    api.updateExtension(r.folder),
+    timeout(60_000).then(() => { throw new Error(`${r.folder}: the update timed out`); }),
+  ])));
+  for (const result of results) if (result.status === 'rejected') console.warn('[extensions] auto-update failed', result.reason);
+  toastr?.clear(banner);
+  return results.some(result => result.status === 'fulfilled' && !result.value.isUpToDate);
+}
+
+/** The app's own page (not a tool's tab), which keeps the settings. */
+const mainPage = (): boolean => !new URLSearchParams(location.search).has('mytavern-tab');
+
 /** Discover and activate third-party extensions (once, at startup, as ST's loadExtensionSettings). */
 export function loadExtensions(): Promise<void> {
   return (discovered ??= (async () => {
@@ -189,8 +209,24 @@ export function loadExtensions(): Promise<void> {
     } catch (err) {
       console.error('[extensions] discovery failed', err);
     }
-    records = plan(entries, loadedDisabled ?? extensionSettings().disabledExtensions ?? []);
+    const disabled = () => loadedDisabled ?? extensionSettings().disabledExtensions ?? [];
+    records = plan(entries, disabled());
     changed();
+    // ST: after an update of ST (here, of the SillyTavern version myTavern follows) and with config.json's
+    // extensions.autoUpdate on, the extensions not disabled whose manifest asks for it (auto_update) are
+    // updated before they load, so the page runs the new code at once
+    if (mainPage() && !safeMode() && st.settings && st.settings.currentVersion !== clientVersion) {
+      // ST skips the global extensions for a user who is not an admin: the server would refuse their update
+      const candidates = extensionsToAutoUpdate(records, { enabled: !!st.boot?.enableExtensionsAutoUpdate, lastVersion: st.settings.currentVersion, version: clientVersion })
+        .filter(r => !r.global || isAdminUser());
+      if (candidates.length && await autoUpdateExtensions(candidates)) {
+        entries = await api.extensions().catch(() => entries);
+        records = plan(entries, disabled());
+        changed();
+      }
+      // not awaited: the extensions need not wait for the save
+      void st.saveSettings({ currentVersion: clientVersion });
+    }
     for (const record of records) {
       if (record.status !== 'loading') continue;
       await activate(record);
@@ -210,9 +246,9 @@ export function generationInterceptors(): Array<(chat: any[], contextSize: numbe
 
 // ---- installing, updating, deleting (ST's extension manager) ----------------------------------------
 
-/** ST installExtension: clone from Git, then activate the new extension right away. */
-export async function installExtension(url: string, branch = ''): Promise<ExtensionRecord> {
-  const entry = await api.installExtension(url, branch);
+/** ST installExtension: clone from Git, then activate the new extension right away. `global`: for every user (admins). */
+export async function installExtension(url: string, branch = '', global = false): Promise<ExtensionRecord> {
+  const entry = await api.installExtension(url, branch, global);
   await (discovered ?? Promise.resolve());
   const record = plan([...records.filter(r => r.name !== entry.name), entry], extensionSettings().disabledExtensions ?? []).find(r => r.name === entry.name)!;
   records = [...records.filter(r => r.name !== entry.name), record];
@@ -263,7 +299,7 @@ export const extensionApi = {
   clientVersion: () => agent,
   /** ST extensionNames: everything usable here, built-ins under ST's names */
   names: (): string[] => [...BUILTIN_EXTENSIONS.map(b => b.name), ...availableRecords().map(r => r.name)],
-  types: (): Record<string, string> => Object.fromEntries([...BUILTIN_EXTENSIONS.map(b => [b.name, 'system']), ...availableRecords().map(r => [r.name, 'local'])]),
+  types: (): Record<string, string> => Object.fromEntries([...BUILTIN_EXTENSIONS.map(b => [b.name, 'system']), ...availableRecords().map(r => [r.name, r.global ? 'global' : 'local'])]),
   find: (name: string): { name: string; enabled: boolean } | null => {
     const found = builtinExtension(name)?.name ?? availableRecords().find(r => sameExtension(r.name, name))?.name;
     return found ? { name: found, enabled: extensionConfigured(found) } : null;

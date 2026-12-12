@@ -35,10 +35,36 @@ page.on('response', async r => { if (r.status() >= 400) console.log('HTTP:', r.u
 try {
   const bootstrap = await fetch(`${url}/api/bootstrap`).then(r => r.json());
   assert.equal(path.resolve(bootstrap.st.dir), stDir, 'Refusing to modify non-fixture data');
+  // the page's script as the build compressed it: brotli for a browser that takes it, gzip otherwise, the same text either way
+  const entry = /src="(\/mt-assets\/index-[^"]+\.js)"/.exec(await fetch(url).then(r => r.text()))?.[1];
+  assert(entry, 'the page names its script');
+  const webDir = path.resolve(process.env.MYTAVERN_WEB_DIR || 'dist/web');
+  const encodings = [];
+  const texts = [];
+  for (const accept of ['br', 'gzip', 'identity']) {
+    const res = await fetch(url + entry, { headers: { 'Accept-Encoding': accept } });
+    encodings.push(res.headers.get('content-encoding') ?? 'none');
+    assert.equal(res.headers.get('cache-control'), 'max-age=31536000, immutable');
+    assert.match(res.headers.get('content-type'), /javascript/);
+    texts.push(await res.text());
+  }
+  // a build made before the build compressed its files has none beside them: the server compresses as it sends
+  assert.deepEqual(encodings, [fs.existsSync(path.join(webDir, entry + '.br')) ? 'br' : 'gzip', 'gzip', 'none']);
+  assert(texts[0].length > 100000 && texts[0] === texts[1] && texts[1] === texts[2], 'the same script in every encoding');
+  // a persona picture at ST's URL, whose folder name has a space: the image, not the app's page
+  const avatarDir = path.join(appDir, 'default-user', 'User Avatars');
+  fs.mkdirSync(avatarDir, { recursive: true });
+  fs.writeFileSync(path.join(avatarDir, 'smoke avatar.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+  for (const address of ['/User%20Avatars/smoke%20avatar.png', '/User Avatars/smoke avatar.png']) {
+    const res = await fetch(url + address);
+    assert.equal(res.status, 200, address);
+    assert.match(res.headers.get('content-type'), /^image\/png/, address);
+  }
+  assert.equal((await fetch(`${url}/User%20Avatars/missing.png`)).status, 404);
   // no background compression: its job writes ids and state into the chat while later checks expect it unchanged
   const settings = await fetch(`${url}/api/settings`).then(r => r.json());
   const extensionSettings = { ...(settings.extensionSettings ?? {}), context_manager: { ...settings.extensionSettings?.context_manager, compression: { enabled: false } } };
-  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', permissionMode: 'allow', extensionSettings }) });
+  await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', extensionSettings }) });
   await page.goto(url);
   await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
   const tokenizerResult = await page.evaluate(async () => {

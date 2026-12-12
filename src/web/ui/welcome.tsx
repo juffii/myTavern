@@ -32,6 +32,9 @@ export function welcomeAssistant(): string {
   }
 }
 
+/** The list as last read: the panel shows it at once when a chat is closed, and the server's answer replaces it. */
+let lastRecent: RecentChat[] | null = null;
+
 const pinKey = (c: { avatar: string; file: string }) => `char_${c.avatar}_${c.file}`;
 
 function formatSize(bytes: number): string {
@@ -113,7 +116,8 @@ function WelcomePanel() {
   const [pins, setPins] = useLocalStorage<Record<string, { avatar: string; file: string }>>('mytavern:pinnedChats', {});
   const [recentHidden, setRecentHidden] = useLocalStorage('mytavern:welcomeRecentHidden', false);
   const [expanded, setExpanded] = useState(false);
-  const [chats, setChats] = useState<RecentChat[]>([]);
+  // null until the first answer: "No recent chats" is something the server said, not what shows while it is asked
+  const [chats, setChats] = useState<RecentChat[] | null>(lastRecent);
   const [tick, setTick] = useState(0);
   const reload = () => setTick(x => x + 1);
 
@@ -121,8 +125,11 @@ function WelcomePanel() {
     let alive = true;
     void api
       .recentChats(settings.maxDisplayed)
-      .then(list => alive && setChats(list))
-      .catch(() => alive && setChats([]));
+      .then(list => {
+        lastRecent = list;
+        if (alive) setChats(list);
+      })
+      .catch(() => alive && setChats(shown => shown ?? []));
     return () => {
       alive = false;
     };
@@ -130,7 +137,7 @@ function WelcomePanel() {
 
   const names = useMemo(() => new Map(characters.map(c => [c.avatar, c.name])), [characters]);
   const list = useMemo(() => {
-    const all = chats.filter(c => names.has(c.avatar));
+    const all = (chats ?? []).filter(c => names.has(c.avatar));
     const pinned = all.filter(c => pinKey(c) in pins);
     const rest = all.filter(c => !(pinKey(c) in pins));
     return [...pinned, ...rest].slice(0, Math.max(settings.maxDisplayed, pinned.length));
@@ -210,7 +217,7 @@ function WelcomePanel() {
       </div>
       <div className="welcomeRecent">
         <div className="recentChatList">
-          {!list.length ? (
+          {chats && !list.length ? (
             <div className="noRecentChat">
               <i className="fa-solid fa-comment-dots"></i>
               <span>{t('No recent chats')}</span>

@@ -31,7 +31,7 @@ const HOOK = `(() => {
   };
 })();`;
 // the hook runs as a third-party extension, as it would in SillyTavern
-const hookDir = path.join(appDir, 'extensions', 'HookExt');
+const hookDir = path.join(appDir, 'default-user', 'extensions', 'HookExt');
 fs.mkdirSync(hookDir, { recursive: true });
 fs.writeFileSync(path.join(hookDir, 'manifest.json'), JSON.stringify({ display_name: 'Test hook', js: 'index.js' }));
 fs.writeFileSync(path.join(hookDir, 'index.js'), HOOK);
@@ -66,8 +66,8 @@ fake.listen(0, '127.0.0.1');
 await once(fake, 'listening');
 const fakePort = fake.address().port;
 
-fs.writeFileSync(path.join(appDir, 'settings.json'), JSON.stringify({
-  version: 2, connectionUiVersion: 2, autoConnect: false, permissionMode: 'allow',
+fs.writeFileSync(path.join(appDir, 'default-user', 'settings.json'), JSON.stringify({
+  version: 2, connectionUiVersion: 2, autoConnect: false, 
   activeProfile: 'fixture', presetName: 'Fixture', trustedScripts: ['WireTest.png'],
   profiles: [{ id: 'fixture', name: 'Fixture', provider: 'openai', source: 'custom', baseUrl: `http://127.0.0.1:${fakePort}/v1`, model: 'fake' }],
 }));

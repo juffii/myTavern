@@ -13,7 +13,8 @@ const stDir = path.join(fixture, 'st'), appDir = path.join(fixture, 'app');
 fs.mkdirSync(appDir);
 const data = new STData(stDir);
 await data.createCharacter(normalizeCard({ name: 'CacheTest', first_mes: 'Hello.' }, 'CacheTest.png'));
-fs.writeFileSync(path.join(appDir, 'settings.json'), JSON.stringify({ version: 2, connectionUiVersion: 2, autoConnect: false, activeProfile: 'fixture', profiles: [
+fs.mkdirSync(path.join(appDir, 'default-user'), { recursive: true });
+fs.writeFileSync(path.join(appDir, 'default-user', 'settings.json'), JSON.stringify({ version: 2, connectionUiVersion: 2, autoConnect: false, activeProfile: 'fixture', profiles: [
   { id: 'fixture', name: 'Fixture', provider: 'openai', source: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.6', toolMode: 'native' },
 ] }));
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
@@ -53,7 +54,7 @@ try {
   await open();
   const panel = page.locator('.mt-cache-view');
   assert((await panel.innerText()).includes('30 min'));
-  const modeSaved = page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() === 'PATCH' && response.request().postDataJSON()?.profiles?.some(p => p.id === 'fixture' && p.cacheMode === 'explicit'));
+  const modeSaved = page.waitForResponse(response => /\/api\/settings(\/changes)?(\?|$)/.test(response.url()) && response.request().method() === 'PATCH' && !!response.request().postData()?.includes('explicit'));
   await page.getByLabel('Cache mode', { exact: true }).selectOption('explicit');
   assert((await modeSaved).ok());
   await page.waitForFunction(() => [...document.querySelectorAll('.mt-cache-conns .mt-cache-row')].some(r => r.textContent.includes('Fixture') && r.textContent.includes('Explicit breakpoints')));

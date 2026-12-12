@@ -205,8 +205,8 @@ export interface CharacterSummary {
   data_size?: number;
   /** total size of the character's chats (ST chat_size) */
   chat_size?: number;
-  /** the whole card (ST loads every card in full) */
-  card?: Character;
+  /** the card's main world book (ST keeps data.extensions.world on shallow characters) */
+  world?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +359,8 @@ export interface ChatSummary {
   lastMessage: string;
   lastDate: number;
   size: number;
+  /** the chat's working directory (chat_metadata.mytavern_cwd), when it has one */
+  cwd?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +378,7 @@ export interface AgentToolCall {
   status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
   /** what the call changed in world books, presets, cards and the chat's variables, kept to undo it */
   changes?: ResourceChange[];
-  /** what the user was asked to allow while it ran, with the answers (core/agent/permissions.ts) */
+  /** what the user was asked to allow while it ran, with the answers (web/st/permissions.ts) */
   access?: AccessRecord[];
   /** what the app tells the model along with the call's result: parts of a write the user did not apply */
   notes?: string[];
@@ -387,10 +389,11 @@ export interface AgentToolCall {
 /**
  * What the AI's tool calls are asked about (core/agent/permissions.ts): world books, presets and
  * character cards by name (a card without one: creating new cards), slash commands by name, the
- * messages of the chat (name ''), commands on this computer (shell, name ''), and the web: a site's pages
- * by its host name, searching by name ''.
+ * messages of the chat (name ''), commands on this computer (shell, name ''), the web: a site's pages
+ * by its host name, searching by name ''; and files on this computer by folder (an absolute slash path:
+ * what is allowed for a folder is allowed for everything under it).
  */
-export type PermissionKind = 'world' | 'preset' | 'character' | 'command' | 'messages' | 'shell' | 'web' | 'plugin';
+export type PermissionKind = 'world' | 'preset' | 'character' | 'command' | 'messages' | 'shell' | 'web' | 'plugin' | 'files';
 /** read / write (changing, creating, renaming, deleting; reading included) books, presets and cards; write / delete messages; run commands */
 export type PermissionAccess = 'read' | 'write' | 'delete' | 'run';
 export interface PermissionTarget {

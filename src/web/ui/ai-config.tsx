@@ -17,7 +17,7 @@ import { eventSource, event_types } from '../st/bus';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from '../st/popup';
 import { download, getFileText, pickFile, uuidv4 } from '../st/util';
 import { api, type OpenRouterModel, type Profile } from '../api';
-import { DEFAULT_BIAS_PRESET, DEFAULT_BIAS_PRESETS, TOOL_REASONING_MODES, sourceOf, type BiasEntry } from '@core/llm/connections';
+import { DEFAULT_BIAS_PRESET, DEFAULT_BIAS_PRESETS, sourceOf, type BiasEntry } from '@core/llm/connections';
 import { t } from '../i18n';
 import { activeProfile, applyLiveEdits, notify, saveSettings, selectPreset, refreshSession } from '../store';
 import { Range, Select2, useVersion } from './kit';
@@ -1356,27 +1356,6 @@ export function AIConfigPanel() {
                 <StepLimit label={<small>{t('Tool Call Recurse Limit')}</small>} title={t('Maximum number of tool call recursion steps per generation.')} />
               </div>
             </div>
-            {shownFor('openrouter,custom,claude') ? (
-              <div className="range-block">
-                <div className="flex-container oneline-dropdown">
-                  <label htmlFor="tool_reasoning_mode">{t('Interleaved Thinking')}</label>
-                  <select id="tool_reasoning_mode" value={TOOL_REASONING_MODES.includes(p.tool_reasoning_mode as any) ? String(p.tool_reasoning_mode) : 'since_last_user'} onChange={e => set('tool_reasoning_mode')(e.target.value)}>
-                    <option value="since_last_user">{t('Since Last User Message')}</option>
-                    <option value="active_chain">{t('Active Tool Chain')}</option>
-                    <option value="disabled">{t('Disabled')}</option>
-                    <option value="all">{t('All Messages')}</option>
-                  </select>
-                </div>
-                <div className="toggle-description justifyLeft">
-                  <span>{t('openrouter_interleaved_thinking_hint', 'Send previous assistant-turn reasoning with tool call requests to preserve interleaved thinking context.')}</span>
-                </div>
-                {p.tool_reasoning_mode === 'all' ? (
-                  <div className="toggle-description justifyLeft">
-                    <span>{t('All Messages: every earlier reply sends its own reasoning back too. Newer Claude models (Fable 5.1, Opus, Sonnet and Haiku 5.5) take a thinking block only while everything before it is unchanged; world info, notes and prompts inserted at a depth change that every turn, which can get the request rejected.')}</span>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
             {!hiddenFor('deepseek') ? <div className="range-block">
               <label className="checkbox_label widthFreeExpand" htmlFor="openai_media_inlining">
                 <input id="openai_media_inlining" type="checkbox" checked={(p.media_inlining ?? p.image_inlining ?? true) !== false} onChange={e => set('media_inlining')(e.target.checked)} />

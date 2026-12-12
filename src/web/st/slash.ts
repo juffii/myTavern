@@ -29,6 +29,7 @@ import { extensionEnabled } from './extensions';
 import { ScriptExecutionController, ScriptStopped, type ScriptFrame, type ScriptLocation } from '@core/slash-debug';
 import { t } from '../i18n';
 import { checkAccess } from '../api';
+import { STSCRIPT_APP } from './apps';
 
 // ---- parsing -------------------------------------------------------------------------------
 
@@ -1405,9 +1406,27 @@ register(['tools-register', 'tool-register'], async (ctx, cmd) => {
     shouldRegister: cmd.named.shouldRegister ? async () => /^(true|1)$/i.test(toStr(await ctx.run(cmd.named.shouldRegister))) : undefined,
     formatMessage: cmd.named.formatMessage ? async args => toStr(await ctx.run(cmd.named.formatMessage, scopeArgs(args))) : undefined,
     stealth: /^(true|1)$/i.test(ctx.arg(cmd, 'stealth', 'false')),
-  });
+  }, STSCRIPT_APP);
   return '';
 });
+// myTavern: a folder for the open chat's AI tools, as Claude Code's /add-dir (ui/folders.tsx)
+register('add-dir', async (ctx, cmd) => {
+  const { addFolder, pickFolder } = await import('../ui/folders');
+  const { t } = await import('../i18n');
+  const dir = ctx.text(cmd).trim() || await pickFolder({ title: t('Add a folder to this chat'), action: t('Add this folder') });
+  if (dir) await addFolder(dir);
+  return '';
+}, { helpString: 'Adds a folder of this computer to the open chat, as Claude Code\'s /add-dir: AI tools read its files without asking and may work there as in the working directory. Without a path, a folder picker opens.' });
+// myTavern: the preview window (st/preview.ts)
+register('preview', async (ctx, cmd) => {
+  const { openPreview, preview } = await import('./preview');
+  const { chatFolders } = await import('./files');
+  const target = ctx.text(cmd).trim() || chatFolders().cwd;
+  if (!target) throw new Error('/preview needs a folder, a port or a URL of this computer: the chat has no working directory');
+  if (target === 'close') preview.close();
+  else await openPreview(target);
+  return '';
+}, { helpString: 'Shows a page in the preview window: a folder or file of this computer (absolute path), a port (5173) or a URL of this computer (http://localhost:5173/). Without one, the working directory of the chat. /preview close closes the window.' });
 register(['tools-unregister', 'tool-unregister'], async (ctx, cmd) => {
   const { functionTools } = await import('./context'); functionTools.unregisterFunctionTool(ctx.arg(cmd, 'name') || ctx.text(cmd)); return '';
 });

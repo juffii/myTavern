@@ -26,4 +26,4 @@ A preset can carry its own regexes (the preset scope in Extensions/Regex.md) and
 
 ## Storage
 
-Presets are JSON files in data/library/OpenAI Settings. SillyTavern's presets are read from its own folder; changing one in myTavern saves a copy in myTavern's library.
+Presets are JSON files in data/default-user/OpenAI Settings. SillyTavern's presets are read from its own folder; changing one in myTavern saves a copy in myTavern's library.

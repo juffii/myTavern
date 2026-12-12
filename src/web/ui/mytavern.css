@@ -181,6 +181,7 @@ body.mt-delete-mode #chat .mes.selected {
   font-weight: 400;
 }
 .mes[data-mt-render='lines'].mt_round .mes_reasoning_header:hover,
+.mes[data-mt-render='lines'].mt_round .mes_reasoning_summary:focus-visible .mes_reasoning_header,
 .mes[data-mt-render='lines'].mt_round .mes_reasoning_details[open] .mes_reasoning_header {
   color: var(--SmartThemeBodyColor);
 }
@@ -275,8 +276,15 @@ body.mt-delete-mode #chat .mes.selected {
   color: var(--mt-muted);
 }
 .mt_cc_thinking > summary:hover,
+.mt_cc_thinking > summary:focus-visible,
 .mt_cc_thinking[open] > summary {
   color: var(--SmartThemeBodyColor);
+}
+/* a thinking line has no box of its own: keyboard focus brightens it, as hovering does, rather than drawing
+   the browser's focus ring around a bare line */
+.mt_cc_thinking > summary:focus-visible,
+.mes[data-mt-render='lines'].mt_round .mes_reasoning_summary:focus-visible {
+  outline: none;
 }
 .mt_cc_reasoning {
   margin-top: 0.3em;
@@ -308,7 +316,16 @@ body.mt-delete-mode #chat .mes.selected {
   letter-spacing: 0.05em;
   color: var(--mt-muted);
 }
-.mt_cc .mt_cc_row pre {
+/*
+ * A tool call's text is shown in a .mt-pre, not a <pre>: Tavern Helper runs any <pre> of a message that
+ * holds an HTML page (html>, <head>, <body) as that page, and a tool writing a web page would run it here.
+ */
+.mt-pre {
+  display: block;
+  white-space: pre-wrap;
+  font-family: var(--monoFontFamily, monospace);
+}
+.mt_cc .mt_cc_row .mt-pre {
   margin: 0;
   padding: 0.4em 0.8em 0.4em 0;
   border: none;
@@ -319,33 +336,33 @@ body.mt-delete-mode #chat .mes.selected {
   text-align: initial;
   font: inherit;
 }
-.mt_cc .mt_cc_out pre {
+.mt_cc .mt_cc_out .mt-pre {
   margin: 0.35em 0.4em 0.35em 0;
   padding: 0.3em 0.6em;
   border-radius: 4px;
   background-color: var(--mt-fill);
   color: color-mix(in srgb, var(--SmartThemeBodyColor) 62%, transparent);
 }
-.mt_cc_item[data-status='failed'] .mt_cc_out pre {
+.mt_cc_item[data-status='failed'] .mt_cc_out .mt-pre {
   color: var(--mt-red);
 }
 /* long text: a few lines with a fade, the whole of it once opened */
-.mt_cc_in[data-long] pre { max-height: calc(1.55em * 3 + 0.8em); }
-.mt_cc_out[data-long] pre { max-height: calc(1.55em * 4 + 0.6em); }
+.mt_cc_in[data-long] .mt-pre { max-height: calc(1.55em * 3 + 0.8em); }
+.mt_cc_out[data-long] .mt-pre { max-height: calc(1.55em * 4 + 0.6em); }
 /* pictures a tool returned (tool-pictures.ts) */
 .mt_tool_pictures { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
 .mt_tool_pictures img { display: block; max-width: min(240px, 100%); max-height: 180px; border-radius: 6px; border: 1px solid var(--SmartThemeBorderColor, rgba(127, 127, 127, .4)); object-fit: contain; }
-.mt_cc_row[data-long] pre {
+.mt_cc_row[data-long] .mt-pre {
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
   mask-image: linear-gradient(to bottom, #000 55%, transparent);
 }
 /* still being written: the cut shows the newest lines, fading out at the top */
-.mt_cc_row[data-long][data-tail] pre {
+.mt_cc_row[data-long][data-tail] .mt-pre {
   -webkit-mask-image: linear-gradient(to top, #000 55%, transparent);
   mask-image: linear-gradient(to top, #000 55%, transparent);
 }
-.mt_cc_io.mt_open .mt_cc_row[data-long] pre {
+.mt_cc_io.mt_open .mt_cc_row[data-long] .mt-pre {
   max-height: 60vh;
   overflow: auto;
   -webkit-mask-image: none;
@@ -2443,10 +2460,46 @@ input.mt-num {
 }
 
 /* what the open chat always allows tool calls */
-.mt-agent-rules { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.mt-agent-rules .mt-agent-badge { margin-left: 0; max-width: 100%; display: inline-flex; gap: 4px; align-items: center; white-space: normal; }
+.mt-agent-rules, .mt-agent-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.mt-folder-picker .mt-modal-content { min-height: 50vh; }
+.mt-folder-recent { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.mt-folder-list { display: flex; flex-direction: column; max-height: 50vh; overflow-y: auto; border: 1px solid var(--SmartThemeBorderColor); border-radius: 5px; padding: 4px; }
+.mt-folder-row { display: flex; gap: 6px; align-items: center; padding: 4px 6px; border-radius: 4px; }
+.mt-folder-row:hover { background-color: var(--white20a); }
+.mt-chat-folder { opacity: 0.8; }
+.mt-rule-deny { border-color: var(--warning, #c33); }
+.mt-rule-scope { width: auto; }
+.mt-approval-rules { font-size: 0.85em; opacity: 0.8; margin-left: 4px; word-break: break-all; }
+.mt-plan { white-space: pre-wrap; word-break: break-word; max-height: 55vh; overflow-y: auto; font-family: inherit; }
+/* the agent panel's App permissions: one block per app */
+.mt-app-permissions { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-top: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent); }
+.mt-app-permissions .checkbox_label { margin: 0; white-space: nowrap; }
+/* the panel asks for myTavern's permission (not only the app's own question) */
+.mt-approval-shield { color: var(--SmartThemeQuoteColor); }
+.mt-chat-folder-filter { width: auto; max-width: 14em; }
+.mt-agent-rules .mt-agent-badge, .mt-agent-list .mt-agent-badge { margin-left: 0; max-width: 100%; display: inline-flex; gap: 4px; align-items: center; white-space: normal; }
 
 /* a tool call asking for a permission, above the message box (st/permissions.ts), like Claude Code's prompt */
+/* messages sent while a reply is generated, waiting for its next step (ui/shell.ts renderQueued) */
+.mt-queued {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border: 1px dashed var(--SmartThemeBorderColor);
+  border-radius: 10px;
+  background: var(--SmartThemeBlurTintColor);
+  color: var(--SmartThemeBodyColor);
+  text-align: left;
+}
+.mt-queued-item {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow: hidden;
+}
+
 .mt-approval {
   --mt-approval-accent: var(--SmartThemeQuoteColor, #3b82c4);
   display: flex;
@@ -2676,3 +2729,261 @@ input.mt-num {
     flex-shrink: 0;
   }
 }
+
+/*
+ * the workbench (ui/workbench/): the explorer at the left edge, the editor on the right, the chat between
+ * them; on a phone, the whole screen
+ */
+body.mt-workbench-open {
+  --mt-chat-width: min(var(--sheldWidth), calc(100dvw - var(--mt-workbench-width, 760px) - var(--mt-wb-left, 0px)));
+}
+@media (min-width: 701px) {
+  body.mt-workbench-open #sheld,
+  body.mt-workbench-open #top-bar {
+    width: var(--mt-chat-width);
+    left: var(--mt-wb-left, 0px);
+    right: var(--mt-workbench-width, 760px);
+  }
+  body.mt-workbench-open #top-settings-holder {
+    width: var(--mt-chat-width);
+    margin-left: calc(var(--mt-wb-left, 0px) + (100dvw - var(--mt-wb-left, 0px) - var(--mt-workbench-width, 760px) - var(--mt-chat-width)) / 2);
+    margin-right: auto;
+  }
+  /*
+   * ST's side panels (AI Response Configuration, Character Management) fill the room beside a centred chat
+   * from the top of the page; with the workbench open they start under the top bar, so its icons stay
+   * reachable, and reach to the chat's edge (at least 320px wide)
+   */
+  body.mt-workbench-open {
+    --mt-chat-left: calc(var(--mt-wb-left, 0px) + (100dvw - var(--mt-wb-left, 0px) - var(--mt-workbench-width, 760px) - var(--mt-chat-width)) / 2);
+  }
+  body.mt-workbench-open .fillLeft,
+  body.mt-workbench-open .fillRight {
+    top: var(--topBarBlockSize);
+    max-height: calc(100dvh - var(--topBarBlockSize));
+  }
+  body.mt-workbench-open .fillLeft { width: max(320px, var(--mt-chat-left)); }
+  body.mt-workbench-open .fillRight {
+    left: auto;
+    right: 0;
+    width: max(320px, min(560px, calc(100dvw - var(--mt-chat-left) - var(--mt-chat-width))));
+  }
+  /* the top bar's icons shrink with the chat between the explorer and the editor, rather than spill over them */
+  body.mt-workbench-open #top-settings-holder > .drawer { min-width: 0; }
+  body.mt-workbench-open #top-settings-holder .drawer-icon {
+    font-size: min(var(--topBarIconSize), calc(var(--mt-chat-width) / 16));
+    padding: 1px 2px;
+  }
+}
+.mt-wb-sidebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: var(--mt-wb-left, 220px);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  color: var(--SmartThemeBodyColor);
+  background: var(--SmartThemeBlurTintColor, #111);
+  backdrop-filter: blur(var(--SmartThemeBlurStrength, 0));
+  border-right: 1px solid var(--SmartThemeBorderColor);
+  font-size: 13px;
+}
+.mt-wb-sidebar .mt-wb-explorer { flex: 1; width: auto; border-right: none; }
+.mt-wb-resizer.mt-wb-resizer-right { left: auto; right: -3px; }
+.mt-workbench {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--mt-workbench-width, 760px);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  color: var(--SmartThemeBodyColor);
+  background: var(--SmartThemeBlurTintColor, #111);
+  backdrop-filter: blur(var(--SmartThemeBlurStrength, 0));
+  border-left: 1px solid var(--SmartThemeBorderColor);
+  font-size: 13px;
+}
+.mt-wb-phone { left: 0; width: auto; z-index: 3100; border-left: none; }
+@media (max-width: 700px) {
+  body.mt-workbench-phone-chat .mt-workbench { display: none; }
+}
+.mt-wb-main { flex: 1; min-height: 0; display: flex; }
+.mt-wb-resizer { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 2; }
+.mt-wb-resizer-h { height: 4px; margin-top: -2px; cursor: ns-resize; flex: none; }
+.mt-wb-resizer:hover, .mt-wb-resizer-h:hover { background: var(--SmartThemeQuoteColor, #58a); }
+/* while a divider is dragged, the frames under the pointer do not take its moves */
+body.mt-wb-dragging iframe { pointer-events: none; }
+body.mt-wb-dragging { user-select: none; }
+
+.mt-wb-explorer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+}
+.mt-wb-phone .mt-wb-explorer { flex: 1; }
+.mt-wb-section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 2px 6px;
+  min-height: 30px;
+  border-bottom: 1px solid var(--SmartThemeBorderColor);
+}
+/* the workbench's icon buttons: flat, as VS Code's, with a tint on hover and when switched on */
+.mt-wb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+  opacity: .7;
+  transition: opacity .1s, background-color .1s;
+}
+.mt-wb-icon:hover { opacity: 1; background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent); }
+.mt-wb-icon.active { opacity: 1; background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent); }
+.mt-wb-icon.disabled { opacity: .3; pointer-events: none; }
+.mt-wb-tree { flex: 1; overflow: auto; padding: 2px 0; }
+.mt-wb-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.mt-wb-row:hover { background: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent); }
+.mt-wb-row.selected { background: color-mix(in srgb, var(--SmartThemeQuoteColor, #58a) 25%, transparent); }
+.mt-wb-root { font-weight: bold; }
+.mt-wb-chevron { font-size: 9px; opacity: .7; }
+.mt-wb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mt-wb-mark { font-size: 11px; font-weight: bold; margin-left: auto; padding-left: 4px; }
+.mt-wb-mark-M, .mt-wb-mark-R { color: #d7a64b; }
+.mt-wb-mark-A, .mt-wb-mark-U { color: #73c991; }
+.mt-wb-mark-D, .mt-wb-mark-C { color: #e06c6c; }
+.mt-wb-mark-dir .mt-wb-mark { color: #d7a64b; }
+.mt-wb-empty { display: block; padding: 10px; }
+.mt-wb-menu {
+  position: fixed;
+  z-index: 4000;
+  min-width: 160px;
+  padding: 4px 0;
+  background: var(--SmartThemeBlurTintColor, #222);
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .4);
+}
+.mt-wb-menu .list-group-item { padding: 4px 12px; border: none; }
+
+.mt-wb-center { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mt-wb-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mt-wb-editor-bar { display: flex; align-items: stretch; border-bottom: 1px solid var(--SmartThemeBorderColor); min-height: 30px; }
+.mt-wb-tabstrip { flex: 1; display: flex; overflow-x: auto; scrollbar-width: thin; }
+.mt-wb-tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 200px;
+  padding: 0 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  border-right: 1px solid var(--SmartThemeBorderColor);
+  opacity: .75;
+}
+.mt-wb-tab.active { opacity: 1; background: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent); box-shadow: inset 0 -2px 0 var(--SmartThemeQuoteColor, #58a); }
+.mt-wb-tab-diff { font-style: italic; }
+.mt-wb-tab-close { font-size: 11px; opacity: .6; }
+.mt-wb-tab-close:hover { opacity: 1; }
+.mt-wb-dirty { font-size: 8px; }
+.mt-wb-statusbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 26px;
+  padding: 0 6px;
+  border-top: 1px solid var(--SmartThemeBorderColor);
+  font-size: 12px;
+}
+.mt-wb-statusbar .mt-wb-icon { width: 22px; height: 22px; font-size: 12px; }
+.mt-wb-status-item { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 4px; cursor: pointer; opacity: .7; }
+.mt-wb-status-item:hover { opacity: 1; background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent); }
+.mt-wb-status-problems { opacity: 1; color: #e06c6c; }
+.mt-wb-tab-bodies { position: relative; flex: 1; min-height: 0; }
+.mt-wb-tab-body { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.mt-wb-tab-body.displayNone { display: none; }
+.mt-wb-welcome { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; }
+.mt-wb-welcome p { margin: 0; word-break: break-all; }
+.mt-wb-file { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mt-wb-cm { flex: 1; min-height: 0; overflow: hidden; }
+.mt-wb-cm .cm-editor { height: 100%; }
+.mt-wb-cm .cm-editor.cm-focused { outline: none; }
+.mt-wb-picture { flex: 1; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 10px; }
+.mt-wb-picture img { max-width: 100%; max-height: 100%; object-fit: contain; background: repeating-conic-gradient(#8884 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+.mt-wb-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--SmartThemeBorderColor);
+  background: color-mix(in srgb, #d7a64b 15%, transparent);
+}
+.mt-wb-banner .menu_button { margin: 0; padding: 3px 8px; }
+.mt-wb-review { background: color-mix(in srgb, var(--SmartThemeQuoteColor, #58a) 15%, transparent); }
+.mt-wb-reason { margin: 0; width: 200px; flex: 0 1 200px; }
+.mt-wb-badge-button { position: relative; }
+.mt-wb-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  padding: 0 3px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  color: #fff;
+  background: #c0392b;
+}
+.mt-wb-badge-inline { position: static; display: inline-block; margin-left: 4px; }
+
+.mt-wb-preview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mt-wb-preview-bar { display: flex; align-items: center; gap: 4px; padding: 3px 6px; border-bottom: 1px solid var(--SmartThemeBorderColor); }
+.mt-wb-preview-bar .text_pole { margin: 0; min-width: 0; }
+.mt-preview-body { position: relative; flex: 1; min-height: 0; display: flex; justify-content: center; background: #fff; }
+.mt-preview-frame { flex: 1; width: 100%; height: 100%; border: 0; background: #fff; }
+.mt-preview-phone { background: #444; padding: 8px 0; overflow: auto; }
+.mt-preview-phone .mt-preview-frame { flex: none; width: 390px; max-width: 100%; height: min(844px, 100%); border-radius: 6px; }
+
+.mt-wb-panel { display: flex; flex-direction: column; height: var(--mt-wb-panel, 200px); flex: none; border-top: 1px solid var(--SmartThemeBorderColor); min-height: 0; }
+.mt-wb-phone-panel { height: auto; flex: 1; border-top: none; }
+.mt-wb-panel-tab { padding: 4px 8px; cursor: pointer; opacity: .7; text-transform: uppercase; font-size: 11px; letter-spacing: .03em; }
+.mt-wb-panel-tab.active { opacity: 1; box-shadow: inset 0 -2px 0 var(--SmartThemeQuoteColor, #58a); }
+.mt-wb-panel-body { flex: 1; min-height: 0; display: flex; }
+.mt-wb-console { flex: 1; min-height: 0; display: flex; }
+.mt-wb-console-list { flex: 1; overflow: auto; padding: 2px 6px 4px; font-family: var(--monoFontFamily, monospace); font-size: 12px; }
+.mt-preview-log { white-space: pre-wrap; word-break: break-word; border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 40%, transparent); }
+.mt-preview-log-kind { opacity: .7; }
+.mt-preview-log-warn { color: #e0a030; }
+.mt-preview-log-error, .mt-preview-log-exception, .mt-preview-log-rejection, .mt-preview-log-network { color: #e06060; }
+.mt-preview-log-load { opacity: .6; }
+.mt-wb-processes { flex: 1; min-height: 0; display: flex; }
+.mt-wb-process-list { width: 35%; max-width: 280px; min-width: 140px; overflow: auto; border-right: 1px solid var(--SmartThemeBorderColor); }
+.mt-wb-output { flex: 1; margin: 0; padding: 4px 8px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-word; background: transparent; }
+.mt-wb-phone .mt-wb-processes { flex-direction: column; }
+.mt-wb-phone .mt-wb-process-list { width: auto; max-width: none; max-height: 35%; border-right: none; border-bottom: 1px solid var(--SmartThemeBorderColor); }
+
+.mt-wb-phonebar { display: flex; border-bottom: 1px solid var(--SmartThemeBorderColor); }
+.mt-wb-phone-tab { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0 4px; font-size: 11px; cursor: pointer; opacity: .7; }
+.mt-wb-phone-tab.active { opacity: 1; box-shadow: inset 0 -2px 0 var(--SmartThemeQuoteColor, #58a); }

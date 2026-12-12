@@ -97,13 +97,13 @@ try {
   // apply only the edit
   await panel.locator('.mt-change').nth(1).locator('.mt-change-pick').uncheck();
   await panel.locator('.mt-change').nth(2).locator('.mt-change-pick').uncheck();
-  assert.match(await panel.locator('[data-choice="allow"]').innerText(), /Apply the 1 checked of 3/);
+  assert.match(await panel.locator('[data-choice="mytavern:allow"]').innerText(), /Apply the 1 checked of 3/);
   await panel.locator('.mt-approval-reason').fill('keep Old');
-  await panel.locator('[data-choice="allow"]').click();
+  await panel.locator('[data-choice="mytavern:allow"]').click();
   // 2. the second write in the same call is listed again; denied
   await page.waitForFunction(() => document.querySelector('#mt-approval .mt-changes'));
   assert.deepEqual((await items()).map(i => i[1]), ['Town', 'New 2', 'Old']);
-  await page.keyboard.press('3');
+  await page.keyboard.press('Escape');
   await idle();
   const entries = await book();
   assert.equal(entries['0'].content, 'line one\nEDIT_1\nline three');
@@ -113,13 +113,13 @@ try {
   assert.match(result, /saved; failed: The user did not allow this tool to change the lorebook "TestWorld"/);
   assert.match(result, /applied only part of it\. Not applied, left as it was: adding entry "New 1", removing entry "Old"\. The user said: keep Old/);
 
-  // 3. always allowed in the chat: applied without a list
+  // 3. always allowed for the app: applied without a list
   await send('second');
   await panel.waitFor();
   assert.match(await panel.innerText(), /read Lorebook "TestWorld"/);
   await page.keyboard.press('1');
   await page.waitForFunction(() => document.querySelector('#mt-approval .mt-changes'));
-  await panel.locator('[data-choice="always"]').click();
+  await panel.locator('[data-choice="mytavern:always"]').click();
   await idle();
   const after = await book();
   assert.equal(after['0'].content, 'line one\nEDIT_4\nline three');

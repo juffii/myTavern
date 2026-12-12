@@ -10,7 +10,7 @@ import type { LLMMessage, LLMRequest, LLMStreamEvent } from '@core/llm/types';
 import { countMessagesTokens, countTokens, getTokenizerModel } from '@core/tokens';
 import { stepRequest, TOOL_GUIDE_ID } from '@core/agent/loop';
 import { postProcess } from '@core/prompt/postprocess';
-import { analyzePrefix, hashString, type PrefixKind, type TextDiff } from '@core/context/cache';
+import { analyzePrefix, hashString, renewalMessages, type PrefixKind, type TextDiff } from '@core/context/cache';
 import { cacheablePrefixTokens, nativeCacheBreakpoints, recognizeCacheRule, resolveCachePolicy, routerAutoCache, routerCacheBreakpoints, type CachePolicy } from '@core/context/cache-rules';
 import { changed, cmSettings, live, toast } from './core';
 import { schedulePreview } from './preview';
@@ -19,6 +19,12 @@ import { t } from '../../i18n';
 /** The last request of a chat: the prefix the provider may have cached for it. */
 interface SentRequest {
   messages: LLMMessage[];
+  /**
+   * The same request as built, before request hooks edited it (a variable framework stripping its
+   * placeholders, a preset's final processing), as a preview is: what the next preview is compared with.
+   * Absent when no hook changed anything.
+   */
+  built?: LLMMessage[];
   tools?: LLMRequest['tools'];
   /** everything else the request carried (what a renewal sends again) */
   request?: Omit<LLMRequest, 'messages' | 'tools'>;
@@ -178,6 +184,19 @@ const requestKey = (profileId: string, model: string) => {
 /** The open chat. */
 const currentKey = () => (st.session ? itemKey(st.session.charName, st.session.file) : '');
 
+/** The text tool protocol's instructions a request starts with. */
+const guideOf = (session: ChatSession, messages: LLMMessage[]) =>
+  session.config.toolMode === 'text' && messages[0]?.sourceId === TOOL_GUIDE_ID ? [messages[0]] : [];
+
+/**
+ * A built prompt as the request it makes: post-processed as sent; the text protocol writes tool traffic
+ * into the messages, after its instructions, as the agent loop sends them.
+ */
+function comparable(session: ChatSession, messages: LLMMessage[], guide: LLMMessage[]): LLMMessage[] {
+  const out = postProcess(messages, session.config.postProcessing, { charName: session.charName, userName: session.config.userName }, true);
+  return session.config.toolMode === 'text' ? [...guide, ...stepRequest({}, out, [], 'text').messages] : out;
+}
+
 export function observe(start: StreamStart) {
   const source = start.meta.source ?? 'chat';
   const profile = profileOf(start.profileId);
@@ -188,6 +207,12 @@ export function observe(start: StreamStart) {
   const { messages, tools, ...request } = start.request;
   // a copy: the caller may go on to extend its array (the agent loop's next step)
   const entry: SentRequest = { messages: [...messages], tools, request, profileId: start.profileId, model, connKey, chat: start.meta.chat, character: start.meta.character, preset, sentAt: 0, at: 0 };
+  // the chat's request was built just before it is sent (the session's latest prompt)
+  const session = st.session;
+  if (source === 'chat' && session?.lastPrompt && start.meta.chat === session.file) {
+    const built = comparable(session, session.lastPrompt.built, guideOf(session, messages));
+    if (JSON.stringify(built) !== JSON.stringify(entry.messages)) entry.built = built;
+  }
   const beganAt = Date.now();
   let started = false;
   return {
@@ -263,26 +288,27 @@ export function predictCache(session: ChatSession, snap: PromptSnapshot): CacheP
   const model = session.config.request.model || session.config.model;
   const tokenizer = session.config.tokenizerModel ?? getTokenizerModel(model, session.config.api);
   const count = (messages: LLMMessage[]) => countMessagesTokens(messages, tokenizer);
-  let next = postProcess(snap.messages, session.config.postProcessing, { charName: session.charName, userName: session.config.userName }, true);
   // the chat's last request; through another API (connection or model) it cached separately and nothing of it is read
   const connKey = requestKey(profileId, model);
   const recorded = requests.get(itemKey(session.charName, session.file));
   const last = recorded?.connKey === connKey ? recorded : undefined;
   const explicit = explicitCaching(profileId, model);
   const policy = cacheTtl(profileId, model, session.config.request.cache_retention);
-  // Tools are not part of a preview: the next request is expected to offer the last one's. The text
-  // protocol writes tool traffic into the messages, after its instructions, as the agent loop sends them.
-  const guide = session.config.toolMode === 'text' && last?.messages[0]?.sourceId === TOOL_GUIDE_ID ? [last.messages[0]] : [];
-  if (session.config.toolMode === 'text') next = [...guide, ...stepRequest({}, next, [], 'text').messages];
-  const p = analyzePrefix(last ? { messages: last.messages, tools: last.tools } : null, { messages: next, tools: last?.tools }, count);
+  // Tools are not part of a preview: the next request is expected to offer the last one's.
+  const guide = last ? guideOf(session, last.messages) : [];
+  // Built prompts compare, before request hooks: a preview runs none, and what they change in a real
+  // request (the same each time) changes the last one alike.
+  const next = comparable(session, snap.built ?? snap.messages, guide);
+  const before = last ? last.built ?? last.messages : [];
+  const p = analyzePrefix(last ? { messages: before, tools: last.tools } : null, { messages: next, tools: last?.tools }, count);
   // native tool definitions come before the messages, in the cached prefix
   const toolTokens = last?.tools?.length ? countTokens(JSON.stringify(last.tools), tokenizer) : 0;
   let hit = p.sharedTokens;
   if (last && explicit) {
     // cached prefixes end at the last request's breakpoints
     const router = ['openrouter', 'alibaba'].includes(policy.service);
-    const indices = router ? routerCacheBreakpoints(policy.rule, last.messages) : nativeCacheBreakpoints(policy.rule, last.messages);
-    if (router && routerAutoCache(policy.rule)) indices.push(last.messages.length - 1);
+    const indices = router ? routerCacheBreakpoints(policy.rule, before) : nativeCacheBreakpoints(policy.rule, before);
+    if (router && routerAutoCache(policy.rule)) indices.push(before.length - 1);
     const breakpoint = indices.filter(i => i < p.sharedMessages).at(-1);
     hit = breakpoint === undefined ? 0 : breakpoint + 1 === p.sharedMessages ? p.sharedTokens : count(next.slice(0, breakpoint + 1));
   }
@@ -548,7 +574,10 @@ async function renewCache(key: string, entry: SentRequest): Promise<void> {
   const thinking = !!effort && effort !== 'auto';
   // The same request reads the same cached prefix. One output token is enough; with reasoning the
   // output limit is part of the thinking setup, so it stays and the reply is cut off once it starts.
-  const request: LLMRequest = { ...entry.request, messages: entry.messages, tools: entry.tools, ...(thinking ? {} : { max_tokens: 1 }) };
+  // Claude's hour-long cache: only the prefix the next turn reads (its five-minute tail has expired by now)
+  const kind = recognizeCacheRule(profileOf(entry.profileId) ?? {}, entry.model).rule.long;
+  const long = entry.request?.cache_retention === 'long' && (kind === 'anthropic' || kind === 'openrouter-anthropic');
+  const request: LLMRequest = { ...entry.request, messages: long ? renewalMessages(entry.messages) : entry.messages, tools: entry.tools, ...(thinking ? {} : { max_tokens: 1 }) };
   const label = entry.character || entry.chat;
   let read = false, cached: number | undefined;
   try {

@@ -1,5 +1,5 @@
 /**
- * myTavern's own data (`data/library`), laid out like a SillyTavern user directory. SillyTavern's
+ * A user's data (`data/<handle>`, `data/default-user` for the one user), a SillyTavern user directory. SillyTavern's
  * characters, world books and presets show through, read-only: changing one saves a copy here that
  * shadows SillyTavern's file of the same name, and deleting or renaming one only hides it here.
  * Everything else (chats, groups, persona avatars, backgrounds, quick replies, themes) is myTavern's
@@ -156,6 +156,25 @@ export class Library extends STData {
 
   override async listPresets(): Promise<string[]> {
     return this.names('presets', await super.listPresets());
+  }
+
+  /** The file getPreset reads `name` from. */
+  presetFile(name: string): string | null {
+    const own = this.own('presets', `${name}.json`);
+    return fs.existsSync(own) ? own : this.theirs('presets', `${name}.json`);
+  }
+
+  /**
+   * The presets' names with the time and size of the files they are read from: it changes whenever what
+   * allPresets returns can (the code that completes them aside), and costs no file reads.
+   */
+  async presetStamp(): Promise<string> {
+    const stamps = await Promise.all((await this.listPresets()).map(async name => {
+      const file = this.presetFile(name);
+      const stat = file ? await fsp.stat(file).catch(() => null) : null;
+      return `${name}|${file}|${stat?.mtimeMs}|${stat?.size}`;
+    }));
+    return stamps.join('\n');
   }
 
   override async getPreset(name: string): Promise<Preset | null> {

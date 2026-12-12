@@ -8,8 +8,9 @@
  * form and the server rebuilds the request from it, so every ST extension of that class works here
  * unchanged.
  *
- * The wire body is a projection of the request: cache hints, reasoning signatures and other myTavern
- * extras do not survive a rewrite, which is exactly what an extension asked for when it rewrote the
+ * The wire body is a projection of the request: reasoning signatures and other per-message myTavern
+ * extras do not survive a rewrite (cache breakpoints are placed anew, and the preset settings the wire
+ * form does not carry come from the original request), which is what an extension asked for when it rewrote the
  * messages. When nothing rewrote it, the server keeps the original request (fingerprint match), so
  * the common path loses nothing.
  */
@@ -76,8 +77,42 @@ const toolOf = (t: any): LLMTool | null => {
   };
 };
 
-/** Back from the wire: the request the provider adapter runs. Anything the extension dropped is gone. */
-export function fromSTWire(body: Record<string, any>): LLMRequest {
+/**
+ * Cache breakpoints for messages with no prompt layout behind them (a body an extension rewrote, an
+ * extension's own request), at the ends of the prefixes later requests share: the leading system messages,
+ * the history before the latest user message, that message, and the request end. The adapter keeps as
+ * many as the provider takes, the latest first.
+ */
+export function placeCacheBreakpoints(messages: LLMMessage[]): LLMMessage[] {
+  const at = new Set<number>();
+  const systemEnd = messages.findIndex(m => m.role !== 'system');
+  if (systemEnd > 0) at.add(systemEnd - 1);
+  const lastUser = messages.findLastIndex(m => m.role === 'user');
+  if (lastUser > 0 && messages[lastUser - 1].role !== 'system') at.add(lastUser - 1);
+  if (lastUser >= 0) at.add(lastUser);
+  if (messages.length) at.add(messages.length - 1);
+  return messages.map((m, i) => {
+    const { cache: _cache, ...rest } = m;
+    return at.has(i) ? { ...rest, cache: true } : rest;
+  });
+}
+
+/**
+ * Back from the wire: the request the provider adapter runs. Anything the extension dropped is gone.
+ * `original`: the request the page built, for what the wire form does not carry (the cache lifetime, web
+ * search, the system prompt switch …): settings of the preset, not the prompt an extension rewrites.
+ * Cache breakpoints are placed anew on the messages.
+ */
+export function fromSTWire(body: Record<string, any>, original?: LLMRequest): LLMRequest {
+  const request = readSTWire(body);
+  request.messages = placeCacheBreakpoints(request.messages);
+  if (!original) return request;
+  const carried = new Set<string>(['messages', 'model', 'tools', 'tool_choice', 'stream', ...SAMPLERS.map(([from]) => from)]);
+  const kept = Object.fromEntries(Object.entries(original).filter(([k]) => !carried.has(k)));
+  return { ...kept, ...request };
+}
+
+function readSTWire(body: Record<string, any>): LLMRequest {
   const messages: LLMMessage[] = (Array.isArray(body.messages) ? body.messages : []).map((m: any) => {
     const base = fromSTMessage(m) as LLMMessage;
     const out: LLMMessage = { role: base.role, content: base.content ?? '' };
@@ -114,7 +149,66 @@ export function fromSTWire(body: Record<string, any>): LLMRequest {
   return request;
 }
 
+/** The parts of a request that are most of its size: lists of objects (messages, tool definitions). */
+const BULK = ['messages', 'tools'] as const;
+/** What an item of the request has that the same item read back from the wire form has not, or has otherwise. */
+type ItemPatch = { set?: Record<string, unknown>; drop?: string[] } | 0;
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * The request as it travels beside its wire form, without sending the prompt twice: of each message and
+ * tool only what the wire form does not give back (fromSTWire) is sent, as a patch on the item read back.
+ * `fromWire` holds the patches, for restoreRequest.
+ */
+export function slimRequest(request: LLMRequest, wire: Record<string, any>): { request: Partial<LLMRequest>; fromWire: Record<string, ItemPatch[]> } {
+  const back = fromSTWire(wire) as Record<string, any>;
+  const slim: Record<string, any> = { ...request };
+  const fromWire: Record<string, ItemPatch[]> = {};
+  for (const key of BULK) {
+    const own = slim[key], read = back[key];
+    if (!Array.isArray(own) || !Array.isArray(read) || own.length !== read.length || !own.every(isRecord) || !read.every(isRecord)) continue;
+    fromWire[key] = own.map((item, i): ItemPatch => {
+      const other = read[i] as Record<string, unknown>;
+      const set = Object.fromEntries(Object.entries(item).filter(([k, v]) => !(k in other) || stableStringify(v) !== stableStringify(other[k])));
+      const drop = Object.keys(other).filter(k => !(k in item));
+      return Object.keys(set).length || drop.length ? { ...(Object.keys(set).length ? { set } : {}), ...(drop.length ? { drop } : {}) } : 0;
+    });
+    delete slim[key];
+  }
+  return { request: slim, fromWire };
+}
+
+/** The request slimRequest sent, whole again: its messages and tools are read from the untouched wire form and patched. */
+export function restoreRequest(request: Partial<LLMRequest>, fromWire: unknown, wire: Record<string, any>): LLMRequest {
+  if (!isRecord(fromWire)) return request as LLMRequest;
+  const back = fromSTWire(wire) as Record<string, any>;
+  const restored: Record<string, any> = { ...request };
+  for (const key of BULK) {
+    const patches = fromWire[key], read = back[key];
+    if (!Array.isArray(patches) || !Array.isArray(read) || patches.length !== read.length) continue;
+    restored[key] = read.map((item, i) => {
+      const patch = patches[i] as ItemPatch;
+      if (!patch) return item;
+      const out: Record<string, unknown> = { ...item, ...(patch.set ?? {}) };
+      for (const k of patch.drop ?? []) delete out[k];
+      return out;
+    });
+  }
+  return restored as LLMRequest;
+}
+
 /** The fingerprint the page sends so the server knows whether a hook rewrote the wire body. */
 export function wireFingerprint(body: Record<string, any>): string {
-  return stableStringify(body);
+  // a hash and the length, not the text: the body is the whole prompt, and sending it a second time as its
+  // own fingerprint doubled every request. It has to notice a rewrite, not resist forgery (cyrb53)
+  const text = stableStringify(body);
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
 }

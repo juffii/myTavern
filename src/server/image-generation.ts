@@ -8,7 +8,7 @@
  * - src/endpoints/google.js — /api/google/generate-image, /api/google/generate-video (AI Studio, Vertex AI)
  * - src/endpoints/openrouter.js — /api/openrouter/models/image, /api/openrouter/image/generate
  * They run as ST's express routers (express 4) behind the Hono server, with `request.user.directories`
- * mapped into myTavern's library and API keys read through ST's secrets API (st-secrets.ts).
+ * the requesting user's folder and API keys read through that user's ST secrets API (st-secrets.ts).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,10 +25,11 @@ import lodash from 'lodash';
 import mime from 'mime-types';
 import { SECRET_KEYS, type STSecrets } from './st-secrets';
 
-let secrets: STSecrets | null = null;
-/** ST readSecret(directories, key, id) */
-function readSecret(_directories, key, id = null) {
-    return secrets?.readSecret(key, id) ?? '';
+/** each user's secrets, by the directories object its requests carry as `request.user.directories` */
+const secretsOf = new WeakMap<object, STSecrets>();
+/** ST readSecret(directories, key, id): the secret of the user the directories are */
+function readSecret(directories, key, id = null) {
+    return secretsOf.get(directories)?.readSecret(key, id) ?? '';
 }
 
 /** ST util.js */
@@ -3021,18 +3022,21 @@ openrouterRouter.post('/image/generate', async (req, res) => {
 
 
 /**
- * The express routers above under ST's paths, for one user: `directories` as ST's UserDirectoryList,
- * keys through `stSecrets`.
+ * The express routers above under ST's paths. `user` is the requesting user, read as the request comes in:
+ * its profile and directories (ST's UserDirectoryList) become `request.user`, and its keys are read through
+ * its `secrets`. It is read before the body parsers, whose callbacks come from the socket, where the server no
+ * longer knows whose request it is.
  */
-export function createImageGenerationRouter(stSecrets: STSecrets, directories: Record<string, string>, profile = { handle: 'default-user', name: 'User' }) {
-    secrets = stSecrets;
+export function createImageGenerationRouter(user: () => { profile: { handle: string; name: string }; directories: Record<string, string>; secrets: STSecrets }) {
     const app = express.Router();
-    app.use(express.json({ limit: '500mb' }));
-    app.use(express.urlencoded({ extended: true, limit: '500mb' }));
     app.use((req, _res, next) => {
+        const { profile, directories, secrets } = user();
+        secretsOf.set(directories, secrets);
         req.user = { profile, directories };
         next();
     });
+    app.use(express.json({ limit: '500mb' }));
+    app.use(express.urlencoded({ extended: true, limit: '500mb' }));
     app.use('/api/sd', router);
     app.use('/api/google', googleRouter);
     app.use('/api/openai', openaiRouter);

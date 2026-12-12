@@ -195,16 +195,31 @@ function writeCost(r: Billable, p: ModelPrice, write: number): number {
   return (write - long) * (p.cacheWrite ?? p.input) + long * (multiplier ?? 0) * p.input;
 }
 
-function priceOf(r: Billable, pricing: PricingFile): { price: ModelPrice; model: string } | null {
+type Priced = { price: ModelPrice; model: string } | null;
+/**
+ * The price rows already found in a price list, by model and price providers: the usage views price every
+ * record several times over, and thousands of records name a handful of models. A list that grew starts over.
+ */
+const pricedIn = new WeakMap<ModelPrice[], { size: number; found: Map<string, Priced> }>();
+
+function priceOf(r: Billable, pricing: PricingFile): Priced {
   const first = billedModel(r, pricing);
   const second = first === r.model ? r.responseModel : r.model;
   // records from before connections were recorded: the API source still names the service
   const providers = priceProviders(r.service ?? serviceOfSource(r.provider), r.host);
-  for (const model of [first, second]) {
-    const price = model ? findModelPrice(model, pricing.models, providers) : undefined;
-    if (price) return { price, model: model! };
+  let known = pricedIn.get(pricing.models);
+  if (!known || known.size !== pricing.models.length) pricedIn.set(pricing.models, known = { size: pricing.models.length, found: new Map() });
+  const key = `${first}\n${second ?? ''}\n${providers.join('\n')}`;
+  let priced = known.found.get(key);
+  if (priced === undefined) {
+    priced = null;
+    for (const model of [first, second]) {
+      const price = model ? findModelPrice(model, pricing.models, providers) : undefined;
+      if (price) { priced = { price, model: model! }; break; }
+    }
+    known.found.set(key, priced);
   }
-  return null;
+  return priced;
 }
 
 /** Cost in the display currency; null when nothing prices the request. */

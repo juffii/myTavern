@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <base href="/">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, viewport-fit=cover, initial-scale=1, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="darkreader-lock">
+    <meta name="robots" content="noindex, nofollow" />
+    <style>
+        /* Put critical CSS here. The rest should go in stylesheets. */
+        body {
+            background-color: rgb(36, 36, 37);
+        }
+    </style>
+    <!-- SillyTavern's login page (public/login.html). It loads nothing of the app: a visitor who is not signed in
+         gets only the files in public/ and the build (server/accounts.ts loginWall) -->
+    <link rel="icon" href="favicon.ico" type="image/x-icon">
+    <link rel="stylesheet" type="text/css" href="css/login.css">
+    <title>myTavern</title>
+</head>
+
+<body class="login">
+    <div id="shadow_popup" style="opacity: 0;">
+        <div id="dialogue_popup">
+            <div id="dialogue_popup_holder">
+                <div id="dialogue_popup_text">
+                    <div id="userSelectBlock" class="flex-container flexFlowColumn alignItemsCenter">
+                        <h2 id="logoBlock" class="flex-container">
+                            <img src="img/logo.png" alt="myTavern" class="logo">
+                            <span data-i18n="Welcome to myTavern">Welcome to myTavern</span>
+                        </h2>
+                        <h3 id="normalLoginPrompt" data-i18n="Select an Account">
+                            Select an Account
+                        </h3>
+                        <h3 id="discreetLoginPrompt" data-i18n="Enter Login Details">
+                            Enter Login Details
+                        </h3>
+                        <div id="userListBlock" class="wide100p">
+                            <div id="userList" class="flex-container justifySpaceEvenly"></div>
+                            <div id="handleEntryBlock" style="display:none;" class="flex-container flexFlowColumn alignItemsCenter">
+                                <input id="userHandle" class="text_pole" type="text" placeholder="User handle" data-i18n="[placeholder]User handle" autocomplete="username">
+                            </div>
+                            <div id="passwordEntryBlock" style="display:none;"
+                                class="flex-container flexFlowColumn alignItemsCenter">
+                                <input id="userPassword" class="text_pole" type="password" placeholder="Password" data-i18n="[placeholder]Password" autocomplete="current-password">
+                                <a id="recoverPassword" href="#" onclick="return false;" data-i18n="Forgot password?">Forgot password?</a>
+                                <div class="flex-container">
+                                    <div id="loginButton" class="menu_button" data-i18n="Login">Login</div>
+                                </div>
+                            </div>
+                            <div id="passwordRecoveryBlock" style="display:none;" class="flex-container flexFlowColumn alignItemsCenter">
+                                <div id="recoverMessage" data-i18n="Recovery code has been posted to the server console.">
+                                    Recovery code has been posted to the server console.
+                                </div>
+                                <input id="recoveryCode" class="text_pole" type="text" placeholder="Recovery code" data-i18n="[placeholder]Recovery code">
+                                <input id="newPassword" class="text_pole" type="password" placeholder="New password" data-i18n="[placeholder]New password" autocomplete="new-password">
+                                <div class="flex-container flexGap10">
+                                    <div id="sendRecovery" class="menu_button" data-i18n="Send">Send</div>
+                                    <div id="cancelRecovery" class="menu_button" data-i18n="Cancel">Cancel</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="neutral_warning" id="errorMessage">
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="scripts/login.js" type="module"></script>
+</body>
+
+</html>

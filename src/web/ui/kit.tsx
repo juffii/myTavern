@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { createPortal } from 'react-dom';
 import { useApp } from '../store';
 import { t } from '../i18n';
+import { userKey } from '../account';
 
 // Floating tools and their modal editors share a layer order.
 let windowLayer = 10000;
@@ -166,7 +167,12 @@ export function Modal({ title, onClose, children, wide = false, footer, classNam
   );
 }
 
-export function useLocalStorage<T>(key: string, initial: T): [T, (v: T) => void] {
+/**
+ * A value kept in this browser. myTavern's own (`mytavern:…`: the pinned chats, the lists' sorting) are the
+ * signed-in user's (account.ts userKey); ST's keys keep their names, which ST's code reads.
+ */
+export function useLocalStorage<T>(name: string, initial: T): [T, (v: T) => void] {
+  const key = name.startsWith('mytavern:') ? userKey(name) : name;
   const [v, setV] = useState<T>(() => {
     try {
       const raw = localStorage.getItem(key);

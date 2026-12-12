@@ -27,6 +27,8 @@ export interface ExtensionEntry {
   name: string;
   folder: string;
   manifest: ExtensionManifest;
+  /** in the extensions every user has (ST's global type), not the user's own */
+  global?: boolean;
 }
 
 /** Git state of an installed extension (server: /api/extensions/:folder/version). */
@@ -123,6 +125,17 @@ export function planExtensions(entries: ExtensionEntry[], opts: { builtins: Buil
     }
   }
   return planned;
+}
+
+/**
+ * ST loadExtensionSettings → autoUpdateExtensions(false): nothing unless auto-update is on (config
+ * `extensions.autoUpdate`) and the client version differs from the one the settings last saw; then the
+ * extensions not disabled whose manifest asks for it (`auto_update`). One a built-in port replaces does not
+ * run, so it is left as it is; so is everything in safe mode.
+ */
+export function extensionsToAutoUpdate<T extends { manifest: ExtensionManifest; status: string }>(items: readonly T[], opts: { enabled: boolean; lastVersion?: string; version: string }): T[] {
+  if (!opts.enabled || opts.lastVersion === opts.version) return [];
+  return items.filter(item => !['disabled', 'replaced', 'safe-mode'].includes(item.status) && !!item.manifest.auto_update);
 }
 
 /** A SillyTavern server plugin (data/plugins), as the server tried to load it. */

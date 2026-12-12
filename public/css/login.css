@@ -1,0 +1,312 @@
+/*
+ * The login page's styles. ST's login.html links its whole style.css and st-tailwind.css; the login page here
+ * loads nothing of the app's build (a visitor who is not signed in only gets public/ and the build's own files,
+ * whose stylesheet's name changes with every build), so the first part is the rules of those two files that the
+ * page uses, as they are there (src/web/styles/style.css, src/web/styles/css/st-tailwind.css). Then ST's
+ * css/login.css, unchanged, and a few lines of myTavern's for phones and the chosen tile.
+ */
+
+/* ---- ST style.css ---------------------------------------------------------------------------------- */
+
+:root {
+    --black30a: rgba(0, 0, 0, 0.3);
+    --black50a: rgba(0, 0, 0, 0.5);
+    --black70a: rgba(0, 0, 0, 0.7);
+    --white30a: rgba(255, 255, 255, 0.3);
+    --warning: rgba(255, 0, 0, 0.9);
+
+    --SmartThemeBodyColor: rgb(220, 220, 210);
+    --SmartThemeEmColor: rgb(145, 145, 145);
+    --SmartThemeQuoteColor: rgb(225, 138, 36);
+    --SmartThemeBlurTintColor: rgba(23, 23, 23, 1);
+    --SmartThemeBlurStrength: calc(var(--blurStrength) * 1px);
+    --SmartThemeShadowColor: rgba(0, 0, 0, 0.5);
+    --SmartThemeBorderColor: rgba(0, 0, 0, 0.5);
+
+    --fontScale: 1;
+    --mainFontSize: calc(var(--fontScale) * 15px);
+    --mainFontFamily: "Noto Sans", sans-serif;
+    --blurStrength: 10;
+    --shadowWidth: 2;
+
+    --avatar-base-height: 50px;
+    --avatar-base-width: 50px;
+    --avatar-base-border-radius-round: 50%;
+
+    --animation-duration: 125ms;
+    --animation-duration-2x: calc(var(--animation-duration) * 2);
+}
+
+* {
+    box-sizing: border-box;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    -moz-osx-font-smoothing: grayscale;
+    text-shadow: 0px 0px calc(var(--shadowWidth) * 1px) var(--SmartThemeShadowColor);
+}
+
+body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    background-color: var(--SmartThemeBlurTintColor);
+    font-family: var(--mainFontFamily);
+    font-size: var(--mainFontSize);
+    color: var(--SmartThemeBodyColor);
+    overflow: hidden;
+    color-scheme: only light;
+}
+
+input,
+select,
+button {
+    font-family: var(--mainFontFamily), sans-serif;
+    font-size: var(--mainFontSize);
+    color: var(--SmartThemeBodyColor);
+}
+
+h2 {
+    margin-top: 5px;
+    margin-bottom: 22px;
+}
+
+h3 {
+    margin: 10px 0;
+}
+
+a {
+    color: orange;
+    color: var(--SmartThemeQuoteColor);
+    text-decoration: none;
+}
+
+a:hover {
+    filter: brightness(1.25);
+}
+
+.avatar {
+    width: var(--avatar-base-width);
+    height: var(--avatar-base-height);
+    border-radius: var(--avatar-base-border-radius-round);
+    border-style: none;
+    flex: 1;
+    transition: var(--animation-duration-2x);
+}
+
+.avatar img {
+    width: var(--avatar-base-width);
+    height: var(--avatar-base-height);
+    object-fit: cover;
+    object-position: center center;
+    border-radius: var(--avatar-base-border-radius-round);
+    border: 1px solid var(--SmartThemeBorderColor);
+    box-shadow: 0 0 5px var(--black50a);
+}
+
+.text_pole::placeholder {
+    color: var(--SmartThemeEmColor) !important;
+    opacity: 0.7;
+}
+
+.text_pole {
+    background-color: var(--black30a);
+    color: var(--SmartThemeBodyColor);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+    font-family: var(--mainFontFamily);
+    padding: 3px 5px;
+    width: 100%;
+    margin: 5px 0;
+    height: fit-content;
+}
+
+#dialogue_popup {
+    width: 500px;
+    max-width: 90vw;
+    max-width: 90dvw;
+    position: absolute;
+    z-index: 9999;
+    margin-left: auto;
+    margin-right: auto;
+    left: 0;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    text-align: center;
+    box-shadow: 0px 0px 14px var(--black70a);
+    border: 1px solid var(--SmartThemeBorderColor);
+    padding: 4px;
+    background-color: var(--SmartThemeBlurTintColor);
+    border-radius: 10px;
+    max-height: 90vh;
+    max-height: 90dvh;
+    display: flex;
+    flex-direction: column;
+    overflow-y: hidden;
+    overflow-x: hidden;
+}
+
+#dialogue_popup_holder {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow-y: hidden;
+    padding: 0 10px;
+}
+
+#dialogue_popup_text {
+    flex-grow: 1;
+    overflow-y: auto;
+    height: 100%;
+}
+
+.menu_button {
+    color: var(--SmartThemeBodyColor);
+    filter: grayscale(0.5);
+    background-color: var(--SmartThemeBlurTintColor);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+    padding: 3px 5px;
+    width: min-content;
+    cursor: pointer;
+    margin: 5px 0;
+    transition: var(--animation-duration-2x);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+}
+
+.menu_button:not(.disabled):not([disabled]):hover,
+.menu_button:not(.disabled):not([disabled]).active {
+    background-color: var(--white30a);
+}
+
+#shadow_popup {
+    backdrop-filter: blur(calc(var(--SmartThemeBlurStrength) * 2));
+    -webkit-backdrop-filter: blur(calc(var(--SmartThemeBlurStrength) * 2));
+    background-color: var(--black30a);
+    display: none;
+    opacity: 0.0;
+    position: absolute;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 9999;
+    top: 0;
+}
+
+.neutral_warning {
+    color: var(--warning);
+    font-weight: 800;
+}
+
+/* ---- ST css/st-tailwind.css ------------------------------------------------------------------------ */
+
+.justifySpaceEvenly {
+    justify-content: space-evenly;
+}
+
+.flex-container {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.alignItemsCenter {
+    align-items: center;
+}
+
+.flexFlowColumn {
+    flex-flow: column;
+}
+
+.wide100p {
+    width: 100%;
+}
+
+.flexGap10 {
+    gap: 10px;
+}
+
+/* ---- ST css/login.css ------------------------------------------------------------------------------ */
+
+body.login #shadow_popup {
+    opacity: 1;
+    display: flex;
+}
+
+body.login .logo {
+    max-width: 30px;
+}
+
+body.login #logoBlock {
+    align-items: center;
+    margin: 0 auto;
+    gap: 10px;
+}
+
+body.login .userSelect {
+    display: flex;
+    flex-direction: column;
+    color: var(--SmartThemeBodyColor);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+    padding: 3px 5px;
+    width: 30%;
+    cursor: pointer;
+    margin: 5px 0;
+    transition: background-color var(--animation-duration) ease-in-out;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    overflow: hidden;
+}
+
+body.login .userSelect .userName,
+body.login .userSelect .userHandle {
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+body.login .userSelect:hover {
+    background-color: var(--black30a);
+}
+
+body.login #handleEntryBlock,
+body.login #passwordEntryBlock,
+body.login #passwordRecoveryBlock {
+    margin: 2px;
+}
+
+/* ---- myTavern ------------------------------------------------------------------------------------- */
+
+/* ST's buttons are as wide as their longest word: a Chinese label is one word per character */
+body.login .menu_button {
+    white-space: nowrap;
+}
+
+/* the tile whose password is asked for */
+body.login .userSelect.selected {
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+body.login .userSelect .avatar {
+    flex: none;
+}
+
+/* a phone: two tiles to a row, and inputs the size the browser does not zoom into */
+@media screen and (max-width: 600px) {
+    body.login .userSelect {
+        width: 45%;
+    }
+
+    body.login .text_pole {
+        font-size: 16px;
+    }
+}

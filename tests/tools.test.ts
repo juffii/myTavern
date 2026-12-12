@@ -8,26 +8,35 @@ import { buildAnthropicBody } from '../src/server/llm/anthropic';
 import type { ConnectionProfile, LLMRequest, LLMStreamEvent } from '../src/core/llm/types';
 
 describe('ST tool registry and protocol', () => {
-  it('supports registration, async predicates, formatting, invocation and owner cleanup', async () => {
+  it('supports registration, async predicates, formatting, invocation and the app a tool belongs to', async () => {
     const registry = new ToolRegistry();
-    registry.forOwner('card-A').registerFunctionTool({ name: 'echo', description: '', parameters: {}, displayName: 'Echo',
-      action: args => ({ value: args.value }), shouldRegister: async () => true, formatMessage: args => `Echo ${args.value}` });
+    const a = { id: 'character:A.png', name: 'A' }, b = { id: 'character:B.png', name: 'B' };
+    registry.registerFunctionTool({ name: 'echo', description: '', parameters: {}, displayName: 'Echo',
+      action: (args: any) => ({ value: args.value }), shouldRegister: async () => true, formatMessage: (args: any) => `Echo ${args.value}` }, a);
+    expect(registry.ownerOf('echo')).toEqual(a);
     expect(await registry.formatToolCallMessage('echo', '{"value":3}')).toBe('Echo 3');
     expect(await registry.invokeFunctionTool('echo', '{"value":3}')).toBe('{"value":3}');
     const data: any = {};
     await registry.registerFunctionToolsOpenAI(data);
     expect(data.tools[0].function.name).toBe('echo');
-    registry.forOwner('card-B').registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'B' });
-    registry.releaseOwner('card-A');
+    // registered again by another app: the tool is that app's now
+    registry.registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'B' }, b);
+    expect(registry.ownerOf('echo')).toEqual(b);
     expect(await registry.invokeFunctionTool('echo', '{}')).toBe('B');
-    registry.releaseOwner('card-B');
+    // found by the page when none is given
+    registry.resolveOwner = tool => (tool.name === 'found' ? a : undefined);
+    registry.registerFunctionTool({ name: 'found', description: '', parameters: {}, action: () => '' });
+    expect(registry.ownerOf('found')).toEqual(a);
+    registry.unregisterFunctionTool('echo');
+    registry.unregisterFunctionTool('found');
+    expect(registry.ownerOf('echo')).toBeUndefined();
     expect(registry.tools).toHaveLength(0);
     expect(await registry.invokeFunctionTool('echo', '{}')).toBeInstanceOf(Error);
   });
 
   it('keeps switched-off tools registered but out of requests until they are unregistered', async () => {
     const registry = new ToolRegistry();
-    registry.forOwner('card-A').registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'A' });
+    registry.registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'A' });
     registry.setToolEnabled('echo', false);
     expect(registry.tools).toHaveLength(1);
     expect(registry.agentTools()).toHaveLength(0);
@@ -37,11 +46,29 @@ describe('ST tool registry and protocol', () => {
     expect(await registry.invokeFunctionTool('echo', '{}')).toBe('A');
     registry.registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'A2' });
     expect(registry.isToolEnabled('echo')).toBe(false);
-    registry.releaseOwner('card-A');
     registry.unregisterFunctionTool('echo');
     registry.registerFunctionTool({ name: 'echo', description: '', parameters: {}, action: () => 'B' });
     expect(registry.isToolEnabled('echo')).toBe(true);
     expect(registry.agentTools()).toHaveLength(1);
+  });
+
+  it('prunes the tools of a script that has unloaded, with one change notice', () => {
+    const registry = new ToolRegistry();
+    const dead = () => 'x', live = () => 'y';
+    registry.registerFunctionTool({ name: 'roll', description: '', parameters: {}, action: dead }, { id: 'character:A.png', name: 'A' });
+    registry.registerFunctionTool({ name: 'clock', description: '', parameters: {}, action: dead });
+    registry.registerFunctionTool({ name: 'keep', description: '', parameters: {}, action: live });
+    registry.setToolEnabled('clock', false);
+    const changed = vi.fn();
+    registry.subscribe(changed);
+    registry.prune(t => t.action === dead);
+    expect(registry.tools.map(t => t.name)).toEqual(['keep']);
+    expect(registry.ownerOf('roll')).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(1);
+    registry.prune(t => t.action === dead);
+    expect(changed).toHaveBeenCalledTimes(1);
+    registry.registerFunctionTool({ name: 'clock', description: '', parameters: {}, action: live });
+    expect(registry.isToolEnabled('clock')).toBe(true);
   });
 
   it('stops after stealth tools without inventing a followup result', async () => {

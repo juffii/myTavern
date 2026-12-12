@@ -107,3 +107,20 @@ describe('library over SillyTavern', () => {
     unchanged();
   });
 });
+
+describe('backgrounds (ST /api/backgrounds/upload, rename, delete)', () => {
+  it('renames within its extension rules and deletes with a backup', async () => {
+    const { library, root } = await fixture();
+    await library.saveBackground('sky.png', Buffer.from('a'));
+    await library.saveBackground('sea.jpg', Buffer.from('b'));
+    expect(await library.renameBackground('sky.png', 'sea.jpg')).toBe(false);
+    expect(await library.renameBackground('missing.png', 'x.png')).toBe(false);
+    expect(await library.renameBackground('sky.png', 'notes.txt')).toBe(false);
+    expect(await library.renameBackground('sky.png', 'Sky at night.png')).toBe(true);
+    expect(await library.listBackgrounds()).toEqual(['sea.jpg', 'Sky at night.png']);
+    expect(await library.deleteBackground('sea.jpg')).toBe(true);
+    expect(await library.deleteBackground('sea.jpg')).toBe(false);
+    expect(await library.listBackgrounds()).toEqual(['Sky at night.png']);
+    expect(fs.readdirSync(path.join(root, 'app', 'backups', 'backgrounds'))).toHaveLength(1);
+  });
+});

@@ -30,12 +30,13 @@ import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from './popup';
 import { Closure, Scope, SlashCommandAbortController, SlashCommandClosureResult, SlashCommandParser, executeGuardedSlashCommands, registerSlashCommand } from './slash';
 import { worldNames, presetNames, openaiSettings, openaiSettingNames, loadWorldInfo, saveWorldInfo, saveWorldInfoKeepingSettings, createNewWorldInfo, deleteWorldInfo, freeUid, writeExtensionField } from './data';
 import { renderTemplate, renderTemplateAsync } from './templates';
+import { fillCharacterForm } from './character-form';
 import { getTextTokens, encodeTextAsync, decodeTextAsync, activeTokenizerModel } from './tokenizers';
 import { countTokensAsync } from './token-counts';
 import { hljs } from './format';
 import { chatRenderer } from './chat-dom';
 import { showFontAwesomePicker } from './icon-picker';
-import { copyText, delay, download, escapeHtml, escapeRegex, getBase64Async, getFileText, getStringHash, humanizedDateTime, parseRegexFromString, uuidv4 } from './util';
+import { copyText, delay, download, escapeHtml, escapeRegex, getBase64Async, getFileText, getStringHash, humanizedDateTime, parseRegexFromString, uuidv4, supportedImageMimeTypes, calculateThumbnailSize, createThumbnail, convertImageFile, ensureImageFormatSupported } from './util';
 import { extensionApi, generationInterceptors } from './extensions';
 import { fixMarkdown } from './format';
 import { MessageFormatter, formatting_stage, hook_order } from './message-formatter';
@@ -46,6 +47,7 @@ import { installParityExports } from './st-parity';
 import * as openaiPrompt from './openai-prompt';
 import * as chatCompletion from './chat-completion';
 import { backgroundSettings, isCustomBackgroundUrl, loadBackgroundSettings, refreshBackgrounds } from './backgrounds';
+import * as user from './user';
 
 type Impl = Record<string, unknown>;
 const registry = new Map<string, Impl>();
@@ -547,7 +549,8 @@ function persistServiceSettings(): void {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     const preset = st.preset, name = st.presetName;
-    if (preset && name) void import('./data').then(({ savePresetData }) => savePresetData(name, preset)).catch(err => console.error('[myTavern] saving the preset failed', err));
+    // prompts an extension rebuilt from ST's fields (Tavern Helper) keep myTavern's settings of theirs
+    if (preset && name) void import('./data').then(({ savePresetKeepingSettings }) => savePresetKeepingSettings(name, preset)).catch(err => console.error('[myTavern] saving the preset failed', err));
   }, 1000);
 }
 
@@ -607,6 +610,7 @@ export function stPromptManager(): Record<string, any> {
     saveServiceSettings() { persistServiceSettings(); return Promise.resolve(); },
     /** ST render: the prompt manager list follows the preset, and the change is saved */
     render() { persistServiceSettings(); void import('../store').then(m => m.applyLiveEdits()); },
+    renderDebounced() { this.render(); },
   };
 }
 
@@ -746,6 +750,8 @@ export function installSTModules(): void {
     openCharacterChat: ctx.openCharacterChat,
     selectCharacterById: ctx.selectCharacterById,
     getCharacters: ctx.getCharacters,
+    // ST: redraws the character list; myTavern's list is drawn from the server's
+    printCharacters: async (_fullRefresh = false) => { await st.refreshCharacters(); },
     getOneCharacter: ctx.getOneCharacter,
     unshallowCharacter: ctx.unshallowCharacter,
     getCharacterCardFields: ctx.getCharacterCardFields,
@@ -810,12 +816,19 @@ export function installSTModules(): void {
     },
     setActiveCharacter: (character: any) => { if (!character) return false; setOpenCharacter(character); return true; },
     setActiveGroup: (group: any) => { st.groupId = group?.id ? String(group.id) : null; return st.groupId; },
-    select_selected_character: async (chid: number) => {
+    // ST: puts the card in the character form (extensions then edit it there) and, with switchMenu, shows its
+    // editor; the chat stays. myTavern's editor edits the open card, so showing another one opens it.
+    select_selected_character: (chid: number | string, { switchMenu = true }: { switchMenu?: boolean } = {}) => {
       const character = st.characters[Number(chid)];
-      if (!character) return false;
-      const { selectCharacter } = await import('../store');
-      await selectCharacter(character.avatar);
-      return true;
+      if (!character) return;
+      fillCharacterForm(Number(chid));
+      if (switchMenu) {
+        void import('../store').then(async ({ selectCharacter, useApp }) => {
+          if (st.character?.avatar !== character.avatar) await selectCharacter(character.avatar);
+          useApp.setState({ editing: character.avatar });
+        });
+      }
+      void eventSource.emit(event_types.CHARACTER_EDITOR_OPENED, chid);
     },
     select_rm_info: () => {},
     setUserAvatar: async (avatar: string) => { const { selectPersona } = await import('../store'); await selectPersona(String(avatar)); },
@@ -1261,7 +1274,10 @@ export function installSTModules(): void {
     getTokenizerModel: activeTokenizerModel,
     guesstimate: (text: string) => Math.ceil(String(text).length / 3.35),
   });
-  define('scripts/RossAscends-mods.js', { isMobile, humanizedDateTime, shouldSendOnEnter: ctx.shouldSendOnEnter, getMessageTimeStamp: () => new Date().toLocaleString(), dragElement: compat.dragElement });
+  define('scripts/RossAscends-mods.js', {
+    // ST: redraws the favourite characters bar, drawn in myTavern from the character list
+    favsToHotswap: () => { void st.refreshCharacters(); },
+    isMobile, humanizedDateTime, shouldSendOnEnter: ctx.shouldSendOnEnter, getMessageTimeStamp: () => new Date().toLocaleString(), dragElement: compat.dragElement });
   define('scripts/utils.js', {
     debounce: (fn: (...a: any[]) => unknown, timeout = debounce_timeout.standard) => lodash.debounce(fn, timeout),
     debounceAsync: (fn: (...a: any[]) => unknown, timeout = debounce_timeout.standard) => lodash.debounce(fn, timeout),
@@ -1389,11 +1405,11 @@ export function installSTModules(): void {
     shakeElement: (element: any, duration = 500) => { const el = (window as any).jQuery(element); el.addClass('shake'); setTimeout(() => el.removeClass('shake'), duration); },
     sortByCssOrder: (a: any, b: any) => Number((a as any)?.style?.order ?? 0) - Number((b as any)?.style?.order ?? 0),
     sortMoments: (a: any, b: any) => Number(a?.valueOf?.() ?? a ?? 0) - Number(b?.valueOf?.() ?? b ?? 0),
-    supportedImageMimeTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp'],
-    calculateThumbnailSize: (width: number, height: number, max = 240) => {
-      const scale = Math.min(1, max / Math.max(width || 1, height || 1));
-      return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
-    },
+    supportedImageMimeTypes,
+    calculateThumbnailSize,
+    createThumbnail,
+    convertImageFile,
+    ensureImageFormatSupported,
     hasAnimation: (element: any) => {
       const el = element instanceof Element ? element : (window as any).jQuery(element)?.[0];
       return !!el && getComputedStyle(el).animationName !== 'none';
@@ -1578,7 +1594,14 @@ export function installSTModules(): void {
   // ST PromptManager.js's constants, as extension code imports them to place injected prompts
   define('scripts/PromptManager.js', { INJECTION_POSITION, Prompt, PromptCollection });
   define('scripts/custom-request.js', { ChatCompletionService: ctx.ChatCompletionService, TextCompletionService: ctx.TextCompletionService });
-  define('scripts/user.js', { isAdmin: () => true, getCurrentUserHandle: () => 'default-user', currentUser: null, accountsEnabled: false });
+  // ST's user.js (./user.ts): the signed-in user, live (`currentUser` is filled in after startup)
+  define('scripts/user.js', {
+    isAdmin: user.isAdmin,
+    getCurrentUserHandle: user.getCurrentUserHandle,
+    setUserControls: user.setUserControls,
+    get currentUser() { return user.currentUser; },
+    get accountsEnabled() { return user.accountsEnabled; },
+  });
   define('scripts/authors-note.js', { NOTE_MODULE_NAME: '2_floating_prompt', metadata_keys: { prompt: 'note_prompt', interval: 'note_interval', depth: 'note_depth', position: 'note_position', role: 'note_role' } });
   define('scripts/personas.js', {
     get user_avatar() { return userAvatar(); },

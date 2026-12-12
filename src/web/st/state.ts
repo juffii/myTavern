@@ -185,7 +185,7 @@ export function userAvatar(): string {
 /** Card file name without extension (ST getCharaFilename) */
 export const charaFileName = (avatar?: string) => (avatar ?? st.character?.avatar ?? '').replace(/\.[^.]+$/, '');
 
-/** ST characters entry for a summary (shallow) */
+/** ST characters entry for a summary without its card: ST's toShallow (config.json performance.lazyLoadCharacters) */
 export function shallowCharacter(c: CharacterSummary): STCharacter {
   return {
     name: c.name,
@@ -197,7 +197,7 @@ export function shallowCharacter(c: CharacterSummary): STCharacter {
     date_added: (c as any).date_added,
     date_last_chat: c.dateLastChat,
     creatorcomment: c.creator_notes,
-    data: { name: c.name, tags: c.tags ?? [], creator: (c as any).creator ?? '', character_version: (c as any).version ?? '', creator_notes: c.creator_notes, extensions: { fav: !!c.fav } },
+    data: { name: c.name, tags: c.tags ?? [], creator: c.creator ?? '', character_version: c.version ?? '', creator_notes: c.creator_notes, extensions: { fav: !!c.fav, world: c.world ?? '' } },
     shallow: true,
   };
 }
@@ -246,21 +246,42 @@ function withListFields(entry: STCharacter, c: CharacterSummary): STCharacter {
 }
 
 /**
- * ST getCharacters: `characters` from the store's list, every card in full as ST loads them by default
- * (a list entry without its card stays shallow). The open card keeps its loaded entry.
+ * ST getCharacters, first half: `characters` from the store's list. The list has no cards: a new character's
+ * entry is shallow until its card is read (data.ts readCharacters, or unshallowCharacter with lazy loading), and
+ * one already read keeps its card until then. The open card keeps its loaded entry.
  */
 export function syncCharacters(list: CharacterSummary[]): void {
   const open = st.character;
   const out = list.map(c => {
-    if (open && c.avatar === open.avatar) {
-      const prev = st.characters.find(x => x.avatar === c.avatar);
-      return withListFields(prev && !prev.shallow ? prev : fullCharacter(open, st.session?.file), c);
-    }
-    return c.card ? withListFields(fullCharacter(c.card), c) : shallowCharacter(c);
+    const prev = st.characters.find(x => x.avatar === c.avatar);
+    if (open && c.avatar === open.avatar) return withListFields(prev && !prev.shallow ? prev : fullCharacter(open, st.session?.file), c);
+    return withListFields(prev && !prev.shallow ? prev : shallowCharacter(c), c);
   });
   st.characters.splice(0, st.characters.length, ...out);
   st.thisChid = open ? out.findIndex(x => x.avatar === open.avatar) : undefined;
   if (st.thisChid === -1) st.thisChid = undefined;
+  charactersChanged();
+}
+
+/** A card read in full in its `characters` entry's place (ST getOneCharacter), keeping the entry's list fields. */
+export function putCharacter(index: number, card: Character): void {
+  const prev = st.characters[index];
+  st.characters[index] = Object.assign(fullCharacter(card), {
+    date_added: prev?.date_added,
+    date_last_chat: prev?.date_last_chat,
+    chat_size: prev?.chat_size ?? 0,
+    data_size: prev?.data_size ?? 0,
+    create_date: card.create_date || prev?.create_date,
+  });
+}
+
+/** Called after `characters` or the open card changed (ST's character form follows them, ./character-form.ts). */
+const characterListeners = new Set<() => void>();
+export function onCharactersChanged(listener: () => void): void {
+  characterListeners.add(listener);
+}
+export function charactersChanged(): void {
+  for (const listener of characterListeners) listener();
 }
 
 /** Install a freshly loaded character as `characters[this_chid]`. */
@@ -268,6 +289,7 @@ export function setOpenCharacter(c: Character | null, chatFile?: string): void {
   st.character = c;
   if (!c?.avatar) {
     st.thisChid = undefined;
+    charactersChanged();
     return;
   }
   let idx = st.characters.findIndex(x => x.avatar === c.avatar);
@@ -282,4 +304,5 @@ export function setOpenCharacter(c: Character | null, chatFile?: string): void {
     Object.assign(target, full);
   }
   st.thisChid = idx;
+  charactersChanged();
 }

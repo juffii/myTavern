@@ -633,6 +633,12 @@
   overflow: auto;
   min-width: 0;
 }
+/* a table of inputs that a user who is not an admin sees but cannot change (context-pricing.tsx) */
+.mt-ctx-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
 .mt-ctx-table {
   width: 100%;
   border-collapse: collapse;

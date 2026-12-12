@@ -51,13 +51,13 @@ const HOOK = `(() => {
   });
 })();`;
 // the hook runs as a third-party extension, as it would in SillyTavern
-const hookDir = path.join(appDir, 'extensions', 'HookExt');
+const hookDir = path.join(appDir, 'default-user', 'extensions', 'HookExt');
 fs.mkdirSync(hookDir, { recursive: true });
 fs.writeFileSync(path.join(hookDir, 'manifest.json'), JSON.stringify({ display_name: 'Test hook', js: 'index.js' }));
 fs.writeFileSync(path.join(hookDir, 'index.js'), HOOK);
 
-fs.writeFileSync(path.join(appDir, 'settings.json'), JSON.stringify({
-  version: 2, connectionUiVersion: 2, autoConnect: false, permissionMode: 'allow',
+fs.writeFileSync(path.join(appDir, 'default-user', 'settings.json'), JSON.stringify({
+  version: 2, connectionUiVersion: 2, autoConnect: false, 
   activeProfile: 'fake', presetName: 'Default',
   profiles: [{ id: 'fake', name: 'Fake', provider: 'openai', source: 'custom', baseUrl: `http://127.0.0.1:${fake.address().port}/v1`, model: 'fake' }],
   extensionSettings: { variables: { global: {} } },
@@ -104,7 +104,7 @@ try {
   assert(seen.length > 0, 'the request reached the provider');
   assert(JSON.stringify(seen.at(-1).messages).includes('MUTATED'), 'the edited preset is what gets applied');
 
-  const stored = [path.join(appDir, 'library', 'OpenAI Settings', 'Other.json'), path.join(stDir, 'OpenAI Settings', 'Other.json')].find(p => fs.existsSync(p));
+  const stored = [path.join(appDir, 'default-user', 'OpenAI Settings', 'Other.json'), path.join(stDir, 'OpenAI Settings', 'Other.json')].find(p => fs.existsSync(p));
   assert(stored, 'the edited preset was saved');
   assert(fs.readFileSync(stored, 'utf8').includes('MUTATED'), 'savePreset wrote the edited preset');
   assert.deepEqual(errors, []);

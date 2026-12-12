@@ -4,7 +4,7 @@
  * description }), `init(router)` and optionally `exit()`; a folder is entered through its
  * package.json `main`, else index.js / index.cjs / index.mjs. `init` gets a real express Router whose
  * routes are served under `/api/plugins/<id>`, behind ST's own body parsers (JSON and urlencoded,
- * 500 MB) and with ST's `request.user` ({ profile, directories }) pointing at myTavern's data. Loading
+ * 500 MB) and with ST's `request.user` ({ profile, directories }) of the requesting user. Loading
  * needs `enableServerPlugins` in config.json (off by default, as in ST); with
  * `enableServerPluginsAutoUpdate` (on by default) Git clones are pulled before loading.
  *
@@ -60,17 +60,17 @@ export type UserDirectories = Record<keyof typeof USER_DIRECTORY_TEMPLATE, strin
 /** ST's DEFAULT_USER (src/constants.js), the user every request has while accounts are off. */
 export const DEFAULT_USER = Object.freeze({ handle: 'default-user', name: 'User', created: Date.now(), password: '', admin: true, enabled: true, salt: '' });
 
-/**
- * ST's `getUserDirectories` for myTavern: the library is laid out like an ST user directory; the
- * extensions, vectors and backups myTavern keeps beside it (in its data directory) replace those keys.
- */
-export function userDirectories(libraryRoot: string, dataDir: string): UserDirectories {
+/** ST's `getUserDirectories`: a user's folder (`data/<handle>`) is an ST user directory. */
+export function userDirectories(userRoot: string): UserDirectories {
   const dirs = {} as UserDirectories;
-  for (const [key, rel] of Object.entries(USER_DIRECTORY_TEMPLATE)) dirs[key as keyof UserDirectories] = path.join(libraryRoot, rel);
-  dirs.extensions = path.join(dataDir, 'extensions');
-  dirs.vectors = path.join(dataDir, 'vectors');
-  dirs.backups = path.join(dataDir, 'backups');
+  for (const [key, rel] of Object.entries(USER_DIRECTORY_TEMPLATE)) dirs[key as keyof UserDirectories] = path.join(userRoot, rel);
   return dirs;
+}
+
+/** ST's `request.user`: the user's profile and directories. */
+export interface STRequestUser {
+  profile: { handle: string; name: string; admin?: boolean; [key: string]: unknown };
+  directories: UserDirectories;
 }
 
 const isCommonJS = (file: string) => path.extname(file) === '.js' || path.extname(file) === '.cjs';
@@ -94,16 +94,19 @@ export class ServerPlugins {
 
   constructor(
     readonly dir: string,
-    private readonly options: { enabled: boolean; autoUpdate: boolean; directories: UserDirectories },
+    /** `user`: the requesting user, read as the request comes in */
+    private readonly options: { enabled: boolean; autoUpdate: boolean; user: () => STRequestUser },
   ) {
-    // ST's global middleware in front of every route: body parsers, then setUserDataMiddleware
+    // ST's global middleware in front of every route: setUserDataMiddleware and the body parsers. The user is
+    // set first, while the request is still in the call that hands it over: a parser's callback comes from
+    // the socket, where the server no longer knows whose request it is
     this.app.disable('x-powered-by');
-    this.app.use(express.json({ limit: '500mb' }));
-    this.app.use(express.urlencoded({ extended: true, limit: '500mb' }));
     this.app.use((req, _res, next) => {
-      (req as any).user = { profile: DEFAULT_USER, directories: options.directories };
+      (req as any).user = options.user();
       next();
     });
+    this.app.use(express.json({ limit: '500mb' }));
+    this.app.use(express.urlencoded({ extended: true, limit: '500mb' }));
   }
 
   state(): PluginsState {

@@ -34,7 +34,9 @@ const WATCH = `(() => {
     return orig(input, init);
   };
 })();`;
-// the hook runs as a third-party extension, as it would in SillyTavern
+// the hook runs as a third-party extension, as it would in SillyTavern. It and the settings are written where
+// an earlier version kept them (data/extensions, data/settings.json): the server moves them into the default
+// user's folder as it starts
 const hookDir = path.join(appDir, 'extensions', 'HookExt');
 fs.mkdirSync(hookDir, { recursive: true });
 fs.writeFileSync(path.join(hookDir, 'manifest.json'), JSON.stringify({ display_name: 'Test hook', js: 'index.js' }));
@@ -48,7 +50,7 @@ await data.savePreset('Default', {
 });
 
 fs.writeFileSync(path.join(appDir, 'settings.json'), JSON.stringify({
-  version: 2, connectionUiVersion: 2, autoConnect: false, permissionMode: 'ask', toolMode: 'off',
+  version: 2, connectionUiVersion: 2, autoConnect: false, toolMode: 'off',
   activeProfile: 'mock', presetName: 'Default',
   profiles: [{ id: 'mock', name: 'Mock', provider: 'mock', source: 'mock', baseUrl: '', model: 'mock' }],
   extensionSettings: { variables: { global: {} } },
@@ -102,7 +104,7 @@ try {
   assert.match(forged, /run only from an AI tool call/, 'a forged app header does not get a command past the guard');
   assert.deepEqual(errors, []);
 
-  const chatsDir = [path.join(stDir, 'chats', 'AppFetch'), path.join(appDir, 'library', 'chats', 'AppFetch')].find(d => fs.existsSync(d));
+  const chatsDir = [path.join(stDir, 'chats', 'AppFetch'), path.join(appDir, 'default-user', 'chats', 'AppFetch')].find(d => fs.existsSync(d));
   assert(chatsDir, 'the chat was written');
   const file = fs.readdirSync(chatsDir).find(f => f.endsWith('.jsonl'));
   assert(file, 'the chat file exists');
