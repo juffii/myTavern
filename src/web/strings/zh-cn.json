@@ -2197,5 +2197,7 @@
   "Required role IDs in that server (empty: any member):": "在该服务器里需要的身份组 ID（留空：任何成员）：",
   "Sign-in": "登录方式",
   "Waiting for the myTavern server…": "正在等待 myTavern 服务器…",
-  "The server is not answering. Make sure myTavern is running on its computer (Start.bat or npm start); this page continues by itself once it answers.": "服务器没有回应。请确认 myTavern 正在它所在的电脑上运行（Start.bat 或 npm start）；服务器有回应后本页会自动继续。"
+  "The server is not answering. Make sure myTavern is running on its computer (Start.bat or npm start); this page continues by itself once it answers.": "服务器没有回应。请确认 myTavern 正在它所在的电脑上运行（Start.bat 或 npm start）；服务器有回应后本页会自动继续。",
+  "This character works through scripts that the Tavern Helper extension runs, and it is not installed.": "这个角色通过酒馆助手扩展运行的脚本工作，而酒馆助手还没有安装。",
+  "Install Tavern Helper": "安装酒馆助手"
 }

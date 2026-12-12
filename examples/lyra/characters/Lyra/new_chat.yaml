@@ -1,0 +1,22 @@
+# What a new chat with Lyra shows before the first message, by language (data.extensions.mytavern.new_chat).
+en:
+  text: I'm the assistant built into myTavern. Ask me how something works, or have me write or change a character card, a worldbook or a preset.
+  prompts:
+    - Write a new character card with me
+    - Look over one of my character cards and improve it
+    - Make a worldbook for one of my characters
+    - How do I connect an API?
+zh-cn:
+  text: 我是 myTavern 内置的助手。可以问我 myTavern 怎么用，也可以让我写或修改角色卡、世界书和预设。
+  prompts:
+    - 和我一起写一张新角色卡
+    - 检查并改进我的一张角色卡
+    - 给我的一个角色做一本世界书
+    - 怎么连接 API？
+zh-tw:
+  text: 我是 myTavern 內建的助手。可以問我 myTavern 怎麼用，也可以讓我寫或修改角色卡、世界書和預設。
+  prompts:
+    - 和我一起寫一張新角色卡
+    - 檢查並改進我的一張角色卡
+    - 給我的一個角色做一本世界書
+    - 怎麼連接 API？

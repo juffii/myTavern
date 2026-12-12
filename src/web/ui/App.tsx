@@ -16,6 +16,7 @@ import { CharactersPanel } from './characters';
 import { Dialogs } from './dialogs';
 import { restorePins } from './shell';
 import { Welcome, TemporaryChatStatus } from './welcome';
+import { NewChatIntro } from './new-chat';
 import { ScriptAutocomplete } from './script-autocomplete';
 import { ExpressionStage } from './expressions';
 import { PanelBoundary } from './error-boundary';
@@ -98,6 +99,9 @@ export function App() {
       </Panel>
       <PanelBoundary name={t('Welcome')}>
         <Welcome />
+      </PanelBoundary>
+      <PanelBoundary name={t('Welcome')}>
+        <NewChatIntro />
       </PanelBoundary>
       <TemporaryChatStatus />
       <Dialogs />

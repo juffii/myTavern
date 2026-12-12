@@ -84,6 +84,27 @@ Fields in a card that myTavern does not know are kept as they are when the card 
 
 Click **Alt. Greetings** to the right of the **First message** heading to open the window. **Add** creates a greeting, the up and down arrows reorder them, and **Delete** removes one. In a new chat the first message is the **First message**, and the alternate greetings are its swipes, switched with the arrows beside the message; see [Chats](/en/usage/chats).
 
+## A hint in an empty chat
+
+A new chat with a character that has no first message starts empty. A card can give such an empty chat a hint: the middle of the chat shows the character's name, a line of text and a few prompts to click. Clicking a prompt writes it into the message box, where you can change it before sending. The hint goes with the first message. It is not part of the chat, and nothing of it is sent to the AI. Lyra's card uses it.
+
+The hint is in the card's `data.extensions.mytavern.new_chat`. There is no editor for it yet; it is written into the card's JSON. It is a text, or an object with `text` and `prompts`, or one of those for each interface language:
+
+```json
+"extensions": {
+  "mytavern": {
+    "new_chat": {
+      "en": { "text": "Ask me about the harbour.", "prompts": ["What ships are in today?", "Tell me about the tides"] },
+      "zh-cn": { "text": "可以问我港口的事。", "prompts": ["今天有哪些船进港？", "给我讲讲潮汐"] }
+    }
+  }
+}
+```
+
+With languages, the page takes its own language (such as `zh-cn`), then the language without its region (`zh`), then `en`, and failing those the first one. Up to 6 prompts are shown. A card without the field leaves an empty chat blank, as SillyTavern does.
+
+When the card carries Tavern Helper scripts and Tavern Helper is not installed, a line under the hint says so, with an **Install Tavern Helper** button.
+
 ## Tags and favourites
 
 Type a tag name into the tag field under the avatar and press Enter to add a tag to the character; click the cross on a tag to remove it. These tags are stored in myTavern's settings and are separate from the **Tags to Embed** written into the card. Until a character has tags set here, the list shows the tags embedded in the card.

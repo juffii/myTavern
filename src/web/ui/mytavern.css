@@ -739,6 +739,54 @@ body.mt-delete-mode #chat .mes.selected {
   opacity: 0.75;
 }
 
+/* a chat without messages: what its card gives for it, in the middle */
+#mt-new-chat-host {
+  margin: auto 0;
+}
+.mt-new-chat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 32px 16px;
+  text-align: center;
+}
+.mt-new-chat h2 {
+  margin: 0;
+  font-size: 2em;
+  font-weight: 500;
+}
+.mt-new-chat p {
+  margin: 0;
+  max-width: 34em;
+  line-height: 1.5;
+  opacity: 0.8;
+}
+.mt-new-chat-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 42em;
+}
+.mt-new-chat .menu_button {
+  width: auto;
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  white-space: normal;
+}
+.mt-new-chat-needs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 42em;
+  margin-top: 8px;
+  font-size: 0.9em;
+  opacity: 0.85;
+}
 #mt-welcome-host {
   display: contents;
 }

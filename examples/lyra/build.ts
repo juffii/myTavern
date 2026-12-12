@@ -179,6 +179,8 @@ export async function buildCard(): Promise<{ card: Record<string, any>; world: W
       talkativeness: '0.5', fav: false, world: worldName, depth_prompt: { prompt: '', depth: 4, role: 'system' },
       regex_scripts: regexes,
       tavern_helper: { scripts, variables: {} },
+      // what a chat without messages shows in its middle (core/st/new-chat.ts)
+      ...(exists(path.join(cardDir, 'new_chat.yaml')) ? { mytavern: { new_chat: YAML.parse(read(path.join(cardDir, 'new_chat.yaml'))) } } : {}),
     },
     character_book: convertWorldInfoToCharacterBook(worldName, world),
   };

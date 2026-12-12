@@ -30,6 +30,7 @@ Most fields are sent to the AI, each at the place the preset gives its marker:
 | Character's Note | inserted into the chat at a depth and role in every chat with this character (@ Depth) |
 | Talkativeness | how often the character speaks in group chats with natural order; not sent |
 | Tags, creator, version, Tags to Embed | metadata; not sent |
+| data.extensions.mytavern.new_chat | myTavern's own, in the card's JSON only (no editor, not among the card's files): what a chat without messages shows in its middle under the character's name. A text, or { text, prompts } (up to 6 prompts; clicking one writes it into the message box), or one of those per interface language ({ "en": …, "zh-cn": … }; the page's language, then its base language, then en, then the first). It goes with the first message, is no part of the chat and is never sent. Under it a card with Tavern Helper scripts gets an Install Tavern Helper button while that extension is missing |
 
 Advanced Definitions shows token counts. Permanent tokens are the ones sent with every request, whatever happens in the chat.
 
