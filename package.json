@@ -13,13 +13,13 @@
     "chat-frontend"
   ],
   "license": "AGPL-3.0-only",
-  "homepage": "https://jyf050709.github.io/myTavern/",
+  "homepage": "https://juffii.github.io/myTavern/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jyf050709/myTavern.git"
+    "url": "git+https://github.com/juffii/myTavern.git"
   },
   "bugs": {
-    "url": "https://github.com/jyf050709/myTavern/issues"
+    "url": "https://github.com/juffii/myTavern/issues"
   },
   "type": "module",
   "scripts": {

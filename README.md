@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://jyf050709.github.io/myTavern/">文档</a> ·
-  <a href="https://jyf050709.github.io/myTavern/guide/installation">安装</a> ·
+  <a href="https://juffii.github.io/myTavern/">文档</a> ·
+  <a href="https://juffii.github.io/myTavern/guide/installation">安装</a> ·
   <a href="README.en.md">English</a>
 </p>
 
@@ -39,7 +39,7 @@ myTavern 是一个运行在自己电脑上的角色扮演前端。它使用和 S
 需要 [Node.js](https://nodejs.org/) 20.11 或更高版本。安装和更新第三方扩展还需要 [Git](https://git-scm.com/)。
 
 ```bash
-git clone https://github.com/jyf050709/myTavern.git
+git clone https://github.com/juffii/myTavern.git
 cd myTavern
 npm install
 npm run build
@@ -52,41 +52,41 @@ Windows 下可以直接双击 `Start.bat`：它会安装缺少的依赖，在程
 
 其他安装方式：
 
-- **发行包**：在 [Releases](https://github.com/jyf050709/myTavern/releases) 下载。Windows 包自带 Node.js 和依赖，解压后双击 `Start.bat` 即可。
-- **Docker**：见[用 Docker 运行](https://jyf050709.github.io/myTavern/guide/docker)。
+- **发行包**：在 [Releases](https://github.com/juffii/myTavern/releases) 下载。Windows 包自带 Node.js 和依赖，解压后双击 `Start.bat` 即可。
+- **Docker**：见[用 Docker 运行](https://juffii.github.io/myTavern/guide/docker)。
 
-第一次启动会在程序目录下生成 `config.json` 和数据文件夹 `data`。接下来按[第一次对话](https://jyf050709.github.io/myTavern/guide/first-chat)连接 API、导入角色卡并开始聊天。
+第一次启动会在程序目录下生成 `config.json` 和数据文件夹 `data`。接下来按[第一次对话](https://juffii.github.io/myTavern/guide/first-chat)连接 API、导入角色卡并开始聊天。
 
 ## 文档
 
-完整文档在 <https://jyf050709.github.io/myTavern/>，中文和英文内容相同。
+完整文档在 <https://juffii.github.io/myTavern/>，中文和英文内容相同。
 
 | 栏目 | 内容 |
 |---|---|
-| [指南](https://jyf050709.github.io/myTavern/guide/what-is-mytavern) | myTavern 是什么、安装与更新、第一次对话、使用 SillyTavern 的数据、常见问题 |
-| [使用](https://jyf050709.github.io/myTavern/usage/connections) | API 连接、角色卡与用户角色、聊天、预设与提示词、世界书、正则与快速回复、外观与设置 |
-| [智能体](https://jyf050709.github.io/myTavern/agent/overview) | 工具调用、权限、撤销工具改动、本机文件与命令、预览与工作台、后台生成 |
-| [Lyra](https://jyf050709.github.io/myTavern/lyra/overview) | 认识 Lyra、用 Lyra 写卡与改卡、试玩与检查 |
-| [扩展](https://jyf050709.github.io/myTavern/extensions/installing) | 安装与管理扩展、酒馆助手与提示词模板、角色表情、向量存储与 Data Bank、图像生成、上下文管理、提示词缓存、服务器插件 |
-| [部署与管理](https://jyf050709.github.io/myTavern/admin/configuration) | config.json、数据与备份、远程访问、用户账户、备份与同步 |
-| [开发](https://jyf050709.github.io/myTavern/dev/compatibility) | 兼容范围、注册 AI 工具、参与开发 |
+| [指南](https://juffii.github.io/myTavern/guide/what-is-mytavern) | myTavern 是什么、安装与更新、第一次对话、使用 SillyTavern 的数据、常见问题 |
+| [使用](https://juffii.github.io/myTavern/usage/connections) | API 连接、角色卡与用户角色、聊天、预设与提示词、世界书、正则与快速回复、外观与设置 |
+| [智能体](https://juffii.github.io/myTavern/agent/overview) | 工具调用、权限、撤销工具改动、本机文件与命令、预览与工作台、后台生成 |
+| [Lyra](https://juffii.github.io/myTavern/lyra/overview) | 认识 Lyra、用 Lyra 写卡与改卡、试玩与检查 |
+| [扩展](https://juffii.github.io/myTavern/extensions/installing) | 安装与管理扩展、酒馆助手与提示词模板、角色表情、向量存储与 Data Bank、图像生成、上下文管理、提示词缓存、服务器插件 |
+| [部署与管理](https://juffii.github.io/myTavern/admin/configuration) | config.json、数据与备份、远程访问、用户账户、备份与同步 |
+| [开发](https://juffii.github.io/myTavern/dev/compatibility) | 兼容范围、注册 AI 工具、参与开发 |
 
 文档的源文件在 [docs/](docs/)，是一个 VitePress 站点。
 
 ## 已经在用 SillyTavern
 
-myTavern 独立运行，不需要 ST。如果同一台电脑上装有 ST，myTavern 会找到它的用户数据目录，直接显示其中的角色卡、世界书和预设。在 myTavern 里修改它们时，改动存进 myTavern 自己的库，ST 的原文件保持不变。聊天、设置和 API 密钥归 myTavern 自己，不与 ST 共用。详见[使用 SillyTavern 的数据](https://jyf050709.github.io/myTavern/guide/sillytavern-data)。
+myTavern 独立运行，不需要 ST。如果同一台电脑上装有 ST，myTavern 会找到它的用户数据目录，直接显示其中的角色卡、世界书和预设。在 myTavern 里修改它们时，改动存进 myTavern 自己的库，ST 的原文件保持不变。聊天、设置和 API 密钥归 myTavern 自己，不与 ST 共用。详见[使用 SillyTavern 的数据](https://juffii.github.io/myTavern/guide/sillytavern-data)。
 
 ## 安全须知
 
-- myTavern 默认只监听 `127.0.0.1`。要让其他设备访问，必须先在 `config.json` 里设置访问密码，或者开启用户账户并给每个管理员设置密码，见[远程访问](https://jyf050709.github.io/myTavern/admin/remote-access)。
-- 让 AI 工具在本机运行命令、读写工具文件夹以外的文件，需要在 `config.json` 里打开 `allowShell`，默认关闭。打开前请先读[本机文件与命令](https://jyf050709.github.io/myTavern/agent/files-and-commands)。
+- myTavern 默认只监听 `127.0.0.1`。要让其他设备访问，必须先在 `config.json` 里设置访问密码，或者开启用户账户并给每个管理员设置密码，见[远程访问](https://juffii.github.io/myTavern/admin/remote-access)。
+- 让 AI 工具在本机运行命令、读写工具文件夹以外的文件，需要在 `config.json` 里打开 `allowShell`，默认关闭。打开前请先读[本机文件与命令](https://juffii.github.io/myTavern/agent/files-and-commands)。
 - 第三方扩展、角色卡里的脚本和服务器插件都是代码，只安装来源可信的。
 - API 密钥保存在数据文件夹里。分享或备份数据文件夹时注意不要把密钥一起交出去。
 
 ## 参与
 
-问题和建议请提到 [Issues](https://github.com/jyf050709/myTavern/issues)，也欢迎 Pull Request。
+问题和建议请提到 [Issues](https://github.com/juffii/myTavern/issues)，也欢迎 Pull Request。
 
 ```bash
 npm run dev         # 开发模式，界面在 http://localhost:5173
@@ -94,7 +94,7 @@ npm test            # 单元测试
 npm run typecheck   # 类型检查
 ```
 
-目录结构、浏览器测试和文档站的构建方法见[参与开发](https://jyf050709.github.io/myTavern/dev/contributing)。
+目录结构、浏览器测试和文档站的构建方法见[参与开发](https://juffii.github.io/myTavern/dev/contributing)。
 
 ## 许可与致谢
 

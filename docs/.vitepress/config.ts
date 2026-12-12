@@ -1,6 +1,6 @@
 import { defineConfig, type DefaultTheme } from 'vitepress';
 
-const REPO = 'https://github.com/jyf050709/myTavern';
+const REPO = 'https://github.com/juffii/myTavern';
 
 type Lang = 'zh' | 'en';
 interface Section {
@@ -139,7 +139,7 @@ const zhSearch = {
 };
 
 export default defineConfig({
-  // served from https://jyf050709.github.io/myTavern/
+  // served from https://juffii.github.io/myTavern/
   base: '/myTavern/',
   title: 'myTavern',
   cleanUrls: true,

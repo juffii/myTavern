@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://jyf050709.github.io/myTavern/en/">Documentation</a> ·
-  <a href="https://jyf050709.github.io/myTavern/en/guide/installation">Installation</a> ·
+  <a href="https://juffii.github.io/myTavern/en/">Documentation</a> ·
+  <a href="https://juffii.github.io/myTavern/en/guide/installation">Installation</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
@@ -39,7 +39,7 @@ myTavern is a roleplay frontend that runs on your own computer. It uses the same
 [Node.js](https://nodejs.org/) 20.11 or later is required. Installing and updating third-party extensions also needs [Git](https://git-scm.com/).
 
 ```bash
-git clone https://github.com/jyf050709/myTavern.git
+git clone https://github.com/juffii/myTavern.git
 cd myTavern
 npm install
 npm run build
@@ -52,41 +52,41 @@ On Windows you can double-click `Start.bat` instead: it installs missing depende
 
 Other ways to install:
 
-- **Release packages**: download from [Releases](https://github.com/jyf050709/myTavern/releases). The Windows package contains Node.js and the dependencies: unpack it and double-click `Start.bat`.
-- **Docker**: see [Running with Docker](https://jyf050709.github.io/myTavern/en/guide/docker).
+- **Release packages**: download from [Releases](https://github.com/juffii/myTavern/releases). The Windows package contains Node.js and the dependencies: unpack it and double-click `Start.bat`.
+- **Docker**: see [Running with Docker](https://juffii.github.io/myTavern/en/guide/docker).
 
-The first start creates `config.json` and the data folder `data` in the program folder. From there, [Your first chat](https://jyf050709.github.io/myTavern/en/guide/first-chat) walks through connecting an API, importing a character card and starting a chat.
+The first start creates `config.json` and the data folder `data` in the program folder. From there, [Your first chat](https://juffii.github.io/myTavern/en/guide/first-chat) walks through connecting an API, importing a character card and starting a chat.
 
 ## Documentation
 
-The full documentation is at <https://jyf050709.github.io/myTavern/en/>, with the same content in Chinese and English.
+The full documentation is at <https://juffii.github.io/myTavern/en/>, with the same content in Chinese and English.
 
 | Section | Contents |
 |---|---|
-| [Guide](https://jyf050709.github.io/myTavern/en/guide/what-is-mytavern) | What myTavern is, installation and updating, your first chat, using SillyTavern data, FAQ |
-| [Usage](https://jyf050709.github.io/myTavern/en/usage/connections) | API connections, character cards and personas, chats, presets and prompts, World Info, regex and Quick Replies, appearance and settings |
-| [Agent](https://jyf050709.github.io/myTavern/en/agent/overview) | Tool calls, permissions, undoing tool changes, files and commands on this computer, previews and the workbench, background generation |
-| [Lyra](https://jyf050709.github.io/myTavern/en/lyra/overview) | Meet Lyra, writing and editing cards with Lyra, play-testing and checking |
-| [Extensions](https://jyf050709.github.io/myTavern/en/extensions/installing) | Installing and managing extensions, Tavern Helper and Prompt Template, character expressions, vector storage and Data Bank, image generation, Context Manager, prompt caching, server plugins |
-| [Administration](https://jyf050709.github.io/myTavern/en/admin/configuration) | config.json, data and backups, remote access, user accounts, backup and sync |
-| [Development](https://jyf050709.github.io/myTavern/en/dev/compatibility) | Compatibility, registering AI tools, contributing |
+| [Guide](https://juffii.github.io/myTavern/en/guide/what-is-mytavern) | What myTavern is, installation and updating, your first chat, using SillyTavern data, FAQ |
+| [Usage](https://juffii.github.io/myTavern/en/usage/connections) | API connections, character cards and personas, chats, presets and prompts, World Info, regex and Quick Replies, appearance and settings |
+| [Agent](https://juffii.github.io/myTavern/en/agent/overview) | Tool calls, permissions, undoing tool changes, files and commands on this computer, previews and the workbench, background generation |
+| [Lyra](https://juffii.github.io/myTavern/en/lyra/overview) | Meet Lyra, writing and editing cards with Lyra, play-testing and checking |
+| [Extensions](https://juffii.github.io/myTavern/en/extensions/installing) | Installing and managing extensions, Tavern Helper and Prompt Template, character expressions, vector storage and Data Bank, image generation, Context Manager, prompt caching, server plugins |
+| [Administration](https://juffii.github.io/myTavern/en/admin/configuration) | config.json, data and backups, remote access, user accounts, backup and sync |
+| [Development](https://juffii.github.io/myTavern/en/dev/compatibility) | Compatibility, registering AI tools, contributing |
 
 The sources are in [docs/](docs/), a VitePress site.
 
 ## If you already use SillyTavern
 
-myTavern runs on its own and does not need ST. If ST is installed on the same computer, myTavern finds its user data folder and shows the character cards, worldbooks and presets in it. When you edit them in myTavern, the changes are saved in myTavern's own library and ST's files stay as they were. Chats, settings and API keys belong to myTavern and are not shared with ST. See [Using SillyTavern data](https://jyf050709.github.io/myTavern/en/guide/sillytavern-data).
+myTavern runs on its own and does not need ST. If ST is installed on the same computer, myTavern finds its user data folder and shows the character cards, worldbooks and presets in it. When you edit them in myTavern, the changes are saved in myTavern's own library and ST's files stay as they were. Chats, settings and API keys belong to myTavern and are not shared with ST. See [Using SillyTavern data](https://juffii.github.io/myTavern/en/guide/sillytavern-data).
 
 ## Security notes
 
-- myTavern listens on `127.0.0.1` only by default. Before other devices can reach it, an access password must be set in `config.json`, or user accounts turned on with a password for every admin; see [Remote access](https://jyf050709.github.io/myTavern/en/admin/remote-access).
-- Letting AI tools run commands on the computer and read or write files outside the tools' own folders requires `allowShell` in `config.json`, which is off by default. Read [Files and commands on this computer](https://jyf050709.github.io/myTavern/en/agent/files-and-commands) before turning it on.
+- myTavern listens on `127.0.0.1` only by default. Before other devices can reach it, an access password must be set in `config.json`, or user accounts turned on with a password for every admin; see [Remote access](https://juffii.github.io/myTavern/en/admin/remote-access).
+- Letting AI tools run commands on the computer and read or write files outside the tools' own folders requires `allowShell` in `config.json`, which is off by default. Read [Files and commands on this computer](https://juffii.github.io/myTavern/en/agent/files-and-commands) before turning it on.
 - Third-party extensions, scripts inside character cards and server plugins are code. Install only what you trust.
 - API keys are stored in the data folder. Take care not to hand them over when sharing or backing up that folder.
 
 ## Contributing
 
-Bug reports and suggestions go to [Issues](https://github.com/jyf050709/myTavern/issues); pull requests are welcome.
+Bug reports and suggestions go to [Issues](https://github.com/juffii/myTavern/issues); pull requests are welcome.
 
 ```bash
 npm run dev         # development mode, UI at http://localhost:5173
@@ -94,7 +94,7 @@ npm test            # unit tests
 npm run typecheck   # type check
 ```
 
-The directory layout, the browser tests and how to build the documentation site are described in [Contributing](https://jyf050709.github.io/myTavern/en/dev/contributing).
+The directory layout, the browser tests and how to build the documentation site are described in [Contributing](https://juffii.github.io/myTavern/en/dev/contributing).
 
 ## Licence and credits
 

@@ -1,6 +1,6 @@
 # myTavern：AI 能在回复里动手做事的酒馆前端
-# 项目地址：https://github.com/jyf050709/myTavern
-# 文档：https://jyf050709.github.io/myTavern/
+# 项目地址：https://github.com/juffii/myTavern
+# 文档：https://juffii.github.io/myTavern/
 
 myTavern 是一个兼容 SillyTavern 生态的角色扮演前端。它独立运行，不需要装酒馆；角色卡、世界书、预设、正则、快速回复照常用，酒馆助手、提示词模板这些扩展从 Git 地址安装，和在酒馆里一样。兼容层目前对应 SillyTavern 1.19.0。
 
@@ -37,27 +37,27 @@ myTavern 是一个兼容 SillyTavern 生态的角色扮演前端。它独立运�
 ## 安装
 需要 Node.js 20.11 或更高版本，装扩展还需要 Git。
 ```
-git clone https://github.com/jyf050709/myTavern.git
+git clone https://github.com/juffii/myTavern.git
 cd myTavern
 npm install
 npm run build
 npm start
 ```
 然后打开 http://127.0.0.1:8100 。Windows 下可以直接双击 `Start.bat`。
-详细步骤：https://jyf050709.github.io/myTavern/guide/installation
-第一次用可以跟着走一遍：https://jyf050709.github.io/myTavern/guide/first-chat
+详细步骤：https://juffii.github.io/myTavern/guide/installation
+第一次用可以跟着走一遍：https://juffii.github.io/myTavern/guide/first-chat
 
 ## 现在还没有的
 - 没有安卓、iOS 和桌面安装包，需要自己装 Node 运行。
 - 只支持对话补全（Chat Completion）接口，不支持文本补全。
 - 没有 TTS、总结、翻译这几个酒馆自带扩展，没有 SillyTavern Extras。
 - 只有单用户，没有多账户。
-- 完整的兼容范围：https://jyf050709.github.io/myTavern/dev/compatibility
+- 完整的兼容范围：https://juffii.github.io/myTavern/dev/compatibility
 
 ## 给写脚本和扩展的作者
-- 脚本和扩展可以注册给 AI 调用的工具，支持酒馆的 `registerFunctionTool`。说明在这里：https://jyf050709.github.io/myTavern/dev/tools-api
+- 脚本和扩展可以注册给 AI 调用的工具，支持酒馆的 `registerFunctionTool`。说明在这里：https://juffii.github.io/myTavern/dev/tools-api
 - Lyra 本身就是一张角色卡加一个酒馆助手脚本，源码在仓库的 `examples/lyra`，可以当作写工具的参考。
 
 ## 反馈
-这是第一个公开版本，bug 肯定不少。问题和建议欢迎提 issue 或 PR：https://github.com/jyf050709/myTavern/issues
+这是第一个公开版本，bug 肯定不少。问题和建议欢迎提 issue 或 PR：https://github.com/juffii/myTavern/issues
 开源许可是 AGPL-3.0。

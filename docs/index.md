@@ -55,7 +55,7 @@ features:
 需要 [Node.js](https://nodejs.org/) 20.11 或更高版本。
 
 ```bash
-git clone https://github.com/jyf050709/myTavern.git
+git clone https://github.com/juffii/myTavern.git
 cd myTavern
 npm install && npm run build && npm start
 ```

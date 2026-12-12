@@ -20,7 +20,7 @@ Any current browser such as Chrome or Edge works. The first install needs an int
 With Git installed, open a terminal where you want myTavern to live and clone the repository:
 
 ```bash
-git clone https://github.com/jyf050709/myTavern.git
+git clone https://github.com/juffii/myTavern.git
 cd myTavern
 ```
 

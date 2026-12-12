@@ -55,7 +55,7 @@ features:
 [Node.js](https://nodejs.org/) 20.11 or later is required.
 
 ```bash
-git clone https://github.com/jyf050709/myTavern.git
+git clone https://github.com/juffii/myTavern.git
 cd myTavern
 npm install && npm run build && npm start
 ```

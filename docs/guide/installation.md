@@ -20,7 +20,7 @@ Git 不是启动所必需的，但下面几件事要用到它，建议一并安�
 装了 Git 的话，在想放置 myTavern 的位置打开终端，克隆仓库：
 
 ```bash
-git clone https://github.com/jyf050709/myTavern.git
+git clone https://github.com/juffii/myTavern.git
 cd myTavern
 ```
 
