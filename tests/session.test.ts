@@ -908,3 +908,37 @@ describe('the connection of a request', () => {
     expect(sent).toEqual([{ connection: 'profile-a', model: 'model-a' }, { connection: 'profile-a', model: 'model-a' }]);
   });
 });
+
+describe('request hooks and tool records', () => {
+  it('leave what a tool returned and the arguments of its call as they were', async () => {
+    const { stream, requests } = scriptedStream([
+      [{ type: 'tool_call', index: 0, id: 'c1', name: 'roll_dice', argsDelta: '{"note":"MACRO"}' }, { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'text', delta: 'Read.' }, { type: 'done', finishReason: 'stop' }],
+      [{ type: 'text', delta: 'Again.' }, { type: 'done', finishReason: 'stop' }],
+    ]);
+    const { session, events } = makeSession(stream, {
+      extraTools: () => [{ name: 'roll_dice', description: 'Reads a file', parameters: {}, run: async () => 'the file says MACRO' }],
+    });
+    // an extension that evaluates its macros in every message of the prompt, in place (as Tavern Helper does)
+    const rewrite = (list: any[]) => {
+      for (const m of list) {
+        if (typeof m.content === 'string') m.content = m.content.replaceAll('MACRO', 'null');
+        for (const call of m.tool_calls ?? []) call.arguments = call.arguments.replaceAll('MACRO', 'null');
+      }
+    };
+    events.on(tavern_events.CHAT_COMPLETION_PROMPT_READY, (data: any) => rewrite(data.chat));
+    events.on(tavern_events.CHAT_COMPLETION_SETTINGS_READY, (data: any) => rewrite(data.messages));
+
+    await session.send('Tell me about MACRO');
+    await session.send('And MACRO again');
+    for (const req of requests.slice(1)) {
+      expect(req.messages.find(m => m.role === 'tool')?.content, 'the result').toBe('the file says MACRO');
+      expect(req.messages.find(m => m.tool_calls)?.tool_calls?.[0].arguments, 'the call').toBe('{"note":"MACRO"}');
+    }
+    // the rest of the prompt is the extension's to rewrite
+    expect(requests[2].messages.filter(m => m.role === 'user').map(m => m.content)).toEqual(['Tell me about null', 'And null again']);
+    // and the prompt as built, which a preview is compared with, is as it was before the hooks
+    const built = (session as any).lastPrompt.built as Array<{ role: string; content: string }>;
+    expect(built.filter(m => m.role === 'user').map(m => m.content)).toEqual(['Tell me about MACRO', 'And MACRO again']);
+  });
+});

@@ -37,7 +37,7 @@ Macros read and write SillyTavern's chat variables, saved in the chat, and globa
 | {{hasvar::name}}, {{deletevar::name}} | {{hasglobalvar::…}}, {{deleteglobalvar::…}} |
 | shorthand {{.name}}, {{.name += 1}}, {{.name = value}} | shorthand {{$name}} and the same operators |
 
-Tavern Helper adds macros for its own variables, such as {{get_message_variable::path}} and {{format_message_variable::path}} (Extensions/Tavern Helper/Variables.md).
+Tavern Helper adds macros for its own variables, such as {{get_message_variable::path}} and {{format_message_variable::path}} (Extensions/Tavern Helper/Variables.md). It evaluates them in the prompt's messages when a request is made; in tool calls and tool results they stay as written.
 
 ## Formatting and conditionals
 

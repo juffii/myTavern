@@ -8,7 +8,7 @@ Prompt Template (ST-Prompt-Template, https://github.com/zonde306/ST-Prompt-Templ
 
 ## When templates run on a prompt
 
-myTavern first assembles the prompt from the preset, worldbooks, character card and chat history, expanding macros on the way. Prompt Template then evaluates every <% … %> in the assembled messages, at the CHAT_COMPLETION_SETTINGS_READY event, and the request is sent afterwards. Because macros are expanded first, a template can read a macro's result, but text a template outputs is not expanded as a macro.
+myTavern first assembles the prompt from the preset, worldbooks, character card and chat history, expanding macros on the way. Prompt Template then evaluates every <% … %> in the assembled messages, at the CHAT_COMPLETION_SETTINGS_READY event, and the request is sent afterwards. Tool calls and tool results are the exception: myTavern sends them as they are, so a template in a file a tool read is not run. Because macros are expanded first, a template can read a macro's result, but text a template outputs is not expanded as a macro.
 
 Worldbook entries are activated before templates run, so text a template outputs cannot activate selective entries; the exception is an entry marked @@preprocessing (Extensions/Prompt Template/Special entries and settings.md).
 

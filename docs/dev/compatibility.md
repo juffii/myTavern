@@ -31,7 +31,7 @@ myTavern 的用户文件夹 `data/default-user` 按 SillyTavern 用户目录的�
 - `SillyTavern.getContext()`：具有 SillyTavern 1.19.0 上下文的全部键。聊天、聊天元数据、角色列表、`extensionSettings`、扩展提示词等是活的对象，与 SillyTavern 一样可以直接修改。
 - 页面全局对象：jQuery 3.5.1、jQuery UI、toastr、select2 等 SillyTavern 以页面脚本加载的库，以及 `_`（lodash）、`YAML`、`z`（zod）、`showdown`、`DOMPurify`、`hljs` 和 `SillyTavern`。
 - SillyTavern 脚本模块：扩展按相对路径导入的模块（`script.js`、`scripts/extensions.js`、`scripts/popup.js`、`scripts/world-info.js`、`scripts/slash-commands/SlashCommandParser.js` 等）由 myTavern 的服务器回应，导出与 SillyTavern 1.19.0 同路径模块相同的全部名称。已实现的名称绑定到 myTavern 的实现，并像 SillyTavern 的 `let` 绑定一样随状态变化；尚未实现的名称仍可导入，被调用时在控制台打印 `[myTavern] SillyTavern's <名称> (<模块>) is not available in myTavern`，不会使扩展整体加载失败。
-- 事件：`eventSource` 与 `event_types` 使用 SillyTavern 的事件名，在对应的时机以相同的参数发出。
+- 事件：`eventSource` 与 `event_types` 使用 SillyTavern 的事件名，在对应的时机以相同的参数发出。`CHAT_COMPLETION_PROMPT_READY` 和 `CHAT_COMPLETION_SETTINGS_READY` 的处理函数可以改写提示词里的消息，工具调用和工具结果除外：它们按原样发给模型，工具读到的文件里即使有宏或模板也不会被求值。
 - 斜杠命令与 STscript：STscript 语法（管道、闭包、变量、宏等）由 myTavern 自己的解析器实现，命令声明和帮助文本取自 SillyTavern。扩展可以用 `SlashCommandParser.addCommandObject` 和 `registerSlashCommand` 注册命令。
 - 宏：SillyTavern 的宏，以及 SillyTavern 1.19 宏引擎的注册接口（`macros.register` 等）；扩展注册的宏在所有替换宏的地方生效。
 - 生成：`generate`、`generateQuietPrompt`、`generateRaw`、`sendStreamingRequest`、`ChatCompletionService` 与 `ConnectionManagerRequestService`；`ToolManager` 的函数工具注册；清单中的 `generate_interceptor`。生成请求以 SillyTavern 的格式经过 `/api/backends/chat-completions/generate`，通过修改 `window.fetch` 改写请求的扩展能看到并替换它。

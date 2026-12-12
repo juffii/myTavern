@@ -16,7 +16,7 @@
  * *_RENDERED event, because listeners of those events read the rendered DOM.
  */
 import { cloneDeep, debounce } from 'lodash-es';
-import { fromSTMessage, toSTMessage } from './llm/content';
+import { copyMessage, fromSTMessage, keepToolRecords, toSTMessage } from './llm/content';
 import type { Character, ChatHeader, ChatMessage, Persona, Preset, RegexScript, WorldEntry, AgentStep, AgentToolCall, InjectedLore, Role } from './st/types';
 import { RegexPlacement } from './st/types';
 import { addSwipe, ensureSwipes, getMessageVariables, keepCurrentSwipe, selectSwipe, setMessageVariables, swipeIndex, syncSwipe } from './st/chat';
@@ -825,14 +825,15 @@ export class ChatSession {
     let messages = result.messages;
     const prefix = ['normal', 'regenerate', 'swipe'].includes(type) ? assembled.substitute(this.config.replyPrefix ?? '') : '';
     if (prefix) messages.push({ role: 'assistant', content: prefix });
-    const built = [...messages];
+    // copies: a hook that edits a message in place edits the one it was given
+    const built = messages.map(copyMessage);
     if (!dryRun) {
       // extensions get ST's messages (pictures as content parts) and may rewrite them
       const ready = { chat: messages.map(toSTMessage), dryRun };
       await this.events.emit(tavern_events.CHAT_COMPLETION_PROMPT_READY, ready);
       const afterData = { prompt: ready.chat };
       await this.events.emit(tavern_events.GENERATE_AFTER_DATA, afterData, dryRun);
-      messages = afterData.prompt.map(fromSTMessage);
+      messages = keepToolRecords(built, afterData.prompt.map(fromSTMessage));
     }
     // Preview does not run arbitrary extension/template code in the live browser host.
     return { type, layout: 'conversation', plan, result, messages, built, tools: toolNames, availableTools: tools, at: Date.now(), assembled };
@@ -1004,6 +1005,9 @@ export class ChatSession {
   private async settingsReady(messages: LLMMessage[], type: GenerationType, jsonSchema?: unknown, available?: AgentTool[], overrides?: Partial<LLMRequest>): Promise<{ messages: LLMMessage[]; tools?: AgentTool[]; request: Omit<LLMRequest, 'messages' | 'tools'> }> {
     const r = { ...this.config.request, ...overrides };
     if (r.stop && this.config.stoppingStringsMacro !== false) r.stop = r.stop.map(text => this.substitute(text));
+    // listeners get the messages themselves (ST's generate_data: an extension knows its own by identity)
+    // and may edit them in place: the tool records are kept from this copy
+    const before = messages.map(copyMessage);
     const data: Record<string, any> = {
       type,
       messages: messages.map(toSTMessage),
@@ -1034,7 +1038,7 @@ export class ChatSession {
     };
     await this.events.emit(tavern_events.CHAT_COMPLETION_SETTINGS_READY, data);
     // listeners such as prompt templates may render a message to nothing; it is not sent
-    const out = dropEmptyMessages((Array.isArray(data.messages) ? data.messages : messages).map(fromSTMessage));
+    const out = dropEmptyMessages(keepToolRecords(before, (Array.isArray(data.messages) ? data.messages : messages).map(fromSTMessage)));
     const selectedTools = available === undefined ? undefined : (data.tools ?? []).map((def: any) => {
       const d = def.function ?? def;
       const tool = available.find(t => t.name === d.name);
