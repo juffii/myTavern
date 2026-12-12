@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import { applyPatch, PatchError, type PatchOp } from '../core/json-patch';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
@@ -68,6 +69,7 @@ import { ServerPlugins } from './plugins';
 import express from 'express';
 import { mountSTSecrets } from './st-secrets';
 import { registerSTRoutes } from './st-routes';
+import { launchBrowser, localHost } from './browser-launch';
 import { removeMetadata, renameMetadata } from './image-metadata';
 import { MigrationError, moveToUserFolder } from './user-migration';
 import { DEFAULT_USER_HANDLE, closeUser, currentUser, forward, initUsers, openUser, openedUser, openedUsers, requestUser, userByToken } from './user-context';
@@ -3135,12 +3137,34 @@ if (fs.existsSync(webDir)) {
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, info => {
   // the headless browser's pages open the app where it listens (a wildcard host is reached on loopback)
-  browser.setBase(`http://${['0.0.0.0', '::', ''].includes(config.host) ? '127.0.0.1' : config.host.includes(':') ? `[${config.host}]` : config.host}:${info.port}`);
-  console.log(`myTavern server on http://${config.host}:${info.port}${config.auth ? ' (password required)' : ''}`);
-  console.log(`myTavern data: ${defaultUser.root}`);
-  if (defaultUser.library.source.available) console.log(`SillyTavern characters, world books and presets (read-only): ${config.stDataDir}`);
-  console.log(`Generation log: ${config.logGenerations}${config.logGenerations === 'off' ? '' : `, full prompts in ${defaultUser.genLogDir}`} (logGenerations in config.json: summary / full / off)`);
+  const local = `http://${localHost(config.host)}:${info.port}`;
+  browser.setBase(local);
+  // colours only in a terminal: scripts and tests read these lines too
+  const colours = process.stdout.isTTY && !process.env.NO_COLOR;
+  const paint = (code: number, text: string) => (colours ? `\x1b[${code}m${text}\x1b[0m` : text);
+  const row = (label: string, value: string) => console.log(`  ${label.padEnd(18)}${value}`);
+  console.log(`\nmyTavern ${appVersion()} ${paint(90, `(SillyTavern ${stVersion} compatible)`)}\n`);
+  row('Data folder', defaultUser.root);
+  if (defaultUser.library.source.available) row('SillyTavern data', `${config.stDataDir} (read-only)`);
+  row('Generation log', config.logGenerations === 'off' ? 'off' : `${config.logGenerations}, full prompts in ${defaultUser.genLogDir}`);
+  if (accounts) row('User accounts', 'on');
+  console.log('');
+  // the line scripts wait for and read the address from
+  console.log(`myTavern server on ${paint(36, `http://${config.host.includes(':') ? `[${config.host}]` : config.host}:${info.port}`)}${config.auth ? ' (password required)' : ''}`);
+  if (localHost(config.host) !== config.host && !config.host.includes(':')) {
+    // listening on every address: where it is on this computer, and on its network
+    console.log(`  ${'On this computer'.padEnd(18)}${paint(36, local)}`);
+    for (const address of Object.values(os.networkInterfaces()).flat()) {
+      if (address && address.family === 'IPv4' && !address.internal) console.log(`  ${'On the network'.padEnd(18)}${paint(36, `http://${address.address}:${info.port}`)}`);
+    }
+  }
+  console.log(paint(90, 'Keep this window open while you use myTavern. Ctrl+C stops the server.'));
+  void launchBrowser(config, info.port);
 });
+/** myTavern's own version (package.json). */
+function appVersion(): string {
+  try { return String(JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')).version ?? ''); } catch { return ''; }
+}
 if (config.enableServerPlugins) {
   // ST's exitProcess: the plugins' exit functions run before the process ends
   let exiting = false;

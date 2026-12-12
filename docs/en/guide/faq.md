@@ -20,7 +20,7 @@ The usual cause is that myTavern is already running in another window; use that 
 
 ### The browser cannot connect
 
-`Start.bat` opens the browser first and starts the server after, so the page may load before the server is up. Reload the page once `myTavern server on http://127.0.0.1:8100` appears in the startup window. If you changed the port, `Start.bat` still opens 8100 and you have to type the new address yourself. After the server's window is closed, the page cannot connect either.
+The server the page connects to is not running. After the server's window is closed the page cannot connect; double-click `Start.bat` again and wait for `myTavern server on http://127.0.0.1:8100` in the startup window. A page that was open before shows **Waiting for the myTavern server…** meanwhile and continues by itself once the server answers. If you changed the port, the port in the address changes with it; `Start.bat` opens the address the server really uses.
 
 ### The page only shows 404 Not Found
 

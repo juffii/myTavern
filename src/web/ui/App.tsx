@@ -48,7 +48,7 @@ export function App() {
   if (error)
     return (
       <Portal target="sheld">
-        <div className="mt-fatal">
+        <div className="mt-fatal mt-startup-fatal">
           <h3>{t('Startup failed')}</h3>
           <pre>{error}</pre>
           <div className="menu_button" onClick={() => location.reload()}>

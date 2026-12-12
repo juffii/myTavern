@@ -34,16 +34,23 @@ On Windows, double-click `Start.bat` in the folder. On every start it does the f
 
 1. Checks the dependencies. If there is no `node_modules` yet, or the contents of `package.json` or `package-lock.json` differ from the last install, it runs `npm install`.
 2. Checks the page. If the page has not been built yet, or the contents of the source differ from the last build, it runs `npm run build`.
-3. Opens `http://127.0.0.1:8100` in the default browser.
-4. Starts the server and keeps the window open to show its output.
+3. Starts the server and keeps the window open to show its output.
+4. Once the server is ready, opens its address in the default browser.
 
-The first start downloads the dependencies and builds the page, which takes a few minutes; afterwards both steps are skipped when nothing changed. The browser is opened before the server is up, so if the page says it cannot connect, reload it once lines like these appear in the window:
+The first start downloads the dependencies and builds the page, which takes a few minutes; afterwards both steps are skipped when nothing changed. When the server is ready, lines like these appear in the window, and then the browser opens:
 
 ```text
+myTavern 0.1.0 (SillyTavern 1.19.0 compatible)
+
+  Data folder       D:\Apps\myTavern\data\default-user
+  Generation log    summary, full prompts in D:\Apps\myTavern\data\default-user\logs\generations
+
 myTavern server on http://127.0.0.1:8100
-myTavern data: D:\Apps\myTavern\data\default-user
-Generation log: summary, full prompts in D:\Apps\myTavern\data\default-user\logs\generations (logGenerations in config.json: summary / full / off)
+Keep this window open while you use myTavern. Ctrl+C stops the server.
+Launching in a browser: default...
 ```
+
+To keep it from opening the browser, or to open another browser, change `browserLaunch` in `config.json`; see [Configuration (config.json)](/en/admin/configuration). A page opened while the server does not answer yet (while it restarts, for example) shows **Waiting for the myTavern server…** and continues by itself once the server answers; there is no need to reload it.
 
 When the install or the build fails, the window stops at `Failed. See the messages above.`, and the cause is in the output above that line.
 
@@ -61,7 +68,7 @@ npm start
 
 `npm run dev` is the development mode for people changing myTavern's own code: it starts the server and the Vite dev server together, the server restarts when the source changes, and the page opens at `http://localhost:5173`. See [Contributing](/en/dev/contributing).
 
-On Linux and macOS you can also run `./start.sh`. It does what `Start.bat` does: it reinstalls and rebuilds when the dependencies or the source changed, then starts the server; it does not open the browser for you.
+On Linux and macOS you can also run `./start.sh`. It does what `Start.bat` does: it reinstalls and rebuilds when the dependencies or the source changed, then starts the server, and opens the browser when there is a desktop.
 
 ## Address and port
 

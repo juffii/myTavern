@@ -34,16 +34,23 @@ cd myTavern
 
 1. 检查依赖。还没有 `node_modules`，或者 `package.json`、`package-lock.json` 的内容和上次安装时不同，就运行 `npm install`。
 2. 检查页面。页面还没有构建过，或者源码的内容和上次构建时不同，就运行 `npm run build`。
-3. 用默认浏览器打开 `http://127.0.0.1:8100`。
-4. 启动服务，并让这个窗口一直开着显示服务的输出。
+3. 启动服务，并让这个窗口一直开着显示服务的输出。
+4. 服务就绪后，用默认浏览器打开它的地址。
 
-第一次启动要下载依赖并构建页面，需要几分钟；之后没有变化时这两步都会跳过。浏览器是在服务启动之前打开的，页面如果显示无法连接，等窗口里出现下面这样的几行后刷新即可：
+第一次启动要下载依赖并构建页面，需要几分钟；之后没有变化时这两步都会跳过。服务就绪时窗口里出现下面这样的几行，然后浏览器自动打开：
 
 ```text
+myTavern 0.1.0 (SillyTavern 1.19.0 compatible)
+
+  Data folder       D:\Apps\myTavern\data\default-user
+  Generation log    summary, full prompts in D:\Apps\myTavern\data\default-user\logs\generations
+
 myTavern server on http://127.0.0.1:8100
-myTavern data: D:\Apps\myTavern\data\default-user
-Generation log: summary, full prompts in D:\Apps\myTavern\data\default-user\logs\generations (logGenerations in config.json: summary / full / off)
+Keep this window open while you use myTavern. Ctrl+C stops the server.
+Launching in a browser: default...
 ```
+
+不想让它自动打开浏览器，或者想换一个浏览器，改 `config.json` 里的 `browserLaunch`，见[配置 config.json](/admin/configuration)。页面是在服务还没有回应时打开的话（比如服务正在重启），它会显示「正在等待 myTavern 服务器…」，服务有回应后自动继续，不需要手动刷新。
 
 安装或构建失败时，窗口会停在 `Failed. See the messages above.`，原因在它上面的输出里。
 
@@ -61,7 +68,7 @@ npm start
 
 `npm run dev` 是给修改 myTavern 自身代码的人用的开发模式：它同时启动服务和 Vite 开发服务器，服务在源码变化时自动重启，页面在 `http://localhost:5173` 打开。详见[参与开发](/dev/contributing)。
 
-Linux 和 macOS 上也可以运行 `./start.sh`。它做的事和 `Start.bat` 一样：依赖或源码有变化时重新安装、重新构建，然后启动服务，只是不会替你打开浏览器。
+Linux 和 macOS 上也可以运行 `./start.sh`。它做的事和 `Start.bat` 一样：依赖或源码有变化时重新安装、重新构建，然后启动服务，并在有桌面环境时打开浏览器。
 
 ## 地址与端口
 

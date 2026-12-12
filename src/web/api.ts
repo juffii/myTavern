@@ -1,5 +1,6 @@
 import type { Character, CharacterSummary, ChatFile, ChatHeader, ChatMessage, ChatSummary, Persona, Preset, RegexScript, UsageStats, WorldBook } from '@core/st/types';
 import { PAGE_HEADER, PAGE_ID, onLiveWrite } from './st/live';
+import { gatewayDown } from './startup-screen';
 import { compressRequest } from './st/request-compression';
 import type { RequestCompression } from '@core/st/settings-wire';
 // before the first request: a session ended on the server sends the page to the login page (account.ts)
@@ -239,6 +240,9 @@ function staleServer(res: Response): Error {
 function unreachable(): Promise<never> {
   return Promise.reject(new Error(t`Could not reach the myTavern server: it may have been stopped. Nothing was changed on disk — start the server again (Start.bat), reload this page and retry`));
 }
+
+/** No server answered the request: it is not running, or only the tunnel in front of it is. */
+export class ServerUnreachable extends Error {}
 
 async function json<T>(res: Response): Promise<T> {
   // older servers answer unknown paths with the app page
@@ -607,7 +611,12 @@ async function afterSaves<T>(owner: string | null, run: () => Promise<T>): Promi
 }
 
 export const api = {
-  bootstrap: () => fetch('/api/bootstrap').then(r => json<Bootstrap>(r)),
+  /** Throws ServerUnreachable when no server answered: the page then waits for one (startup-screen.ts). */
+  bootstrap: async () => {
+    const res = await fetch('/api/bootstrap').catch(err => { throw new ServerUnreachable(String((err as Error)?.message ?? err)); });
+    if (gatewayDown(res.status)) throw new ServerUnreachable(`${res.status} ${res.statusText}`.trim());
+    return json<Bootstrap>(res);
+  },
 
   groups: () => fetch('/api/groups', { cache: 'no-cache' }).then(r => json<ChatGroup[]>(r)),
   createGroup: (group: Partial<ChatGroup>) => post('/api/groups', group).then(r => json<ChatGroup>(r)),

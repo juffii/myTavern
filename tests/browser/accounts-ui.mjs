@@ -31,7 +31,7 @@ const PHONE = { width: 390, height: 844 };
 /** A fixture of its own, every user's folder and the user records started over. */
 async function fixture(name) {
   fs.rmSync(path.join(ROOT, name, 'app'), { recursive: true, force: true });
-  const { stDir, appDir } = await prepareFixture(path.join(ROOT, name));
+  const { stDir, appDir } = await prepareFixture(path.join(ROOT, name), { builtins: true });
   return { stDir, appDir };
 }
 

@@ -26,6 +26,10 @@
 | `enableServerPlugins` | `false` | 是否加载数据文件夹下 `plugins` 里的 SillyTavern 服务器插件 |
 | `enableServerPluginsAutoUpdate` | `true` | 加载服务器插件之前，是否先用 Git 更新那些从 Git 克隆下来的插件 |
 | `performance.lazyLoadCharacters` | `false` | 角色列表是否只加载列表所需的字段，角色卡的完整内容到打开时再读取 |
+| `browserLaunch.enabled` | `true` | 用 `Start.bat` 或 `start.sh` 启动时，服务就绪后是否自动打开浏览器 |
+| `browserLaunch.browser` | `"default"` | 用哪个浏览器打开：`default`（系统默认浏览器）、`firefox`、`chrome`、`edge` 或 `brave` |
+| `browserLaunch.hostname` | `"auto"` | 打开的地址里的主机名。`auto` 表示服务监听的地址，监听所有地址时是 `127.0.0.1` |
+| `browserLaunch.port` | `-1` | 打开的地址里的端口。`-1` 表示服务自己的端口 |
 | `performance.requestCompression.enabled` | `false` | 页面保存设置时，是否先用 gzip 压缩再发给服务 |
 | `performance.requestCompression.minPayloadSize` | `"256kb"` | 内容小于这个大小时不压缩 |
 | `performance.requestCompression.maxPayloadSize` | `"8mb"` | 内容大于这个大小时不压缩 |
@@ -131,6 +135,8 @@
 
 `performance.lazyLoadCharacters` 关闭时，页面启动后会在后台把每张角色卡的完整内容都读一遍，扩展能看到所有角色的完整数据。打开后只读列表字段，打开某个角色时才读它的角色卡，角色很多或通过较慢的网络访问时启动更快，但依赖完整角色数据的扩展只能看到列表字段。
 
+`browserLaunch` 和 SillyTavern 的同名配置项作用相同，只在用 `Start.bat` 或 `start.sh` 启动时起作用；直接运行 `npm start` 不打开浏览器。没有桌面环境的 Linux（服务器或容器）上也不打开。
+
 `performance.requestCompression` 和 SillyTavern 的同名配置项作用相同。页面每次保存设置都把整份设置发给服务，装的扩展多时这份内容可以有几百 KB 到几 MB。在本机访问时不需要压缩；通过隧道或较慢的网络访问时建议打开，上传的内容通常能缩小到原来的几分之一。大小可以写数字（字节）或带 `kb`、`mb` 单位的字符串。
 
 `extensions.cacheSeconds` 让浏览器在这段时间内直接使用自己保留的第三方扩展文件。有的扩展一次载入要读几百个文件，每个文件都向服务询问一遍，通过隧道访问时会慢很多。超过这段时间后的一天之内，浏览器仍然先用保留的文件，同时在后台向服务询问，有变化的文件到下一次载入页面时生效。在「管理扩展程序」里更新、删除扩展或切换分支，以及让助手改动扩展文件夹里的文件，都会让当前浏览器丢掉保留的文件，重新载入页面就运行新的文件。其他情况下改动了扩展文件（比如直接在文件夹里编辑，或在另一个浏览器里更新），已经载入过的浏览器最多会晚这么多秒才开始读到新文件；自己开发扩展时把它设成 `0`。
@@ -151,6 +157,7 @@
 | `MYTAVERN_ACCOUNTS` | `enableUserAccounts` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
 | `MYTAVERN_DISCREET_LOGIN` | `enableDiscreetLogin` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
 | `MYTAVERN_CORS_PROXY` | `enableCorsProxy` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
+| `MYTAVERN_BROWSER_LAUNCH` | `browserLaunch.enabled` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
 | `MYTAVERN_REQUEST_COMPRESSION` | `performance.requestCompression.enabled` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
 | `MYTAVERN_EXTENSION_CACHE` | `extensions.cacheSeconds` | 秒数 |
 | `MYTAVERN_PER_USER_BASIC_AUTH` | `perUserBasicAuth` | `1` 开启，`0` 关闭；其他值时用 `config.json` 里的设置 |
@@ -180,6 +187,12 @@ npm start
   "logGenerations": "summary",
   "enableServerPlugins": false,
   "enableServerPluginsAutoUpdate": true,
+  "browserLaunch": {
+    "enabled": true,
+    "browser": "default",
+    "hostname": "auto",
+    "port": -1
+  },
   "performance": {
     "lazyLoadCharacters": false,
     "requestCompression": {

@@ -18,7 +18,7 @@ const webDir = process.env.MYTAVERN_WEB_DIR || (fs.existsSync(path.join(ROOT, 'w
 /** A fixture of its own, every user's folder and the user records started over. */
 async function fixture(name) {
   fs.rmSync(path.join(ROOT, name, 'app'), { recursive: true, force: true });
-  const { stDir, appDir } = await prepareFixture(path.join(ROOT, name));
+  const { stDir, appDir } = await prepareFixture(path.join(ROOT, name), { builtins: true });
   return { stDir, appDir, configFile: path.join(ROOT, name, 'config.json') };
 }
 

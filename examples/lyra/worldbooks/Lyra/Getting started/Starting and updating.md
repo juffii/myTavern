@@ -8,9 +8,9 @@ myTavern runs as a small server on the user's computer, and the interface is a w
 
 ## Starting
 
-On Windows, the simplest way is to double-click Start.bat in the myTavern folder. It installs whatever dependencies are missing, rebuilds the program if its files changed since the last start (as after an update), starts the server and opens http://127.0.0.1:8100 in the browser.
+On Windows, the simplest way is to double-click Start.bat in the myTavern folder. It installs whatever dependencies are missing, rebuilds the program if its files changed since the last start (as after an update), starts the server and, once it is ready, opens its address (http://127.0.0.1:8100 unless the port was changed) in the browser. A page opened while the server does not answer yet shows "Waiting for the myTavern server…" and continues by itself when it does.
 
-On Linux and macOS, `./start.sh` does the same except for opening the browser. The release packages on the project's Releases page need no Git: the one for Windows contains Node.js and the dependencies, and the general one has the page already built. myTavern also runs in a container, from the docker-compose.yml in its folder; there a password is required (MYTAVERN_PASSWORD in a .env file), and data and config.json are kept in the docker folder next to that file.
+On Linux and macOS, `./start.sh` does the same, opening the browser when there is a desktop. The release packages on the project's Releases page need no Git: the one for Windows contains Node.js and the dependencies, and the general one has the page already built. myTavern also runs in a container, from the docker-compose.yml in its folder; there a password is required (MYTAVERN_PASSWORD in a .env file), and data and config.json are kept in the docker folder next to that file.
 
 From a terminal, `npm install` installs the dependencies, and `npm run build` followed by `npm start` builds and serves the app at http://127.0.0.1:8100. `npm run dev` starts the development mode instead, served at http://localhost:5173.
 

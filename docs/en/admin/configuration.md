@@ -26,6 +26,10 @@ The file is standard JSON: no comments, no comma after the last item, and Window
 | `enableServerPlugins` | `false` | Whether to load the SillyTavern server plugins in `plugins` under the data folder |
 | `enableServerPluginsAutoUpdate` | `true` | Whether to update Git-cloned server plugins with Git before loading them |
 | `performance.lazyLoadCharacters` | `false` | Whether the character list loads only the fields the list needs, reading a card in full when it is opened |
+| `browserLaunch.enabled` | `true` | Whether a server started with `Start.bat` or `start.sh` opens the browser once it is ready |
+| `browserLaunch.browser` | `"default"` | The browser to open: `default` (the system's default browser), `firefox`, `chrome`, `edge` or `brave` |
+| `browserLaunch.hostname` | `"auto"` | The host name in the address that is opened. `auto` is the address the server listens on, `127.0.0.1` when it listens on all addresses |
+| `browserLaunch.port` | `-1` | The port in the address that is opened. `-1` is the server's own port |
 | `performance.requestCompression.enabled` | `false` | Whether the page compresses its settings with gzip before sending them to the server to be saved |
 | `performance.requestCompression.minPayloadSize` | `"256kb"` | Content smaller than this is not compressed |
 | `performance.requestCompression.maxPayloadSize` | `"8mb"` | Content larger than this is not compressed |
@@ -131,6 +135,8 @@ With `enableServerPlugins` on, the server loads every plugin in `plugins` under 
 
 While `performance.lazyLoadCharacters` is off, the page reads every character card in full in the background after it starts, and extensions see the complete data of all characters. With it on, only the list fields are read and a card is read when its character is opened. Startup is faster with many characters or over a slow connection, but extensions that rely on complete character data see only the list fields.
 
+`browserLaunch` works like SillyTavern's key of the same name, and only for a server started with `Start.bat` or `start.sh`; `npm start` on its own opens no browser. Nor does Linux without a desktop (a server or a container).
+
 `performance.requestCompression` works like SillyTavern's key of the same name. Each time the page saves the settings it sends all of them to the server, and with many extensions installed they can come to several hundred KB or a few MB. Compression is not needed on the same computer; turn it on when you reach myTavern through a tunnel or a slow connection, where the upload usually shrinks to a fraction of its size. The sizes are numbers (bytes) or strings with a `kb` or `mb` unit.
 
 `extensions.cacheSeconds` lets a browser use the third-party extension files it has kept for that long. Some extensions read several hundred files at one page load, and asking the server about every one of them is much slower through a tunnel. For a day after that time the browser still uses the files it kept first and asks the server in the background, and files that changed take effect at the next page load. Updating or deleting an extension or switching its branch under **Manage extensions**, and having the assistant change files in an extension's folder, make the current browser drop the files it kept, so reloading the page runs the new ones. When extension files change in another way (edited in the folder directly, or updated from another browser), a browser that has loaded them starts to read the new files up to that many seconds late; set the key to `0` while you develop an extension of your own.
@@ -151,6 +157,7 @@ These environment variables are set when starting the server and take precedence
 | `MYTAVERN_ACCOUNTS` | `enableUserAccounts` | `1` on, `0` off; any other value leaves the setting of `config.json` |
 | `MYTAVERN_DISCREET_LOGIN` | `enableDiscreetLogin` | `1` on, `0` off; any other value leaves the setting of `config.json` |
 | `MYTAVERN_CORS_PROXY` | `enableCorsProxy` | `1` on, `0` off; any other value leaves the setting of `config.json` |
+| `MYTAVERN_BROWSER_LAUNCH` | `browserLaunch.enabled` | `1` on, `0` off; any other value leaves the setting of `config.json` |
 | `MYTAVERN_REQUEST_COMPRESSION` | `performance.requestCompression.enabled` | `1` on, `0` off; any other value leaves the setting of `config.json` |
 | `MYTAVERN_EXTENSION_CACHE` | `extensions.cacheSeconds` | The number of seconds |
 | `MYTAVERN_PER_USER_BASIC_AUTH` | `perUserBasicAuth` | `1` on, `0` off; any other value leaves the setting of `config.json` |
@@ -180,6 +187,12 @@ The file written on the first start, on a computer where no SillyTavern was dete
   "logGenerations": "summary",
   "enableServerPlugins": false,
   "enableServerPluginsAutoUpdate": true,
+  "browserLaunch": {
+    "enabled": true,
+    "browser": "default",
+    "hostname": "auto",
+    "port": -1
+  },
   "performance": {
     "lazyLoadCharacters": false,
     "requestCompression": {

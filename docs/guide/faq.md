@@ -20,7 +20,7 @@ Port 8100 is already in use - is myTavern already running? Close it or change "p
 
 ### 浏览器显示无法连接
 
-`Start.bat` 是先打开浏览器、再启动服务的，所以页面可能在服务就绪之前就加载了。等启动窗口里出现 `myTavern server on http://127.0.0.1:8100` 之后刷新页面。如果你改过端口，`Start.bat` 打开的仍是 8100，需要自己输入新地址。运行服务的窗口被关掉之后，页面同样无法连接。
+页面要连接的服务没有在运行。运行服务的窗口被关掉之后，页面就无法连接；重新双击 `Start.bat`，等启动窗口里出现 `myTavern server on http://127.0.0.1:8100`。以前打开过的页面这时会显示「正在等待 myTavern 服务器…」，服务有回应后自动继续。如果你改过端口，地址里的端口也要跟着改；`Start.bat` 打开的是服务实际使用的地址。
 
 ### 页面只显示 404 Not Found
 

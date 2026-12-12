@@ -753,6 +753,44 @@ body.mt-delete-mode #chat .mes.selected {
   background-color: var(--SmartThemeBlurTintColor);
   border-radius: 10px;
 }
+.mt-fatal .menu_button {
+  width: fit-content;
+  white-space: nowrap;
+}
+/* startup failed: in the middle of the page, over its empty skeleton */
+.mt-startup-fatal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(600px, 90vw);
+  margin: 0;
+  z-index: 9999;
+}
+/* the cover while the page starts (#preloader), and its note while the server does not answer */
+.mt-startup {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5em;
+  padding: 20px;
+  text-align: center;
+}
+#mt-startup-note:empty {
+  display: none;
+}
+#mt-startup-note {
+  max-width: 32em;
+  line-height: 1.5;
+}
+#mt-startup-note small {
+  display: block;
+  margin-top: 0.5em;
+  opacity: 0.7;
+}
 .mt-fatal-where {
   opacity: 0.7;
   font-size: 0.9em;

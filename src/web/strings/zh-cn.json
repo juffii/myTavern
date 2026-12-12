@@ -2195,5 +2195,7 @@
   "Callback URL to register with the provider:": "在第三方那里登记的回调地址：",
   "Allowed server IDs (empty: any Discord user):": "允许的服务器 ID（留空：任何 Discord 用户）：",
   "Required role IDs in that server (empty: any member):": "在该服务器里需要的身份组 ID（留空：任何成员）：",
-  "Sign-in": "登录方式"
+  "Sign-in": "登录方式",
+  "Waiting for the myTavern server…": "正在等待 myTavern 服务器…",
+  "The server is not answering. Make sure myTavern is running on its computer (Start.bat or npm start); this page continues by itself once it answers.": "服务器没有回应。请确认 myTavern 正在它所在的电脑上运行（Start.bat 或 npm start）；服务器有回应后本页会自动继续。"
 }

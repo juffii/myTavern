@@ -10,8 +10,9 @@ const KEPT = new Set(['settings.json', 'secrets.json', 'script-secrets.json', 'b
 /**
  * The test character, world book and preset in `<dir>/st`, with myTavern's data folder in `<dir>/app` (the
  * default user's folder `userDir` in it) started over. Tests that run at the same time use different directories.
+ * `builtins`: the default user gets the built-in characters as on a first start (a test of what a new folder holds).
  */
-export async function prepareFixture(dir: string): Promise<{ stDir: string; appDir: string; userDir: string }> {
+export async function prepareFixture(dir: string, { builtins = false } = {}): Promise<{ stDir: string; appDir: string; userDir: string }> {
   const root = path.resolve(dir, 'st');
   const userDir = path.resolve(dir, 'app', 'default-user');
   await fs.mkdir(root, { recursive: true });
@@ -22,6 +23,16 @@ export async function prepareFixture(dir: string): Promise<{ stDir: string; appD
   for (const name of await fs.readdir(userDir).catch(() => [] as string[])) {
     if (!KEPT.has(name)) await fs.rm(path.join(userDir, name), { recursive: true, force: true });
   }
+  // Only the fixture's own character: to this user the built-in ones (Lyra) are ones it removed, which the server
+  // leaves removed. With them the order of the list and its counts would depend on what the last build made.
+  const removed: Record<string, string> = {};
+  for (const file of await fs.readdir(path.resolve('dist/builtin')).catch(() => [] as string[])) {
+    if (!file.endsWith('.json')) continue;
+    try { removed[JSON.parse(await fs.readFile(path.resolve('dist/builtin', file), 'utf8')).name] = 'removed'; } catch { /* not a bundle */ }
+  }
+  await fs.mkdir(userDir, { recursive: true });
+  if (builtins) await fs.rm(path.join(userDir, 'builtin.json'), { force: true });
+  else await fs.writeFile(path.join(userDir, 'builtin.json'), JSON.stringify(removed));
   const data = new STData(root);
   if (!(await data.listCharacters()).length) await data.createCharacter(normalizeCard({ name: 'RefactorTest', description: 'Test character.', first_mes: 'Hello.', extensions: { world: 'TestWorld' } }, 'RefactorTest.png'));
   await data.saveWorld('TestWorld', { entries: {

@@ -3,11 +3,24 @@
   "version": "0.1.0",
   "private": true,
   "description": "A roleplay frontend compatible with the SillyTavern ecosystem, where the whole chat is an agent session: the AI calls tools inside its replies",
-  "keywords": ["sillytavern", "roleplay", "llm", "ai-agent", "tool-calling", "character-cards", "chat-frontend"],
+  "keywords": [
+    "sillytavern",
+    "roleplay",
+    "llm",
+    "ai-agent",
+    "tool-calling",
+    "character-cards",
+    "chat-frontend"
+  ],
   "license": "AGPL-3.0-only",
   "homepage": "https://jyf050709.github.io/myTavern/",
-  "repository": { "type": "git", "url": "git+https://github.com/jyf050709/myTavern.git" },
-  "bugs": { "url": "https://github.com/jyf050709/myTavern/issues" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jyf050709/myTavern.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jyf050709/myTavern/issues"
+  },
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n server,web -c blue,green \"tsx watch src/server/index.ts\" \"vite\"",
@@ -115,6 +128,7 @@
     "morphdom": "^2.7.8",
     "node-fetch": "^3.3.2",
     "node-persist": "^4.0.4",
+    "open": "^10.2.0",
     "pdfjs-dist": "^4.7.76",
     "picomatch": "^4.0.7",
     "playwright-core": "^1.63.0",

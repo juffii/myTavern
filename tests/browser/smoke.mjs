@@ -71,6 +71,7 @@ try {
   await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activeProfile: 'mock', extensionSettings }) });
   await page.goto(url);
   await page.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0);
+  assert.equal(await page.locator('#preloader').count(), 0, 'the cover over the starting page goes with the first screen');
   const tokenizerResult = await page.evaluate(async () => {
     const ctx = window.SillyTavern.getContext();
     const ids = await ctx.getTextTokens(ctx.tokenizers.OPENAI, 'Hello, world!');
@@ -86,7 +87,8 @@ try {
   });
   assert(claudeIds.length > 0 && claudeIds.some(id => id !== 0), 'Claude returns actual token IDs');
   await page.evaluate(async () => {
-    await window.SillyTavern.getContext().selectCharacterById(0);
+    // by name: the built-in character is in the list too, and which comes first depends on their last chats
+    await window.SillyTavern.getContext().selectCharacterById(window.SillyTavern.getContext().characters.findIndex(c => c.name === 'RefactorTest'));
     const ctx = window.SillyTavern.getContext();
     ctx.chat.splice(1); delete ctx.chatMetadata.timedWorldInfo;
     window.SillyTavern.getContext().registerFunctionTool({ name: 'echo_test', description: 'Test tool', parameters: { type: 'object', properties: {} }, action: () => 'TOOL_RESULT' });
@@ -201,6 +203,24 @@ try {
   await page.locator('#completion_prompt_manager_popup_edit .fa-close').click();
   await page.screenshot({ path: 'data/browser-refactor/smoke.png', fullPage: true });
   assert.deepEqual(errors, []);
+  // A page opened while no server answers (it is still starting, or only the tunnel in front of it is there)
+  // waits under its cover instead of failing, and starts by itself once the server answers.
+  const late = await browser.newPage({ viewport: { width: 1000, height: 700 }, locale: 'en-US' });
+  let server = 'gateway';
+  await late.route(address => ['/api/bootstrap', '/version'].includes(address.pathname), route => (
+    server === 'up' ? route.continue() : server === 'gateway' ? route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' }) : route.abort('connectionrefused')));
+  await late.goto(url);
+  await late.locator('#mt-startup-note').filter({ hasText: 'Waiting for the myTavern server' }).waitFor();
+  assert.equal(await late.locator('#preloader').isVisible(), true);
+  assert.equal(await late.locator('.mt-fatal').count(), 0, 'no failure is shown while the server is awaited');
+  server = 'refused';
+  await late.waitForTimeout(2500);
+  assert.equal(await late.locator('#preloader').isVisible(), true);
+  server = 'up';
+  await late.waitForFunction(() => window.SillyTavern?.getContext().characters?.length > 0 && !document.querySelector('#preloader'));
+  assert.equal(await late.locator('.mt-fatal').count(), 0);
+  await late.screenshot({ path: 'data/browser-refactor/late-server.png' });
+  await late.close();
   console.log(JSON.stringify({ browser: 'Chrome', messages: second.chat.length, toolRecords: 2, loreSnapshots: 1, slash: slash.invoke.pipe, errors }));
 } catch (error) {
   console.log('Browser state:', await page.evaluate(() => ({ errors: document.querySelector('#toast-container')?.textContent, chat: window.SillyTavern?.getContext().chat, body: document.body.className })));

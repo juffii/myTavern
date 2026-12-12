@@ -20,4 +20,5 @@ if [ "$1" = "--update" ]; then
 fi
 
 node scripts/prepare.mjs
-exec npm start
+# the server opens the browser itself once it is ready (browserLaunch in config.json)
+MYTAVERN_LAUNCHER=1 exec npm start

@@ -4,6 +4,7 @@ import { recordItemizedPrompt, deleteItemizedPromptForMessage, swapItemizedPromp
 import { installTokenizers, activeTokenizerModel, preloadTokenizer, preloadTokenizerAfter } from './st/tokenizers';
 import { countOffThread } from './st/token-counts';
 import { finishStartup, preloadModules } from './first-paint';
+import { endStartupScreen, waitForServer } from './startup-screen';
 import { branchMessages } from '@core/st/history';
 /**
  * App controller. Boots myTavern, opens chats the way SillyTavern does (getChat → printMessages →
@@ -27,7 +28,7 @@ import { substituteMacros } from '@core/macros/engine';
 import { DEFAULT_WI_SETTINGS, type LoreBookRef } from '@core/worldinfo/scan';
 import type { PostProcessing } from '@core/prompt/postprocess';
 import { RegexPlacement, type Character, type CharacterSummary, type ChatFile, type ChatSummary, type Preset } from '@core/st/types';
-import { api, ChatBusyError, hasClosingSaves, onOtherPageWrite, trackClosingSave, type AppSettings, type Profile } from './api';
+import { api, ChatBusyError, hasClosingSaves, onOtherPageWrite, ServerUnreachable, trackClosingSave, type AppSettings, type Profile } from './api';
 import { WIRE_SETTINGS, toSTSettings } from '@core/st/settings-wire';
 import { setRequestCompressionConfig } from './st/request-compression';
 import type { LLMStreamEvent } from '@core/llm/types';
@@ -1084,6 +1085,7 @@ export async function boot(): Promise<void> {
     applyToastrPosition();
     // the first screen; the panels show the preset once it is in
     useApp.setState({ ready: true, settings: b.settings, characters: b.characters });
+    endStartupScreen();
     // every card in full by APP_READY, as ST reads them after the extensions: the ones this browser keeps cost
     // little (`unchanged`) and go alongside them; new ones (a first visit's MB) only after, not to hold the extensions up
     const keptCards = readCharacters('kept');
@@ -1137,6 +1139,14 @@ export async function boot(): Promise<void> {
     }
   } catch (err) {
     console.error(err);
+    // the server is not there (yet): the cover stays and the page starts again when it answers
+    if (err instanceof ServerUnreachable) {
+      waitForServer();
+      return;
+    }
+    endStartupScreen();
+    // the failure in the user's language, also when it came before the texts
+    await loadLocale();
     useApp.setState({ error: (err as Error).message });
   } finally {
     finishStartup();

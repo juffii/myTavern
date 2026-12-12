@@ -51,6 +51,12 @@ export interface ServerConfig {
     requestCompression: { enabled: boolean; minPayloadSize: string | number; maxPayloadSize: string | number; timeout: number };
   };
   /**
+   * ST's browserLaunch keys (browser-launch.ts): a server started by Start.bat or start.sh opens the app in a
+   * browser once it listens. browser: 'default' or 'firefox', 'chrome', 'edge', 'brave'; hostname: 'auto' (the
+   * address the server listens on, loopback for a wildcard) or the name to open; port: below 0 the server's own
+   */
+  browserLaunch: { enabled: boolean; browser: string; hostname: string; port: number };
+  /**
    * ST's config.yaml `extensions` keys. autoUpdate: when the SillyTavern version myTavern follows changes (as an
    * ST update changes ST's), the page updates the enabled third-party extensions whose manifest has `auto_update`
    * from Git before loading them; on by default as in ST
@@ -187,6 +193,13 @@ export function loadConfig(configPath = CONFIG_PATH): ServerConfig {
         maxPayloadSize: file.performance?.requestCompression?.maxPayloadSize ?? '8mb',
         timeout: num(file.performance?.requestCompression?.timeout, 4000),
       },
+    },
+    // MYTAVERN_BROWSER_LAUNCH=1 / 0 over config.json's browserLaunch.enabled
+    browserLaunch: {
+      enabled: flag(process.env.MYTAVERN_BROWSER_LAUNCH, file.browserLaunch?.enabled, true),
+      browser: String(file.browserLaunch?.browser || 'default'),
+      hostname: String(file.browserLaunch?.hostname || 'auto'),
+      port: num(file.browserLaunch?.port, -1),
     },
     extensions: {
       autoUpdate: file.extensions?.autoUpdate !== false,
