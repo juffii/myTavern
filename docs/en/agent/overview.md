@@ -2,6 +2,8 @@
 
 myTavern treats every chat as one persistent agent session: while writing a reply the AI can call tools, the calls and their results stay in the chat record, and the AI goes on writing once it has seen the results. This page explains how that works, where tools come from, what the **Agent** panel controls, and which API connections can call tools.
 
+For a complete character card written this way, see [The example card Guixu](/en/agent/example-card).
+
 ## The tool loop within one reply
 
 When you send a message, myTavern sends a request to the model and the model starts writing. If it ends that step by calling tools, myTavern runs them, hands the results back and asks again; the model can write more and call more tools, and so on, until it finishes without calling a tool, the limit is reached, or you press stop. All of this is one reply.

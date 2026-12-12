@@ -18,3 +18,5 @@ scripts/start-tunnel.ps1
 .bin/
 scratch/
 .claude/
+# a record of one working session, kept locally
+docs/plans/lyra-run-*/

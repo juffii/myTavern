@@ -43,6 +43,7 @@ const SECTIONS: Section[] = [
     title: { zh: '智能体', en: 'Agent' },
     pages: [
       ['overview', '对话即智能体会话', 'The chat as an agent session'],
+      ['example-card', '示例卡《归墟》', 'The example card Guixu'],
       ['permissions', '权限', 'Permissions'],
       ['undo', '撤销工具改动', 'Undoing tool changes'],
       ['files-and-commands', '本机文件与命令', 'Files and commands on this computer'],
