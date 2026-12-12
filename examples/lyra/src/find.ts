@@ -14,6 +14,15 @@ const WINDOWS = 3;
 const CONTEXT_WIDTH = 240;
 export const MAX_CONTEXT = 5;
 
+/**
+ * A regular expression that starts with ripgrep's flag group, `(?i)`, `(?s)`, `(?is)` …: the rest of it
+ * and the flags as JavaScript's. JavaScript has no such group and rejects it; models write it from habit.
+ */
+export function leadingFlags(pattern: string): { pattern: string; flags: string } {
+  const group = pattern.match(/^\(\?([ims]+)\)(?=.)/s);
+  return group ? { pattern: pattern.slice(group[0].length), flags: [...new Set(group[1])].join('') } : { pattern, flags: '' };
+}
+
 /** `pattern` is text (case-insensitive) or /regex/flags; an invalid regex throws. */
 export function finder(pattern: string): Finder {
   const re = pattern.match(/^\/(.+)\/([a-z]*)$/is);

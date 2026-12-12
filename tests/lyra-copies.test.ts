@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { assignCopyPaths, copyPathOf, hashText, planImport, safeName, treePathOf, type Manifest } from '../examples/lyra/src/copies';
-import { finder, matchLines } from '../examples/lyra/src/find';
+import { finder, leadingFlags, matchLines } from '../examples/lyra/src/find';
 
 describe('search lines', () => {
   it('finds text without regard to case and a regex with its flags', () => {
     expect(matchLines('Alpha\nbeta\nALPHA beta', finder('alpha')).lines).toEqual(['  1: Alpha', '  3: ALPHA beta']);
     expect(matchLines('Alpha\nbeta\nALPHA beta', finder('/^alpha$/i'))).toEqual({ count: 1, lines: ['  1: Alpha'] });
     expect(() => finder('/(/')).toThrow();
+    // ripgrep's leading flag group, which JavaScript rejects
+    expect(leadingFlags('(?i)popup|callGenericPopup')).toEqual({ pattern: 'popup|callGenericPopup', flags: 'i' });
+    expect(leadingFlags('(?si)a.b')).toEqual({ pattern: 'a.b', flags: 'si' });
+    expect(leadingFlags('(?:a|b)c')).toEqual({ pattern: '(?:a|b)c', flags: '' });
+    expect(leadingFlags('(?i)')).toEqual({ pattern: '(?i)', flags: '' });
+    const lead = leadingFlags('(?i)^alpha');
+    expect(matchLines('Alpha\nbeta\nALPHA beta', finder(`/${lead.pattern}/${lead.flags}`)).count).toBe(2);
   });
 
   it('adds context lines, joins groups that touch and separates those that do not', () => {

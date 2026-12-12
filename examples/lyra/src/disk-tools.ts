@@ -4,6 +4,7 @@
  * read before it is changed, and its text before each change is kept in the file history.
  */
 import { disk, joinEnds, normalize, onDisk, splitEnds, textOf, within, workingDirectory, type Ends } from './disk';
+import { leadingFlags } from './find';
 import { remember } from './history';
 import { keepChange } from './rewind';
 import { OUTPUT_LIMIT, readChars, readLines } from './limits';
@@ -189,8 +190,10 @@ export async function grepDisk(path: string, a: DiskGrepArgs, defaultLimit: numb
   const limit = Math.max(1, Math.floor(Number(a.head_limit)) || defaultLimit);
   const offset = Math.max(0, Math.floor(Number(a.offset)) || 0);
   const context = Math.max(0, Math.floor(Number(a['-C'])) || 0);
+  // a leading (?i) or (?s), as ripgrep takes them
+  const lead = leadingFlags(a.pattern), ignoreCase = !!a['-i'] || lead.flags.includes('i');
   const res = await onDisk(() => disk().grep({
-    pattern: a.pattern, path, glob: a.glob, type: a.type, output: mode, ignoreCase: !!a['-i'], multiline: !!a.multiline,
+    pattern: lead.pattern, path, glob: a.glob, type: a.type, output: mode, ignoreCase, multiline: !!a.multiline || lead.flags.includes('s'),
     before: Math.max(context, Math.floor(Number(a['-B'])) || 0), after: Math.max(context, Math.floor(Number(a['-A'])) || 0),
     limit, offset,
   }));
@@ -208,7 +211,7 @@ export async function grepDisk(path: string, a: DiskGrepArgs, defaultLimit: numb
   const lines = res.lines ?? [];
   if (!lines.length) return offset ? 'No more lines' : `No matches for ${a.pattern} under ${path}`;
   let re: RegExp | null = null;
-  try { re = new RegExp(a.pattern, a['-i'] ? 'i' : ''); } catch { /* the server took it; a cut line starts at its beginning */ }
+  try { re = new RegExp(lead.pattern, ignoreCase ? 'i' : ''); } catch { /* the server took it; a cut line starts at its beginning */ }
   const out: string[] = [];
   let size = 0;
   for (const l of lines) {

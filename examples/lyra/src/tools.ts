@@ -18,7 +18,7 @@ import { installStrings } from './ui';
 import { AGENT_TOOLS } from './agent';
 import { WEB_TOOLS } from './web';
 import { numbered, OUTPUT_LIMIT, listing, readChars, readLines, spill } from './limits';
-import { finder, matchLines, MAX_CONTEXT, type Finder } from './find';
+import { finder, leadingFlags, matchLines, MAX_CONTEXT, type Finder } from './find';
 import { assignCopyPaths, copyPathOf, hashText, MANIFEST_DIR, planImport, pool, TREE_DIR, within, type CopyFile, type ImportStep, type Manifest } from './copies';
 import { disk, diskPath, home, isAbsolute, memoryDir, moveOldFolders, normalize, onDisk, scratch, slugOf, workingDirectory } from './disk';
 import { deleteDisk, diskText, forgetInstructions, globDisk, grepDisk, moveDisk, PICTURE, readDisk, saveDisk, splitPattern } from './disk-tools';
@@ -404,7 +404,8 @@ async function grep(a: GrepArgs): Promise<string> {
   if (onDiskPath) return grepDisk(onDiskPath, { ...a, output_mode: mode }, GREP_LINES);
   let find: Finder;
   try {
-    find = finder(`/${pattern}/${a['-i'] ? 'i' : ''}`);
+    const lead = leadingFlags(pattern);
+    find = finder(`/${lead.pattern}/${lead.flags}${a['-i'] ? 'i' : ''}`);
   } catch (err) {
     throw new ToolError(`pattern is not a valid regular expression: ${(err as Error).message}`);
   }
