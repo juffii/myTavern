@@ -798,6 +798,24 @@ export class ChatRenderer implements SessionUI {
     }
   }
 
+  /**
+   * ST updateMessageBlock: an extension redraws a message from the message it holds (Prompt Template after
+   * rendering a message's templates, for one). A tool floor keeps showing its calls: in ST its text is the
+   * calls' markup, here they are drawn from its tool_invocations.
+   */
+  updateBlock(index: number, mes: ChatMessage, rerenderMessage = true): void {
+    const el = this.messageElement(index);
+    if (!el || !mes) return;
+    if (rerenderMessage) {
+      const text = el.querySelector<HTMLElement>('.mes_text')!;
+      if (mes.extra?.tool_invocations?.length) setProcess(text, agentHTML(processCalls(mes), undefined, this.stepReasoningHTML(mes, index)));
+      else text.innerHTML = messageFormatting(String(mes.extra?.display_text ?? mes.mes ?? ''), mes.name ?? '', !!mes.is_system, !!mes.is_user, index);
+    }
+    this.updateReasoning(el, mes, index);
+    addCopyToCodeBlocks(el);
+    renderMessageMedia(el, mes);
+  }
+
   updated(index: number): void {
     const mes = this.chat[index];
     const el = this.messageElement(index);

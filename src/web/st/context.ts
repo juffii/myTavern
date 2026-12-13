@@ -344,12 +344,7 @@ async function generate(type: string = 'normal', opts: any = {}, dryRun = false)
 }
 
 function updateMessageBlock(messageId: number, message: any, { rerenderMessage = true } = {}) {
-  const el = chatRenderer.messageElement(messageId);
-  if (!el) return;
-  if (rerenderMessage) {
-    const text = message?.extra?.display_text ?? message?.mes ?? '';
-    el.querySelector('.mes_text')!.innerHTML = messageFormatting(text, message.name, !!message.is_system, !!message.is_user, messageId);
-  }
+  chatRenderer.updateBlock(messageId, message, rerenderMessage);
 }
 
 export function buildContext(): Record<string, any> {
