@@ -1,0 +1,10 @@
+---
+strategy:
+  type: constant
+position:
+  type: at_depth
+  role: system
+  depth: 0
+  order: 10
+---
+{{骇夜状态}}

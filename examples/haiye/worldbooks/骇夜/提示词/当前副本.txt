@@ -1,0 +1,8 @@
+---
+strategy:
+  type: constant
+position:
+  type: after_character_definition
+  order: 10
+---
+{{骇夜导演}}

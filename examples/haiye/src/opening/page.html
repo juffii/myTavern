@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!--
+  The opening page of 骇夜, shown in the first message: the card's regex 骇夜·开局 puts it in place of the
+  greeting's placeholder, and Tavern Helper draws it. It makes the character through what the 骇夜·界面
+  script lends it (the global 骇夜开局), sends the first message and deletes itself.
+  It lives in a regex's replacement: no double braces, no dollar sign before a digit or "<", no HTML entities.
+-->
+<style>
+:root{--bg:#0c0c0e;--paper:#131315;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);--text:#dcd7cb;--dim:#8c877d;--faint:#5d5a54;--red:#b3241c;--red2:#e2483d;
+  --serif:'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',serif;--sans:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;--mono:ui-monospace,'SF Mono',Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;background:transparent;color:var(--text);font:14px/1.6 var(--sans)}
+button,input,select,textarea{font:inherit;color:inherit}
+.page{background:radial-gradient(ellipse at 50% 0%,#1d0d0c 0%,var(--bg) 62%);border:1px solid #241312;border-radius:6px;padding:34px 28px 28px}
+h1{font:400 40px/1 var(--serif);letter-spacing:.5em;text-indent:.5em;text-align:center;color:var(--red2);margin:6px 0 26px}
+.lines{font-family:var(--serif);text-align:center;color:var(--dim);line-height:2.1;font-size:15px;margin-bottom:28px}
+.lines span{display:block;opacity:0;animation:rise .9s ease forwards}
+.lines .drip{color:var(--text);letter-spacing:.2em}
+@keyframes rise{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.q{font-size:12px;color:var(--dim);letter-spacing:.4em;text-align:center;margin:0 0 12px}
+.picks{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.pick{text-align:left;background:var(--paper);border:1px solid var(--line2);border-radius:4px;padding:14px 16px;cursor:pointer;transition:border-color .15s}
+.pick:hover{border-color:var(--dim)}
+.pick.on{border-color:var(--red2);box-shadow:inset 0 0 0 1px var(--red2)}
+.pick .n{font:17px var(--serif);margin-bottom:2px}
+.pick .s{font-size:12.5px;color:var(--dim);line-height:1.6}
+.build{margin-top:16px;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:16px;display:none}
+.build.on{display:block}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+.f label{display:block;font-size:12px;color:var(--dim);margin-bottom:3px}
+.f input,.f select,.f textarea{width:100%;background:var(--bg);border:1px solid var(--line2);border-radius:3px;padding:6px 8px}
+.f textarea{min-height:52px;resize:vertical}
+.wide{grid-column:1/-1}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding-top:2px}
+.chip{font-size:12px;padding:2px 9px;border:1px solid var(--line2);border-radius:11px;background:none;cursor:pointer}
+.chip.on{border-color:var(--red);color:var(--red2)}
+.own{display:flex;gap:6px;margin-top:6px}
+.own input{flex:1;background:var(--bg);border:1px solid var(--line2);border-radius:3px;padding:3px 8px;font-size:13px}
+.head{display:flex;justify-content:space-between;align-items:baseline;margin-top:14px}
+.left{font-size:12px;color:var(--dim)}
+.left b{color:var(--red2);font-family:var(--mono)}
+.pts{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:6px}
+.pt{background:var(--bg);border:1px solid var(--line);border-radius:3px;text-align:center;padding:6px 0}
+.pt b{display:block;font:600 22px/1.2 var(--mono)}
+.pt small{color:var(--dim);font-size:11.5px}
+.pt .st{display:flex;justify-content:center;gap:6px;margin-top:3px}
+.pt .st button{width:24px;height:22px;line-height:1;border:1px solid var(--line2);background:none;border-radius:3px;color:var(--dim);cursor:pointer}
+.pt[title]{cursor:help}
+.go{display:block;margin:24px auto 0;background:var(--red);border:0;color:#fff;font:16px var(--serif);letter-spacing:.6em;text-indent:.6em;padding:10px 48px;border-radius:3px;cursor:pointer}
+.go:hover:not(:disabled){background:var(--red2)}
+.go:disabled{opacity:.45;cursor:default}
+.note{display:block;text-align:center;color:var(--faint);font-size:11.5px;margin-top:8px}
+.err{color:var(--red2);text-align:center;font-size:13px;margin-top:10px;min-height:1em}
+.wait{color:var(--faint);text-align:center;font-size:13px;padding:10px 0}
+@media (max-width:520px){.grid{grid-template-columns:1fr}.page{padding:26px 16px 22px}h1{font-size:32px}}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>骇夜</h1>
+  <div class="lines">
+    <span style="animation-delay:.1s">那是一个和平常没什么两样的夜晚。</span>
+    <span style="animation-delay:.7s">你关了灯，躺下，很快就睡着了。梦里很安静，安静得像沉在水底。</span>
+    <span style="animation-delay:1.4s">后来你听见了水声。</span>
+    <span class="drip" style="animation-delay:2.2s">“滴答。”</span>
+    <span class="drip" style="animation-delay:2.9s">“滴答。”</span>
+    <span style="animation-delay:3.6s">不是你家的水龙头。你家的水龙头不会这样响。</span>
+  </div>
+  <div id="app"><div class="wait">正在载入……</div></div>
+</div>
+<script>
+(async () => {
+  const app = document.getElementById('app');
+  // entities are made from char codes: written out, the page's way into the message would decode them
+  const esc = t => String(t ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+  // what the 骇夜·界面 script lends: Tavern Helper's wait, and a look every 200ms in case this page
+  // started waiting before the script was up and missed the word that it is
+  const lent = () => window['骇夜开局'] ?? window.parent?.['骇夜开局'];
+  waitGlobalInitialized('骇夜开局').catch(() => {});
+  let api = lent();
+  for (let i = 0; !api && i < 75; i++) { await new Promise(r => setTimeout(r, 200)); api = lent(); }
+  if (!api) {
+    app.innerHTML = '<div class="wait">没有等到「骇夜·界面」脚本。请确认酒馆助手已启用、这张卡的脚本已允许运行，然后刷新页面。</div>';
+    return;
+  }
+  let roles = api.roles();
+  for (let i = 0; !roles && i < 30; i++) { await new Promise(r => setTimeout(r, 300)); roles = api.roles(); }
+  if (!roles) { app.innerHTML = '<div class="wait">游戏资料没有载入：请检查世界书「骇夜」。</div>'; return; }
+  if (api.started()) { app.innerHTML = '<div class="wait">角色已经建好，游戏已经开始。</div>'; return; }
+
+  const attrs = roles.attributes.map(a => a.id);
+  const points = roles.creation.points, max = roles.creation.max;
+  const presets = roles.presets;
+  const own = { name: '', gender: '', age: '', job: roles.creation.occupations[0]?.id ?? '', look: '', before: '', specialties: [], extra: '', attributes: Object.fromEntries(attrs.map(a => [a, 0])) };
+  let pick = presets[0] ? 'preset:0' : 'own';
+  const spent = () => Object.values(own.attributes).reduce((a, b) => a + b, 0);
+  const summary = p => [p.gender, p.age, p.job].filter(Boolean).join('，');
+  const top = p => Object.entries(p.attributes).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => k + ' ' + v).join('　');
+
+  function draw() {
+    const occ = roles.creation.occupations.find(o => o.id === own.job);
+    const suggest = [...new Set([...(occ?.specialties ?? []), ...own.specialties])];
+    app.innerHTML = `
+      <div class="q">睡 着 的 是 谁</div>
+      <div class="picks">
+        ${presets.map((p, i) => `<div class="pick${pick === 'preset:' + i ? ' on' : ''}" data-pick="preset:${i}"><div class="n">${esc(p.id)}</div><div class="s">${esc(summary(p))}<br>${esc(p.before ?? '')}<br>${esc(top(p))}</div></div>`).join('')}
+        <div class="pick${pick === 'own' ? ' on' : ''}" data-pick="own"><div class="n">自己建一个</div><div class="s">写下名字、样子和进来之前在做什么，<br>把 ${points} 点分给五项属性。<br>${esc(roles.creation.start ?? '')}</div></div>
+      </div>
+      <div class="build${pick === 'own' ? ' on' : ''}">
+        <div class="grid">
+          <div class="f"><label>名字</label><input data-k="name" value="${esc(own.name)}" maxlength="20"></div>
+          <div class="f"><label>性别、年龄</label><div style="display:flex;gap:6px"><input data-k="gender" placeholder="性别" value="${esc(own.gender)}" maxlength="6" style="width:40%"><input data-k="age" placeholder="年龄" value="${esc(own.age)}" maxlength="10"></div></div>
+          <div class="f"><label>职业</label><select data-k="job">${roles.creation.occupations.map(o => `<option${o.id === own.job ? ' selected' : ''}>${esc(o.id)}</option>`).join('')}</select></div>
+          <div class="f"><label>专长（一到两项）</label><div class="chips">${suggest.map(x => `<button class="chip${own.specialties.includes(x) ? ' on' : ''}" data-sp="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+            <div class="own"><input data-k="extra" placeholder="自己写一项" value="${esc(own.extra)}" maxlength="16"><button class="chip" data-add>加上</button></div></div>
+          <div class="f wide"><label>样子</label><input data-k="look" value="${esc(own.look)}" maxlength="120"></div>
+          <div class="f wide"><label>进来之前在做什么</label><textarea data-k="before" maxlength="200">${esc(own.before)}</textarea></div>
+        </div>
+        <div class="head"><span class="f"><label style="margin:0">属性</label></span><span class="left">还剩 <b>${points - spent()}</b> 点，单项最高 ${max}</span></div>
+        <div class="pts">${roles.attributes.map(a => `<div class="pt" title="${esc(a.desc)}"><b>${own.attributes[a.id]}</b><small>${esc(a.id)}</small><div class="st"><button data-a="${esc(a.id)}" data-d="-1" aria-label="减">−</button><button data-a="${esc(a.id)}" data-d="1" aria-label="加">＋</button></div></div>`).join('')}</div>
+      </div>
+      <button class="go" data-go>开始</button>
+      <span class="note">点下之后这一页会删掉，故事从下一条消息开始。</span>
+      <div class="err" id="err"></div>`;
+  }
+
+  function profile() {
+    if (pick.startsWith('preset:')) {
+      const p = presets[Number(pick.slice(7))];
+      return { preset: p.id, name: p.id, gender: p.gender ?? '', age: p.age ?? '', look: p.look ?? '', job: p.job ?? '', before: p.before ?? '',
+        attributes: { ...p.attributes }, specialties: [...p.specialties], temper: p.temper, voice: p.voice, past: p.past, number: p.number, brand: p.brand, room: p.room };
+    }
+    if (!own.name.trim()) return '写一个名字。';
+    if (!own.specialties.length) return '选一到两项专长。';
+    if (spent() > points) return '属性点超了。';
+    return { name: own.name.trim(), gender: own.gender.trim(), age: own.age.trim(), look: own.look.trim(), job: own.job, before: own.before.trim(), attributes: { ...own.attributes }, specialties: [...own.specialties] };
+  }
+
+  app.addEventListener('input', ev => { const k = ev.target.dataset?.k; if (k) own[k] = ev.target.value; });
+  app.addEventListener('change', ev => { if (ev.target.dataset?.k === 'job') { own.job = ev.target.value; own.specialties = []; draw(); } });
+  app.addEventListener('click', async ev => {
+    const t = ev.target.closest('[data-pick],[data-sp],[data-add],[data-a],[data-go]');
+    if (!t) return;
+    if (t.dataset.pick) { pick = t.dataset.pick; draw(); return; }
+    if (t.dataset.sp !== undefined) {
+      const x = t.dataset.sp, i = own.specialties.indexOf(x);
+      if (i >= 0) own.specialties.splice(i, 1); else if (own.specialties.length < 2) own.specialties.push(x);
+      draw(); return;
+    }
+    if (t.dataset.add !== undefined) {
+      const x = own.extra.trim();
+      if (x && own.specialties.length < 2 && !own.specialties.includes(x)) { own.specialties.push(x); own.extra = ''; }
+      draw(); return;
+    }
+    if (t.dataset.a) {
+      const a = t.dataset.a, d = Number(t.dataset.d);
+      if (d > 0 && (spent() >= points || own.attributes[a] >= max)) return;
+      if (d < 0 && own.attributes[a] <= 0) return;
+      own.attributes[a] += d; draw(); return;
+    }
+    if (t.dataset.go !== undefined) {
+      const p = profile(), err = document.getElementById('err');
+      if (typeof p === 'string') { err.textContent = p; return; }
+      t.disabled = true;
+      err.textContent = '';
+      const problem = await api.create(p);
+      if (problem) { err.textContent = problem; t.disabled = false; return; }
+      await triggerSlash('/send （开始游戏）|/cut ' + getCurrentMessageId() + '|/trigger');
+    }
+  });
+  draw();
+})();
+</script>
+</body>
+</html>

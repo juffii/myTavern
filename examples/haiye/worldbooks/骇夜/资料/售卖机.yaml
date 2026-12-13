@@ -1,0 +1,100 @@
+---
+enabled: false
+---
+# 售卖机的商品。src: 原文 = 小说里出现过的价格；补充 = 按小说的定价规律补的。
+# 定价规律：价格由供需决定，即食的东西溢价最狠，生的食材和日用品跟现实差不多，武器贵得离谱。
+# meal: 吃下去算一顿饱饭（饥饿清零）。weapon: 算武器，不能带进副本。
+
+pricing: 一切东西的价格都由供需决定，需求越高溢价越狠。即食的食物最贵，其他东西和现实里差不多，武器比食物贵十倍二十倍。不卖假货。只能刷业主本人的脸付款。
+
+items:
+  # 饮料
+  - { id: 矿泉水, price: 5, unit: 瓶, kind: 饮料, src: 原文 }
+  - { id: 橙汁, price: 8, unit: 瓶, kind: 饮料, src: 原文 }
+  - { id: 可乐, price: 8, unit: 瓶, kind: 饮料, src: 原文 }
+  - { id: 茉莉花茶, price: 8, unit: 瓶, kind: 饮料, src: 原文 }
+  - { id: 牛奶, price: 8, unit: 盒, kind: 饮料, src: 原文 }
+  - { id: 酸奶, price: 12, unit: 瓶, kind: 饮料, src: 原文 }
+  - { id: 罐装咖啡, price: 10, unit: 罐, kind: 饮料, src: 补充 }
+  - { id: 白酒, price: 60, unit: 瓶, kind: 饮料, src: 补充 }
+  - { id: 香槟之王, price: 2000, unit: 瓶, kind: 饮料, src: 原文, note: 能搜到的最贵的酒 }
+
+  # 即食
+  - { id: 三明治, price: 25, unit: 个, kind: 即食, src: 原文, meal: true, note: 一瓶水加一个三明治共30元 }
+  - { id: 面包, price: 10, unit: 个, kind: 即食, src: 原文 }
+  - { id: 盒饭, price: 60, unit: 份, kind: 即食, src: 补充, meal: true }
+  - { id: 泡面, price: 15, unit: 桶, kind: 即食, src: 补充, meal: true }
+  - { id: 压缩饼干, price: 20, unit: 块, kind: 即食, src: 补充, meal: true, note: 好带，适合带进副本 }
+  - { id: 午餐肉罐头, price: 18, unit: 罐, kind: 即食, src: 补充 }
+  - { id: 巧克力, price: 12, unit: 块, kind: 即食, src: 补充 }
+  - { id: 牛肉干, price: 25, unit: 袋, kind: 即食, src: 补充 }
+  - { id: 水果糖, price: 8, unit: 袋, kind: 即食, src: 补充 }
+
+  # 食材（要自己做，需要电磁炉和锅）
+  - { id: 土豆, price: 3.5, unit: 千克, kind: 食材, src: 原文 }
+  - { id: 鲜鸡蛋, price: 16, unit: 30枚, kind: 食材, src: 原文 }
+  - { id: 大米, price: 6, unit: 千克, kind: 食材, src: 补充 }
+  - { id: 挂面, price: 8, unit: 千克, kind: 食材, src: 补充 }
+  - { id: 青菜, price: 8, unit: 千克, kind: 食材, src: 补充 }
+  - { id: 猪肉, price: 30, unit: 千克, kind: 食材, src: 补充 }
+  - { id: 食用油, price: 60, unit: 5升, kind: 食材, src: 补充 }
+  - { id: 调料, price: 10, unit: 套, kind: 食材, src: 补充, note: 盐、酱油、醋 }
+  - { id: 菜籽, price: 5, unit: 包, kind: 食材, src: 补充, note: 楼里的菜两天就能发苗，没人知道为什么 }
+  - { id: 营养土, price: 20, unit: 袋, kind: 食材, src: 补充 }
+
+  # 厨具电器
+  - { id: 电磁炉, price: 128, unit: 台, kind: 厨具电器, src: 原文, note: 最便宜的一款 }
+  - { id: 铁锅, price: 60, unit: 口, kind: 厨具电器, src: 补充 }
+  - { id: 碗筷, price: 15, unit: 套, kind: 厨具电器, src: 补充 }
+  - { id: 菜刀, price: 40, unit: 把, kind: 厨具电器, src: 补充, note: 拿来伤人就算武器 }
+
+  # 日用
+  - { id: 被褥, price: 150, unit: 套, kind: 日用, src: 补充, note: 房间里的床只是一块木板 }
+  - { id: 枕头, price: 30, unit: 个, kind: 日用, src: 补充 }
+  - { id: 毛巾牙刷, price: 15, unit: 套, kind: 日用, src: 补充 }
+  - { id: 卫生纸, price: 15, unit: 提, kind: 日用, src: 补充 }
+  - { id: 换洗衣服, price: 80, unit: 套, kind: 日用, src: 补充 }
+  - { id: 厚外套, price: 200, unit: 件, kind: 日用, src: 补充 }
+  - { id: 木相框, price: 20, unit: 个, kind: 日用, src: 原文 }
+  - { id: 漫画, price: 20, unit: 本, kind: 日用, src: 补充 }
+
+  # 防护
+  - { id: 不锈钢入户门, price: 350, unit: 扇, kind: 防护, src: 原文, note: 三百多元，比木门结实，带锁 }
+  - { id: 防盗门, price: 2000, unit: 扇, kind: 防护, src: 原文 }
+  - { id: 插销, price: 15, unit: 个, kind: 防护, src: 补充 }
+  - { id: 门顶杆, price: 60, unit: 根, kind: 防护, src: 补充 }
+  - { id: 门缝观察镜, price: 30, unit: 个, kind: 防护, src: 补充 }
+  - { id: 强光手电, price: 120, unit: 支, kind: 防护, src: 补充, note: 2000流明，晃得人睁不开眼 }
+
+  # 工具
+  - { id: 鱼线, price: 10, unit: 卷, kind: 工具, src: 补充, note: 和空罐头一起能做成绊线报警器 }
+  - { id: 绳子, price: 20, unit: 根, kind: 工具, src: 补充 }
+  - { id: 胶带, price: 8, unit: 卷, kind: 工具, src: 补充 }
+  - { id: 手套, price: 10, unit: 副, kind: 工具, src: 补充 }
+  - { id: 铁丝, price: 5, unit: 卷, kind: 工具, src: 补充 }
+  - { id: 撬棍, price: 60, unit: 根, kind: 工具, src: 补充 }
+  - { id: 电钻, price: 300, unit: 把, kind: 工具, src: 补充 }
+  - { id: 打火机, price: 5, unit: 个, kind: 工具, src: 补充 }
+
+  # 医疗
+  - { id: 绷带, price: 15, unit: 卷, kind: 医疗, src: 补充 }
+  - { id: 碘伏, price: 12, unit: 瓶, kind: 医疗, src: 补充 }
+  - { id: 止痛药, price: 20, unit: 盒, kind: 医疗, src: 补充 }
+  - { id: 退烧药, price: 20, unit: 盒, kind: 医疗, src: 补充 }
+  - { id: 安眠药, price: 40, unit: 盒, kind: 医疗, src: 补充, note: 长夜里睡不着的人很多 }
+
+  # 武器（都不能带进副本）
+  - { id: 匕首, price: 300, unit: 把, kind: 武器, src: 补充, weapon: true }
+  - { id: 砍刀, price: 500, unit: 把, kind: 武器, src: 补充, weapon: true }
+  - { id: 射钉枪, price: 800, unit: 把, kind: 武器, src: 补充, weapon: true }
+  - { id: 电击器, price: 1200, unit: 个, kind: 武器, src: 补充, weapon: true }
+  - { id: 防熊喷雾, price: 400, unit: 罐, kind: 武器, src: 补充, weapon: true }
+  - { id: 九毫米单发手枪, price: 30000, unit: 把, kind: 武器, src: 原文, weapon: true, note: 能搜到的最便宜的枪 }
+
+  # 活物
+  - { id: 兔子, price: 50, unit: 只, kind: 活物, src: 补充 }
+  - { id: 小鸡, price: 10, unit: 只, kind: 活物, src: 补充 }
+
+services:
+  - { id: 购买新房间, price: 5000, src: 原文, note: 只有总收入过了门禁、能上到50层以上的人才看得到。买下后楼下的旧房会被回收。 }
+  - { id: 保留旧房间, price: 500, src: 原文, note: 买新房时额外付，旧房留着。 }
