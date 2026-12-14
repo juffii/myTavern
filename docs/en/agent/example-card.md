@@ -181,7 +181,7 @@ How to write after the player dies is not among them: the tool result of that st
 
 ## The interface
 
-骇夜·界面 draws the interface on myTavern's page, not inside messages. At the top left is a round minimap of the player's room and the places known around it, with the people in the same room as the player; under it are the time, the place, wounds and the balance, and hunger and mental pollution once there are any. A string of buttons along the minimap's edge opens the floating windows; the wheel or a drag slides them along the edge, fading out at both ends and stopping at the last button; the windows can be dragged and keep their place; on a narrow screen, a window opens from the bottom.
+骇夜·界面 draws the interface on myTavern's page, not inside messages. At the top left is a round minimap of the player's room and the places known around it, with the people in the same room as the player; under it are the time, the place, wounds and the balance, and hunger and mental pollution once there are any. A string of buttons along the minimap's edge opens the floating windows; the wheel or a drag slides them along the edge, fading out at both ends and stopping at the last button; the windows can be dragged and keep their place. On a phone, the minimap is folded small at the top left, with the time and place beside it; a tap unfolds it, with every button around it and wounds and the balance below, and another tap, or one anywhere else, folds it again. Windows open one at a time over the chat, down to the action list, and a window opened from another, such as a card from the clues, goes back to it when closed.
 
 | Window | Contents |
 |---|---|

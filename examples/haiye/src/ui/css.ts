@@ -45,6 +45,7 @@ export const UI_CSS = `${BASE_CSS}
 .hy .hy-rb[data-i]{touch-action:none;transition:border-color .15s,color .15s}
 #hy-hud.hy-turning,#hy-hud.hy-turning *{cursor:grabbing!important;user-select:none}
 .hy .hy-rb i{position:absolute;top:-1px;right:-1px;width:8px;height:8px;border-radius:50%;background:var(--hy-red2);box-shadow:0 0 0 2px #121214}
+.hy .hy-mdot,.hy-back{display:none}
 .hy .hy-clock{margin-top:12px;display:flex;align-items:baseline;gap:10px;padding-left:4px;text-shadow:0 1px 3px #000}
 .hy .hy-clock b{font:600 22px/1 var(--hy-mono);letter-spacing:.04em}
 .hy .hy-clock span{font:15px var(--hy-serif)}
@@ -208,10 +209,14 @@ export const UI_CSS = `${BASE_CSS}
 .hy .hy-it.far{opacity:.6}
 .hy .hy-it .hy-hit{fill:transparent;stroke:none}
 .hy .hy-hold .hy-tray{opacity:0;pointer-events:none;transition:opacity .12s}
-.hy .hy-hold:hover .hy-tray,.hy .hy-hold.open .hy-tray{opacity:1;pointer-events:auto}
+.hy .hy-hold.open .hy-tray{opacity:1;pointer-events:auto}
 .hy .hy-bridge{fill:transparent;pointer-events:none}
-.hy .hy-hold:hover .hy-bridge{pointer-events:all}
-.hy .hy-plan .hy-hold:hover .hy-holdhit{fill:rgba(255,255,255,.07)}
+/* a mouse shows the list while it is on the thing; a finger opens the thing's popup, and the list with it */
+@media (hover:hover){
+  .hy .hy-hold:hover .hy-tray{opacity:1;pointer-events:auto}
+  .hy .hy-hold:hover .hy-bridge{pointer-events:all}
+  .hy .hy-plan .hy-hold:hover .hy-holdhit{fill:rgba(255,255,255,.07)}
+}
 .hy .hy-tray .bg{fill:rgba(12,11,10,.92);stroke:rgba(232,198,126,.3);stroke-width:1}
 .hy .hy-tray line{stroke:rgba(232,198,126,.4);stroke-width:1;stroke-dasharray:2 2}
 .hy .hy-row circle{fill:#e8c67e;stroke:#2a2013;stroke-width:1}
@@ -478,19 +483,69 @@ export const UI_CSS = `${BASE_CSS}
 .custom-hy-act{font-size:12.5px;border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:0 9px;opacity:.85}
 .custom-hy-done{border-color:rgba(125,154,118,.6)}
 
-/* —— a narrow screen: a smaller HUD, windows as sheets at the bottom */
-@media (max-width:760px){
-  #hy-hud{left:6px;top:calc(var(--topBarBlockSize,40px) + 6px);transform:scale(.62);transform-origin:top left}
-  #hy-toasts{display:none}
-  .hy-win{left:0!important;right:0;top:auto!important;bottom:0;width:auto!important;max-width:none;max-height:72dvh;border-radius:8px 8px 0 0}
-  .hy-win .hy-wh{cursor:default}
-  .hy .hy-chars{grid-template-columns:1fr}
+/* —— a finger: bigger things to press */
+@media (pointer:coarse){
+  .hy .hy-zoom button{width:38px;height:38px;font-size:16px}
+  #hy-actions .hy-qc{padding-left:11px}
+  #hy-actions .hy-qc button{padding:5px 9px;font-size:13px}
+  .hy .hy-a{padding:4px 12px}
+  .hy .hy-chip{padding:4px 12px}
+}
+
+/* —— a phone (windows.ts has the same query): the HUD folded at the top left, a window over the whole chat */
+@media (max-width:760px),(max-height:500px) and (pointer:coarse){
+  /* folded: a small minimap, the time and place beside it, a red dot when a panel has something new */
+  #hy-hud{z-index:2970;left:8px;top:calc(var(--hy-top,var(--topBarBlockSize,40px)) + 6px);width:auto}
+  #hy-hud-main{position:relative;pointer-events:none}
+  #hy-hud-main>.hy-mm{pointer-events:auto}
+  .hy .hy-mm{width:52px;height:52px;transition:width .22s ease,height .22s ease}
+  /* the folded minimap shows the room round the player close up */
+  .hy .hy-disc svg{width:100%;height:100%;transform:scale(1.7);transition:transform .22s ease}
+  #hy-hud.hy-open .hy-disc svg{transform:none}
+  .hy .hy-ring{inset:-4px}
+  .hy .hy-band,.hy .hy-area{display:none}
+  .hy .hy-rb[data-i]{width:40px;height:40px;font-size:16px;left:6px!important;top:6px!important;opacity:0!important;pointer-events:none!important;transform:scale(.4);
+    transition:left .22s ease,top .22s ease,opacity .16s,transform .22s ease,border-color .15s,color .15s}
+  .hy .hy-mdot{display:block;position:absolute;top:1px;right:1px;width:10px;height:10px;border-radius:50%;background:var(--hy-red2);box-shadow:0 0 0 2px #09090a}
+  .hy .hy-clock{position:absolute;left:60px;top:8px;margin:0;padding:3px 10px 4px;flex-direction:column;align-items:flex-start;gap:0;pointer-events:auto;cursor:pointer;
+    background:rgba(9,9,10,.95);border:1px solid #2c2a28;border-radius:4px;text-shadow:none;white-space:nowrap}
+  .hy .hy-clock b{font-size:15px}
+  .hy .hy-clock span{font-size:11.5px;line-height:1.3;color:var(--hy-dim)}
+  .hy .hy-stat{display:none}
+  #hy-toasts{display:flex;width:min(260px,calc(100vw - 16px));margin-top:10px}
+  /* in a panel's title bar, without the time */
+  #hy-hud.hy-paneled .hy-clock{display:none}
+  /* unfolded: the minimap full size, every button round it, the time and condition below, the rest dimmed */
+  #hy-hud.hy-open .hy-mm{width:128px;height:128px}
+  #hy-hud.hy-open .hy-area{display:block}
+  #hy-hud.hy-open .hy-rb[data-i]{left:var(--fx)!important;top:var(--fy)!important;opacity:1!important;pointer-events:auto!important;transform:none}
+  #hy-hud.hy-open .hy-mdot{display:none}
+  #hy-hud.hy-open .hy-clock{display:flex;position:static;margin-top:58px;padding:0 0 0 4px;flex-direction:row;align-items:baseline;gap:10px;background:none;border:0;text-shadow:0 1px 3px #000;cursor:default}
+  #hy-hud.hy-open .hy-clock b{font-size:22px}
+  #hy-hud.hy-open .hy-clock span{font-size:15px;color:inherit}
+  #hy-hud.hy-open .hy-stat{display:flex}
+  #hy-hud.hy-open #hy-toasts{display:none}
+  #hy-hud.hy-open .hy-back{display:block;position:fixed;inset:0;background:rgba(5,5,6,.8);pointer-events:auto;animation:hyFade .2s ease}
+  /* a window: over the chat (windows.ts sets its box), the folded HUD at the left of its title bar */
+  .hy-win{max-width:none;max-height:none;border-radius:0;border-width:1px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.5)}
+  .hy-win .hy-wh{cursor:default;min-height:64px;padding:6px 6px 6px 74px}
+  .hy-win .hy-wg{display:none}
+  .hy-win .hy-wt{font-size:17px}
+  .hy-win .hy-wx{width:44px;height:44px;font-size:18px}
+  .hy-win .hy-wb{flex:1 1 auto;min-height:0}
+  .hy-win[data-win="地图"] .hy-wb{display:flex;flex-direction:column}
+  .hy-win .hy-map{flex:1;min-height:0;display:flex;flex-direction:column}
+  .hy-win .hy-plan{height:auto;flex:1;min-height:0;border-radius:0}
+  /* a page zooms in on a field written smaller than 16px */
+  .hy-win input,.hy-win select,.hy-win textarea{font-size:16px!important}
+  .hy .hy-chars{grid-template-columns:1fr;min-height:0}
   .hy .hy-clist{margin:0 0 10px;border-right:0;border-bottom:1px solid var(--hy-line);display:flex;overflow-x:auto;padding:0 0 6px}
   .hy .hy-grp{display:none}
   .hy .hy-ci{flex:none;width:auto;border-left:0;border-bottom:2px solid transparent}
   .hy .hy-ci.on{border-bottom-color:var(--hy-red2)}
   .hy .hy-cdetail{padding-left:0}
   .hy .hy-goods{grid-template-columns:1fr}
+  .hy .hy-phone{max-width:300px;margin:0 auto}
 }
 
 /* —— the system's notices: black paper, red writing */

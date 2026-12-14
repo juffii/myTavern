@@ -2,6 +2,10 @@
  * The HUD at the top left: the round minimap (a click opens the map), the panel buttons riding a ring
  * round it (the wheel or a drag slides them) with a red dot when something new is in them, the time and
  * place, the player's condition, and the notes that slide in when something is found.
+ *
+ * On a phone it is folded: a small minimap with the time and place beside it. A tap on the minimap unfolds
+ * it to full size, with every button fanned out round it and the condition below; a button, or a tap
+ * anywhere else, folds it again.
  */
 import type { GameData } from '../data';
 import { Engine, WOUNDS, YOU } from '../engine';
@@ -9,6 +13,7 @@ import { $, win } from '../env';
 import type { GameState } from '../state';
 import { esc } from '../theme';
 import { drawPlan } from './plan';
+import { narrow } from './windows';
 
 export const PANELS = ['角色', '地图', '物品', '线索', '记录', '设置'] as const;
 const GLYPHS: Record<string, string> = { 角色: '角', 地图: '图', 物品: '物', 线索: '线', 记录: '记', 设置: '设' };
@@ -36,9 +41,19 @@ function spot(i: number, t = turn): { left: number; top: number; show: number } 
   const show = Math.max(0, Math.min(1, (RING.show + RING.step - Math.abs(deg)) / RING.step));
   return { left: RING.cx + RING.r * Math.cos(a) - RING.button / 2, top: RING.cy + RING.r * Math.sin(a) - RING.button / 2, show };
 }
+/**
+ * On a phone, where button `i` stands when the HUD is unfolded: all of them in a fixed arc round the
+ * minimap (`size` across), from the upper right down round to the lower left, clear of the screen's edges.
+ */
+const FAN = { size: 128, r: 92, from: -32, step: 29, button: 40 };
+function fan(i: number): [number, number] {
+  const a = ((FAN.from + i * FAN.step) * Math.PI) / 180, c = FAN.size / 2;
+  return [c + FAN.r * Math.cos(a) - FAN.button / 2, c + FAN.r * Math.sin(a) - FAN.button / 2];
+}
+/** the stylesheet takes the ring's place or the fan's, by the screen */
 const spotStyle = (i: number, t = turn) => {
-  const p = spot(i, t);
-  return `left:${p.left.toFixed(1)}px;top:${p.top.toFixed(1)}px;opacity:${p.show.toFixed(2)}${p.show < 0.5 ? ';pointer-events:none' : ''}`;
+  const p = spot(i, t), [fx, fy] = fan(i);
+  return `left:${p.left.toFixed(1)}px;top:${p.top.toFixed(1)}px;opacity:${p.show.toFixed(2)}${p.show < 0.5 ? ';pointer-events:none' : ''};--fx:${fx.toFixed(1)}px;--fy:${fy.toFixed(1)}px`;
 };
 /** the band the ring runs along, where the wheel and a drag slide it */
 const BAND = (() => {
@@ -79,7 +94,8 @@ export function setupRing(hud: HTMLElement) {
     const box = hud.querySelector('.hy-mm')!.getBoundingClientRect();
     return (Math.atan2(ev.clientY - box.top - RING.cy, ev.clientX - box.left - RING.cx) * 180) / Math.PI;
   };
-  const onRing = (t: EventTarget | null) => !!(t as Element | null)?.closest?.('.hy-rb[data-i], .hy-band');
+  // a phone's buttons stand still
+  const onRing = (t: EventTarget | null) => !narrow() && !!(t as Element | null)?.closest?.('.hy-rb[data-i], .hy-band');
   let aim = turn;
   hud.addEventListener('wheel', ev => {
     if (!onRing(ev.target)) return;
@@ -140,6 +156,7 @@ export function hudHtml(data: GameData | undefined, s: GameState | undefined, do
       ${BAND}
       ${area ? `<div class="hy-area">${esc(area.name?.replace(/（.*$/, '') ?? area.id)}</div>` : ''}
       ${buttons}
+      ${dots.size ? '<i class="hy-mdot"></i>' : ''}
     </div>
     <div class="hy-clock"><b>${esc(e.now().replace(/^第\d+天 /, ''))}</b><span>${esc(here ?? '')}</span></div>
     <div class="hy-stat">${status}</div>`;

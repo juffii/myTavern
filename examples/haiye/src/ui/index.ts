@@ -23,7 +23,7 @@ import { setupMap } from './mapview';
 import { setupChat } from './chat';
 import { changeSetting, settingsBody } from './settings';
 import { cardBody, charBody, clueBody, feelBody, itemBody, logBody, mapBody, phoneBody, phoneHere, shopBody, type Ui } from './panels';
-import { closeAllWindows, closeWindow, defineWindow, drawWindow, drawWindows, fitWindows, isOpen, onWindowsChange, openWindow, openWindows, toggleWindow } from './windows';
+import { closeAllWindows, closeWindow, defineWindow, drawWindow, drawWindows, fitWindows, isOpen, narrow, onWindowsChange, openWindow, openWindows, toggleWindow } from './windows';
 
 
 let data: GameData | undefined;
@@ -112,19 +112,37 @@ function notes(s: GameState | undefined) {
 
 // ———————————————————————————— drawing
 
+/** A panel from the HUD or a note: on a phone it takes the place of whatever window is open. */
 function open(name: string) {
   const s = shown();
   if (s && PANEL_OF[name]) {
     for (const k of unseen(s, name)) ui.fresh.add(k);
     markSeen(s, name);
   }
-  openWindow(name);
+  openWindow(name, 'hud');
+}
+
+function drawHud(s: GameState | undefined) {
+  $('#hy-hud-main').html(hudHtml(data, s, dots(s), new Set(openWindows())));
+  // on a phone the folded HUD stands in the open panel's title bar, in place of the time
+  $('#hy-hud').toggleClass('hy-paneled', openWindows().length > 0);
+}
+/** On a phone: the HUD unfolded (every button round a full-size minimap) or folded. */
+const unfold = (on: boolean) => $('#hy-hud').toggleClass('hy-open', on && narrow());
+
+/** Windows fitted to the chat again, and the folded HUD put at the chat's top. */
+function layout() {
+  const chat = win().document.getElementById('chat');
+  const hud = $('#hy-hud')[0] as HTMLElement | undefined;
+  if (hud && chat) hud.style.setProperty('--hy-top', `${Math.round(chat.getBoundingClientRect().top)}px`);
+  if (!narrow()) unfold(false);
+  fitWindows();
 }
 
 function mount() {
   $('#hy-hud,#hy-actions,.hy-win').remove();
   addStyle('hy-ui-style', UI_CSS);
-  $('body').append('<div id="hy-hud" class="hy"><div id="hy-hud-main"></div><div id="hy-toasts"></div></div>');
+  $('body').append('<div id="hy-hud" class="hy"><div class="hy-back"></div><div id="hy-hud-main"></div><div id="hy-toasts"></div></div>');
   setupRing($('#hy-hud')[0] as HTMLElement);
   defineWindow('角色', { title: '角色', glyph: '角', width: 580, body: () => charBody(ui) });
   defineWindow('地图', { title: '地图', glyph: '图', width: 540, body: () => mapBody(ui), after: setupMap });
@@ -142,16 +160,26 @@ function mount() {
       const panel = k.startsWith('物:') ? '物品' : '线索';
       if (!isOpen(panel)) ui.fresh.delete(k);
     }
-    const s = shown();
-    $('#hy-hud-main').html(hudHtml(data, s, dots(s), new Set(openWindows())));
+    drawHud(shown());
   });
   const $doc = $(win().document);
   $doc.on('click.hy', '#hy-hud [data-open]', function (this: HTMLElement) {
     const name = String($(this).data('open'));
+    if (narrow()) {
+      // a phone: the minimap unfolds the HUD and folds it again; a button opens its panel, or closes it if open
+      if ($(this).hasClass('hy-disc')) { unfold(!$('#hy-hud').hasClass('hy-open')); return; }
+      unfold(false);
+      if (isOpen(name)) closeAllWindows();
+      else open(name);
+      return;
+    }
     if ($(this).hasClass('hy-disc')) open(name);
     else if (isOpen(name)) toggleWindow(name);
     else open(name);
   });
+  // a phone: the time beside the folded minimap unfolds it too; a tap beside the unfolded HUD folds it
+  $doc.on('click.hy', '#hy-hud .hy-clock', () => { if (narrow() && !$('#hy-hud').hasClass('hy-open')) unfold(true); });
+  $doc.on('click.hy', '#hy-hud .hy-back', () => unfold(false));
   $doc.on('change.hy', '.hy-win [data-set]', function (this: HTMLInputElement | HTMLSelectElement) { void changeSetting(this, () => drawWindow('设置')); });
   $doc.on('click.hy', '.hy-win [data-q]', async function (this: HTMLElement) {
     ui.sel.picker = undefined;
@@ -240,7 +268,8 @@ function draw(force = false) {
   if (!data) return;
   ui.data = data;
   notes(s);
-  $('#hy-hud-main').html(hudHtml(data, s, dots(s), new Set(openWindows())));
+  drawHud(s);
+  if (!s?.player) unfold(false);
   drawActions(s);
   if (!s?.player) closeAllWindows();
   else drawWindows();
@@ -366,9 +395,16 @@ $(async () => {
   if (ev.WORLDINFO_UPDATED) g.eventOn(ev.WORLDINFO_UPDATED, async () => { reloadData(); try { data = await gameData(); draw(true); } catch { /* keep the old data */ } });
   // what no event reports: a rollback of tool changes, variables edited by hand
   const timer = setInterval(() => draw(), 1500);
-  $(win()).on('resize.hy', fitWindows);
+  $(win()).on('resize.hy', layout);
+  // the chat grows and shrinks with the action list and the input box: a phone's panel follows
+  const W = win() as Window & typeof globalThis;
+  const resized = W.ResizeObserver ? new W.ResizeObserver(() => layout()) : undefined;
+  const chat = W.document.getElementById('chat');
+  if (resized && chat) resized.observe(chat);
+  layout();
   window.addEventListener('pagehide', () => {
     clearInterval(timer);
+    resized?.disconnect();
     undoSend();
     undoChat();
     $(win().document).off('.hy');

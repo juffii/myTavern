@@ -1,7 +1,8 @@
 /**
  * The floating windows: one per panel (角色 地图 物品 线索 记录, and the vending machine), dragged by the
- * title bar, several open at once, each where it was last left (kept in the browser). On a narrow
- * screen a window is a sheet at the bottom instead, one at a time.
+ * title bar, several open at once, each where it was last left (kept in the browser). On a phone a window
+ * is a panel over the whole chat, one at a time: a window opened from another (a card from the clues, the
+ * vending machine from the map) goes back to it when it is closed.
  */
 import { $, win } from '../env';
 import { esc } from '../theme';
@@ -17,6 +18,10 @@ export interface WindowDef {
   /** after the body is drawn (wire inputs, scroll) */
   after?(el: HTMLElement): void;
 }
+
+/** A phone: narrow, or held sideways. The stylesheet has the same query. */
+export const NARROW = '(max-width: 760px), (max-height: 500px) and (pointer: coarse)';
+export const narrow = () => win().matchMedia(NARROW).matches;
 
 const KEY = 'hy-windows';
 /** over the chat and the HUD (2900), under myTavern's drawers (3000) and menus: they cover the game, not the other way */
@@ -34,9 +39,10 @@ function front(el: HTMLElement) {
 const defs = new Map<string, WindowDef>();
 const titleOf = (def: WindowDef) => (typeof def.title === 'function' ? def.title() : def.title);
 const open = new Set<string>();
+/** on a phone: the windows a window was opened from, the last one on top */
+let behind: string[] = [];
 let onChange: (() => void) | undefined;
 
-const narrow = () => win().matchMedia('(max-width: 760px)').matches;
 function saved(): Record<string, { x: number; y: number }> {
   try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; }
 }
@@ -45,6 +51,7 @@ function remember(name: string, x: number, y: number) {
   all[name] = { x, y };
   try { localStorage.setItem(KEY, JSON.stringify(all)); } catch { /* private mode */ }
 }
+const home = (name: string) => saved()[name] ?? { x: 236 + [...defs.keys()].indexOf(name) * 34, y: 56 + [...defs.keys()].indexOf(name) * 26 };
 
 export function defineWindow(name: string, def: WindowDef) { defs.set(name, def); }
 export const isOpen = (name: string) => open.has(name);
@@ -52,20 +59,27 @@ export const openWindows = () => [...open];
 /** told when a window opens or closes (the HUD's buttons light up) */
 export function onWindowsChange(fn: () => void) { onChange = fn; }
 
-export function openWindow(name: string) {
+/**
+ * Opens a window, or brings it to the front. On a phone it takes the place of the one open: `from` 'window'
+ * (a link in a window) keeps that one to go back to, 'hud' (the HUD's buttons, a note) starts afresh.
+ */
+export function openWindow(name: string, from: 'window' | 'hud' = 'window') {
   const def = defs.get(name);
   if (!def) return;
-  if (narrow()) for (const other of [...open]) if (other !== name) closeWindow(other, true);
+  if (narrow()) {
+    const others = [...open].filter(o => o !== name);
+    behind = from === 'hud' ? [] : [...behind.filter(o => o !== name && !others.includes(o)), ...others];
+    for (const other of others) closeWindow(other, true);
+  }
   let $w = $(`.hy-win[data-win="${name}"]`);
   if (!$w.length) {
-    const i = [...defs.keys()].indexOf(name);
-    const at = saved()[name] ?? { x: 236 + i * 34, y: 56 + i * 26 };
     const title = titleOf(def);
     $('body').append(`<div class="hy hy-win" data-win="${esc(name)}" role="dialog" aria-label="${esc(title)}">
       <div class="hy-wh"><span class="hy-wg">${esc(def.glyph)}</span><span class="hy-wt">${esc(title)}</span><button class="hy-wx" data-act="close-win" aria-label="关闭">✕</button></div>
       <div class="hy-wb"></div></div>`);
     $w = $(`.hy-win[data-win="${name}"]`);
     const el = $w[0] as HTMLElement;
+    const at = home(name);
     el.style.width = `${def.width}px`;
     place(el, at.x, at.y);
     wire(el, name);
@@ -76,10 +90,14 @@ export function openWindow(name: string) {
   front($w[0] as HTMLElement);
 }
 
+/** Closes a window; on a phone the window it was opened from comes back, unless `quiet`. */
 export function closeWindow(name: string, quiet = false) {
   $(`.hy-win[data-win="${name}"]`).remove();
   open.delete(name);
-  if (!quiet) onChange?.();
+  if (quiet) return;
+  const back = narrow() ? behind.pop() : undefined;
+  if (back && defs.has(back)) openWindow(back, 'window');
+  else onChange?.();
 }
 
 export function toggleWindow(name: string) {
@@ -114,18 +132,50 @@ export function drawWindow(name: string) {
 }
 export function drawWindows() { for (const name of open) drawWindow(name); fitWindows(); }
 
-/** Each window ends above the action list, or the input box when there is none, wherever it stands. */
-export function fitWindows() { for (const el of win().document.querySelectorAll<HTMLElement>('.hy-win')) fit(el); }
+/**
+ * Each window ends above the action list, or the input box when there is none, wherever it stands; on a
+ * phone it covers the chat. A window that was laid out for the other kind of screen is laid out again.
+ */
+export function fitWindows() {
+  for (const el of win().document.querySelectorAll<HTMLElement>('.hy-win')) {
+    const phone = narrow();
+    if (phone !== (el.dataset.phone === '1')) {
+      const name = el.dataset.win ?? '', at = home(name);
+      el.style.width = `${defs.get(name)?.width ?? 400}px`;
+      el.style.height = '';
+      place(el, at.x, at.y);
+    } else fit(el);
+  }
+}
+/** The chat's box: what a window covers on a phone. */
+function chatBox(): { top: number; left: number; width: number; height: number } {
+  const w = win(), d = w.document;
+  const chat = d.getElementById('chat')?.getBoundingClientRect();
+  if (chat && chat.height > 80) return { top: chat.top, left: chat.left, width: chat.width, height: chat.height };
+  const top = (parseFloat(w.getComputedStyle(d.documentElement).getPropertyValue('--topBarBlockSize')) || 40);
+  const below = (d.getElementById('hy-actions') ?? d.getElementById('send_form'))?.getBoundingClientRect().top ?? w.innerHeight;
+  return { top, left: 0, width: w.innerWidth, height: Math.max(160, below - top) };
+}
 function fit(el: HTMLElement) {
-  if (narrow()) { el.style.maxHeight = ''; return; }
+  if (narrow()) {
+    const box = chatBox();
+    el.dataset.phone = '1';
+    el.style.left = `${box.left}px`;
+    el.style.top = `${box.top}px`;
+    el.style.width = `${box.width}px`;
+    el.style.height = `${box.height}px`;
+    el.style.maxHeight = '';
+    return;
+  }
+  delete el.dataset.phone;
   const d = win().document, below = d.getElementById('hy-actions') ?? d.getElementById('send_form');
   const limit = below?.getBoundingClientRect().top ?? win().innerHeight;
   el.style.maxHeight = `${Math.max(160, limit - el.getBoundingClientRect().top - 8)}px`;
 }
-export function closeAllWindows() { for (const name of [...open]) closeWindow(name, true); onChange?.(); }
+export function closeAllWindows() { behind = []; for (const name of [...open]) closeWindow(name, true); onChange?.(); }
 
 function place(el: HTMLElement, x: number, y: number) {
-  if (narrow()) { el.style.left = ''; el.style.top = ''; return; }
+  if (narrow()) { fit(el); return; }
   const w = win(), top = (parseFloat(w.getComputedStyle(w.document.documentElement).getPropertyValue('--topBarBlockSize')) || 40) + 4;
   const nx = Math.max(0, Math.min(x, w.innerWidth - 120));
   const ny = Math.max(top, Math.min(y, w.innerHeight - 40));

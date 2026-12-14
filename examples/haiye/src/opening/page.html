@@ -105,7 +105,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
 .ph h2{margin:0;display:flex;align-items:center;gap:14px;font:400 17px var(--serif);letter-spacing:.6em;text-indent:.6em;color:var(--text);white-space:nowrap}
 .ph h2::before,.ph h2::after{content:'';width:42px;height:1px;background:linear-gradient(90deg,transparent,var(--red2))}
 .ph h2::after{transform:scaleX(-1)}
-.back{justify-self:start;background:none;border:0;padding:4px 0;font-size:12.5px;letter-spacing:.2em;color:var(--dim)}
+.back{justify-self:start;background:none;border:0;padding:4px 0;font-size:12.5px;letter-spacing:.2em;color:var(--dim);white-space:nowrap}
 .back:hover{color:var(--text)}
 .sel{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px}
 .roster{flex:none;display:flex;gap:10px;min-width:0}
@@ -227,12 +227,22 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
 .still *,.still *::before,.still *::after{animation:none!important;transition:none!important}
 .still .hall,.still .logo,.still .tagline,.still .menu{opacity:1}
 
+/* a finger: bigger keys and gauges */
+@media (pointer:coarse){
+  .ab{width:30px;height:30px}
+  .gauge{height:14px}
+}
 @media (max-width:560px){
   .title{padding:90px 16px 40px}
   .intro p{font-size:14px}
   .pick{padding:14px 12px 18px}
-  .ph h2::before,.ph h2::after{width:18px}
-  .rc{max-width:none}
+  .ph h2{gap:8px;letter-spacing:.4em;text-indent:.4em}
+  .ph h2::before,.ph h2::after{width:14px}
+  .rc{max-width:none;gap:8px;padding:6px}
+  .rg{width:30px;height:40px;font-size:18px}
+  .rt b{font-size:13.5px;letter-spacing:0}
+  /* a phone zooms in on a field written smaller than 16px */
+  .own input,.own textarea{font-size:16px}
   .dos{padding:14px 14px 18px}
   .attrs{grid-template-columns:minmax(0,1fr)}
   .radar{justify-self:center;width:190px}
