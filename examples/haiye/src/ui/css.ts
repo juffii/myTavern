@@ -203,26 +203,10 @@ export const UI_CSS = `${BASE_CSS}
 .hy .hy-fn .hit0{fill:transparent;stroke:none}
 .hy .hy-plan .hy-fn:hover{filter:brightness(1.4)}
 /* 物品：放在什么上面就画在上面，没看过的亮一些 */
-.hy .hy-it circle{fill:#e8c67e;stroke:#2a2013;stroke-width:1}
-.hy .hy-it .halo{fill:rgba(232,198,126,.2);stroke:none}
-.hy .hy-it.looked circle{fill:#a68c5a}.hy .hy-it.looked .halo{fill:none}
+.hy .hy-it .dot{fill:#e8c67e;stroke:#2a2013;stroke-width:1}
+.hy .hy-it.looked .dot{fill:#a68c5a}
 .hy .hy-it.far{opacity:.6}
-.hy .hy-it .hy-hit{fill:transparent;stroke:none}
-.hy .hy-hold .hy-tray{opacity:0;pointer-events:none;transition:opacity .12s}
-.hy .hy-hold.open .hy-tray{opacity:1;pointer-events:auto}
-.hy .hy-bridge{fill:transparent;pointer-events:none}
-/* a mouse shows the list while it is on the thing; a finger opens the thing's popup, and the list with it */
-@media (hover:hover){
-  .hy .hy-hold:hover .hy-tray{opacity:1;pointer-events:auto}
-  .hy .hy-hold:hover .hy-bridge{pointer-events:all}
-  .hy .hy-plan .hy-hold:hover .hy-holdhit{fill:rgba(255,255,255,.07)}
-}
-.hy .hy-tray .bg{fill:rgba(12,11,10,.92);stroke:rgba(232,198,126,.3);stroke-width:1}
-.hy .hy-tray line{stroke:rgba(232,198,126,.4);stroke-width:1;stroke-dasharray:2 2}
-.hy .hy-row circle{fill:#e8c67e;stroke:#2a2013;stroke-width:1}
-.hy .hy-row.looked circle{fill:#a68c5a}
-.hy .hy-plan .hy-row:hover .hy-lb,.hy .hy-row.picked .hy-lb{fill:#fff}
-.hy .hy-plan .hy-it:hover circle{fill:#fff}
+.hy .hy-plan .hy-it:hover .dot{fill:#fff}
 /* 人 */
 .hy .hy-tok circle{fill:#2c2925;stroke:#d9d1c1;stroke-width:1.4}
 .hy .hy-tok text{fill:#efe8da;font:600 9.5px var(--hy-serif);text-anchor:middle;dominant-baseline:central;pointer-events:none}
@@ -233,12 +217,11 @@ export const UI_CSS = `${BASE_CSS}
 .hy .hy-you-ring{fill:none;stroke:var(--hy-red2);animation:hyRing 2.4s ease-out infinite;transform-box:fill-box;transform-origin:center}
 @keyframes hyRing{0%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(2.6)}}
 /* 名字 */
-.hy .hy-lb{font-family:var(--hy-serif);text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:#0b0a09;stroke-width:3px;stroke-linejoin:round;fill:#e9e0cd;letter-spacing:.04em}
+.hy .hy-lb{font-family:var(--hy-serif);text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:#0b0a09;stroke-width:3px;stroke-linejoin:round;fill:#e9e0cd;letter-spacing:.04em;pointer-events:none}
 .hy .hy-lb.looked{fill:#a69e8f}.hy .hy-lb.far{opacity:.62}
 .hy .hy-lb.lft{text-anchor:start}.hy .hy-lb.it{fill:#edca84}.hy .hy-lb.it.looked{fill:#b19864}
 .hy .hy-lb.win{fill:#a9c4d1}.hy .hy-lb.door{fill:#d9c7a7}.hy .hy-lb.shop{fill:#e3907f}
 .hy .hy-lb.pp{fill:#efe8da}.hy .hy-lb.pp.dead{fill:#7d7870}
-.hy .hy-plan .hy-lb:hover{fill:#fff}.hy .hy-lb.picked{fill:#ff8b7a}
 .hy .hy-rn{fill:rgba(226,214,194,.5);font-family:var(--hy-serif);letter-spacing:.25em;paint-order:stroke;stroke:#0b0a09;stroke-width:2.5px;pointer-events:none}
 .hy .hy-rn.here{fill:#e89c8a}
 .hy .hy-rn.known{fill:#4d4943;stroke:none;text-anchor:middle;dominant-baseline:central;letter-spacing:.15em}
@@ -432,7 +415,7 @@ export const UI_CSS = `${BASE_CSS}
 /* what the player hears: ripples where it comes from */
 .hy .hy-sound{pointer-events:none}
 .hy .hy-sound circle{fill:none;stroke:#c9a86a;stroke-width:1.3;opacity:0;transform-box:fill-box;transform-origin:center;animation:hyRipple 2.4s ease-out infinite}
-.hy .hy-sound text{fill:#d8b878;font:10.5px var(--hy-serif);text-anchor:end;dominant-baseline:auto;paint-order:stroke;stroke:#0c0c0e;stroke-width:3px;letter-spacing:.08em}
+.hy .hy-sound text{fill:rgba(205,180,130,.62);font:9.5px var(--hy-serif);text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:rgba(10,10,12,.85);stroke-width:2.5px;letter-spacing:.05em}
 @keyframes hyRipple{0%{transform:scale(.2);opacity:.95}100%{transform:scale(1.7);opacity:0}}
 
 /* the telephone: an old red set with cream keys */

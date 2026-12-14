@@ -4,7 +4,7 @@
  * - a floor plan, seen from above: rooms are boxes on the area's grid (`box`) with floors of what they are made
  *   of, walls between them, and where two boxes touch, a gap with its door drawn open, ajar or shut, or an
  *   opening. In the rooms the player has been in, the things stand as furniture (decor.ts: at `at`, else along a
- *   wall), windows sit in the walls, items lie on what holds them (several on one thing as a list beside it) or
+ *   wall), windows sit in the walls, items lie on what holds them or
  *   on the floor, and every one is named. The room where the player is has its lamp on, the others are dimmer,
  *   dark rooms darker, and rooms not yet entered are fog. The people there are tokens around the player; the
  *   stairs to another floor are marks in their room. A plan on several floors is drawn one floor at a time.
@@ -14,7 +14,8 @@
  *
  * The player sees what they have been to and what is in view now (engine inView: no door between or an open
  * one, not dark), and the outlines of the places a way from there leads to; nothing else. The people are drawn
- * where the player stands and in the places in view. Everything clickable carries data-pop and has an anchor, where the window puts its popup.
+ * where the player stands and in the places in view. Every mark that can be clicked carries data-pop and has an anchor, where the window
+ * puts its popup; the names beside the marks are only text.
  */
 import type { Area, Place, Thing } from '../data';
 import { YOU, type Engine } from '../engine';
@@ -121,6 +122,25 @@ type Drawn = Omit<PlanView, 'areas' | 'area'>;
 
 /** The width of a text in pixels, at font size f: CJK full width, Latin about half. */
 const textWidth = (t: string, f: number) => [...t].reduce((w, ch) => w + (ch.charCodeAt(0) < 0x2e80 ? f * 0.56 : f), 0);
+/** what a line does not start with: it stays at the end of the line before */
+const CLOSING = new Set([...'，。、；：！？）」』”’…,.;:!?)']);
+/** Text broken into lines no wider than w, at most n of them, the last cut short with … when there is more. */
+function wrap(text: string, font: number, w: number, n: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const ch of text) {
+    if (line && !CLOSING.has(ch) && textWidth(line + ch, font) > w) {
+      if (lines.length === n - 1) {
+        while (line && textWidth(`${line}…`, font) > w) line = [...line].slice(0, -1).join('');
+        return [...lines, `${line}…`];
+      }
+      lines.push(line);
+      line = '';
+    }
+    line += ch;
+  }
+  return line ? [...lines, line] : lines;
+}
 
 /** A rectangle by its corners [x0, y0, x1, y1]. */
 type Rc = [number, number, number, number];
@@ -149,6 +169,22 @@ type Side = 'in' | 'below' | 'above' | 'right' | 'left';
  */
 function placeLabel(text: string, font: number, t: Rc, sides: Side[], bounds: Rc, taken: Rc[], avoid: Rc[]): Rc {
   return placeBox(textWidth(text, font) + 4, font + 3, t, sides, bounds, taken, avoid);
+}
+/**
+ * Where a box of w × h goes anywhere in bounds: the clearest spot, nearest `near` among the clear ones. Covering
+ * what is taken costs most, then a mark.
+ */
+function placeFree(w: number, h: number, near: [number, number], bounds: Rc, taken: Rc[], avoid: Rc[]): Rc {
+  const x0 = bounds[0] + w / 2, x1 = Math.max(x0, bounds[2] - w / 2), y0 = bounds[1] + h / 2, y1 = Math.max(y0, bounds[3] - h / 2);
+  let best = around(Math.max(x0, Math.min(x1, near[0])), Math.max(y0, Math.min(y1, near[1])), w, h), score = Infinity;
+  for (let y = y0; y <= y1 + EPS; y += 5) {
+    for (let x = x0; x <= x1 + EPS; x += 5) {
+      const b = around(x, y, w, h);
+      const sc = taken.reduce((a, r) => a + overlap(b, r), 0) * 6 + avoid.reduce((a, r) => a + overlap(b, r), 0) * 3 + Math.hypot(x - near[0], y - near[1]) * 0.6;
+      if (sc < score) { score = sc; best = b; }
+    }
+  }
+  return best;
 }
 /** Where a box of w × h goes by what it belongs to (t), the same way as a label. */
 function placeBox(w: number, h: number, t: Rc, sides: Side[], bounds: Rc, taken: Rc[], avoid: Rc[]): Rc {
@@ -467,12 +503,13 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
 
   // ——— furniture, items, people and their labels
   const furn: string[] = [], items: string[] = [], tokens: string[] = [], labels: string[] = [];
-  const taken: Rc[] = [], marksPx: Rc[] = [];
+  const taken: Rc[] = [], marksPx: Rc[] = [], furnPx: Rc[] = [];
   /** where each clickable mark is drawn, to outline the picked one */
   const boxes: Record<string, Rc> = {};
   const keyOf = (p: Place, t: Thing) => `thing:${p.id}/${t.id}`;
-  const label = (key: string | undefined, text: string, cls: string, b: Rc, font: number, title?: string) => {
-    labels.push(`<text class="hy-lb ${cls}${key ? pick(key) : ''}"${key ? pop(key) : ''} x="${r1(cls.includes('lft') ? b[0] : (b[0] + b[2]) / 2)}" y="${r1((b[1] + b[3]) / 2 + 0.5)}" font-size="${r1(font)}">${title ? `<title>${esc(title)}</title>` : ''}${esc(text)}</text>`);
+  // a name only names its mark: the mark is what is clicked
+  const label = (text: string, cls: string, b: Rc, font: number) => {
+    labels.push(`<text class="hy-lb ${cls}" x="${r1(cls.includes('lft') ? b[0] : (b[0] + b[2]) / 2)}" y="${r1((b[1] + b[3]) / 2 + 0.5)}" font-size="${r1(font)}">${esc(text)}</text>`);
     taken.push(b);
   };
   const inner = (id: string): Rc => { const [a, b, c2, d] = roomPx(id); return [a + T / 2 + 1, b + T / 2 + 1, c2 - T / 2 - 1, d - T / 2 - 1]; };
@@ -499,6 +536,7 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
       anchors[key] = [cx, cy];
       boxes[key] = b;
       marksPx.push(b);
+      furnPx.push(b);
       const seenIt = looked.has(`${p.id}/${l.t.id}`);
       furn.push(`<g class="hy-fn s-${l.shape}${far}${seenIt ? ' looked' : ''}${l.t.shop ? ' shop' : ''}${pick(key)}"${pop(key)} transform="translate(${r1(cx)} ${r1(cy)})${l.turn ? ` rotate(${l.turn})` : ''}"><title>${esc(l.t.name ?? l.t.id)}</title>${SHAPES[l.shape].draw(l.size[0] * u, l.size[1] * u)}</g>`);
     }
@@ -511,9 +549,9 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
     const glass = wn.v ? `<line x1="${r1(line)}" y1="${r1(y + 1)}" x2="${r1(line)}" y2="${r1(y + h - 1)}"/>` : `<line x1="${r1(x + 1)}" y1="${r1(line)}" x2="${r1(x + w - 1)}" y2="${r1(line)}"/>`;
     furn.push(`<g class="hy-win-m${wn.p.id === here ? '' : ' far'}${seenIt ? ' looked' : ''}${pick(key)}"${pop(key)}><title>${esc(wn.t.name ?? wn.t.id)}</title><rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>${glass}${mini ? '' : `<rect class="hy-hit" x="${r1(x - 5)}" y="${r1(y - 5)}" width="${r1(w + 10)}" height="${r1(h + 10)}"/>`}</g>`);
   }
-  // the items the player can see: dots on what they lie on or in (named in a list when it is hovered), else on the floor
-  const itemSpots: Array<{ id: string; p: Place; x: number; y: number; on?: boolean }> = [];
-  const IF = F - 0.5, holds: Array<{ p: Place; l: Laid; ids: string[] }> = [];
+  // the items the player can see: dots on what they lie on or in, spread along it, else on the floor
+  const itemSpots: Array<{ id: string; p: Place; x: number; y: number; sides: Side[] }> = [];
+  const IF = F - 0.5;
   for (const p of places) {
     if (!seen.has(p.id)) continue;
     const list = laid.get(p.id) ?? [], ids = e.itemsIn(p.id).filter(i => !e.carrying(i));
@@ -522,17 +560,24 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
     for (const [thingId, group] of byThing) {
       const l = list.find(x => x.t.id === thingId);
       if (l) {
-        const b = px(l.box), wide = b[2] - b[0] >= b[3] - b[1];
+        // along the thing, in two lines when it holds more than two and is deep enough; each named on its way out
+        const b = px(l.box), w = b[2] - b[0], h = b[3] - b[1], wide = w >= h;
+        const rows = group.length > 2 && Math.min(w, h) >= 20 ? 2 : 1, cols = Math.ceil(group.length / rows);
         group.forEach((i, k) => {
-          const f = (k + 0.5) / group.length;
-          itemSpots.push({ id: i, p, on: true, x: wide ? b[0] + (b[2] - b[0]) * (0.12 + 0.76 * f) : (b[0] + b[2]) / 2, y: wide ? (b[1] + b[3]) / 2 : b[1] + (b[3] - b[1]) * (0.12 + 0.76 * f) });
+          // where it is from the middle of the thing (-0.5 … 0.5 across and down), and how far that is drawn out
+          const al = ((k % cols) + 0.5) / cols - 0.5, ac = rows === 1 ? 0 : Math.floor(k / cols) ? 0.25 : -0.25;
+          const [lx, ly] = wide ? [al, ac] : [ac, al], [sx, sy] = wide ? [0.76, 1.12] : [1.12, 0.76];
+          const x = (b[0] + b[2]) / 2 + w * lx * sx, y = (b[1] + b[3]) / 2 + h * ly * sy;
+          const hz: Side = lx < 0 ? 'left' : 'right', vt: Side = ly < 0 ? 'above' : 'below';
+          const out: Side[] = lx || ly ? (Math.abs(lx) >= Math.abs(ly) ? [hz, vt] : [vt, hz]) : [];
+          const sides = [...out, ...(wide ? ['below', 'above', 'right', 'left'] as Side[] : ['right', 'left', 'below', 'above'] as Side[]).filter(sd => !out.includes(sd))];
+          itemSpots.push({ id: i, p, x, y, sides });
         });
-        holds.push({ p, l, ids: group });
         continue;
       }
       for (const i of group) {
         const [x, y] = freeSpot(inner(p.id), 6, [...marksPx, ...itemSpots.map(sp => around(sp.x, sp.y, 12, 12))], centre(p.id), Math.max(5, u * 0.1));
-        itemSpots.push({ id: i, p, x, y });
+        itemSpots.push({ id: i, p, x, y, sides: ['right', 'left', 'below', 'above'] });
       }
     }
   }
@@ -541,7 +586,7 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
     anchors[key] = [sp.x, sp.y];
     boxes[key] = around(sp.x, sp.y, 12, 12);
     marksPx.push(around(sp.x, sp.y, r * 2 + 2, r * 2 + 2));
-    items.push(`<g class="hy-it${sp.p.id === here ? '' : ' far'}${seenIt ? ' looked' : ''}${pick(key)}"${pop(key)}><title>${esc(sp.id)}</title><circle class="halo" cx="${r1(sp.x)}" cy="${r1(sp.y)}" r="${r + 2.5}"/><circle cx="${r1(sp.x)}" cy="${r1(sp.y)}" r="${r}"/>${mini ? '' : `<circle class="hy-hit" cx="${r1(sp.x)}" cy="${r1(sp.y)}" r="9"/>`}</g>`);
+    items.push(`<g class="hy-it${sp.p.id === here ? '' : ' far'}${seenIt ? ' looked' : ''}${pick(key)}"${pop(key)}><title>${esc(sp.id)}</title><circle class="dot" cx="${r1(sp.x)}" cy="${r1(sp.y)}" r="${r}"/></g>`);
   }
   // the people where the player stands: the player in the clearest spot near the middle, the others around;
   // the people in the places in view, in their own rooms
@@ -579,63 +624,56 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
       const at = anchors[`door:${door}`];
       if (!at) continue;
       const b = placeLabel(door, IF, around(at[0], at[1], 14, 14), ['below', 'above', 'left', 'right'], inner(pid), taken, marksPx);
-      label(`door:${door}`, door, `door${looked.has(`${pid}/${door}`) ? ' looked' : ''}${pid === here ? '' : ' far'}`, b, IF);
+      label(door, `door${looked.has(`${pid}/${door}`) ? ' looked' : ''}${pid === here ? '' : ' far'}`, b, IF);
+    }
+    // an item's name keeps off the dots and the people as it keeps off the other names (small, but lost when
+    // covered), and may lie over furniture, as its outline keeps it legible there
+    const small = marksPx.filter(r => !furnPx.includes(r));
+    for (const sp of itemSpots) {
+      const text = sp.id.length > 6 ? short(sp.id, 6) : sp.id;
+      const b = placeLabel(text, IF, around(sp.x, sp.y, 10, 10), sp.sides, inner(sp.p.id), [...taken, ...small], []);
+      label(text, `it${looked.has(`物:${sp.id}`) ? ' looked' : ''}${sp.p.id === here ? '' : ' far'}`, b, IF);
     }
     for (const p of places) {
       for (const l of laid.get(p.id) ?? []) {
-        const key = keyOf(p, l.t), name = l.t.name ?? l.t.id, text = name.length > 6 ? short(name, 6) : name, own = px(l.box);
+        const name = l.t.name ?? l.t.id, text = name.length > 6 ? short(name, 6) : name, own = px(l.box);
         const b = placeLabel(text, F, own, ['in', 'below', 'above', 'right', 'left'], inner(p.id), taken, marksPx);
-        label(key, text, `fn${looked.has(`${p.id}/${l.t.id}`) ? ' looked' : ''}${p.id === here ? '' : ' far'}${l.t.shop ? ' shop' : ''}`, b, F, name);
+        label(text, `fn${looked.has(`${p.id}/${l.t.id}`) ? ' looked' : ''}${p.id === here ? '' : ' far'}${l.t.shop ? ' shop' : ''}`, b, F);
       }
     }
     for (const wn of windows) {
       const key = keyOf(wn.p, wn.t), at = anchors[key], name = wn.t.name ?? wn.t.id, text = name.length > 6 ? short(name, 6) : name;
       const b = placeLabel(text, IF, around(at[0], at[1], wn.v ? T : (wn.hi - wn.lo) * u, wn.v ? (wn.hi - wn.lo) * u : T), wn.v ? (wn.side === 90 ? ['left'] : ['right']) : (wn.side === 0 ? ['below'] : ['above']), inner(wn.p.id), taken, marksPx);
-      label(key, text, `win${looked.has(`${wn.p.id}/${wn.t.id}`) ? ' looked' : ''}${wn.p.id === here ? '' : ' far'}`, b, IF, name);
-    }
-    for (const sp of itemSpots) {
-      if (sp.on) continue;
-      const key = `item:${sp.id}`, text = sp.id.length > 6 ? short(sp.id, 6) : sp.id;
-      const b = placeLabel(text, IF, around(sp.x, sp.y, 10, 10), ['right', 'left', 'below', 'above'], inner(sp.p.id), taken, marksPx);
-      label(key, text, `it${looked.has(`物:${sp.id}`) ? ' looked' : ''}${sp.p.id === here ? '' : ' far'}`, b, IF, sp.id);
+      label(text, `win${looked.has(`${wn.p.id}/${wn.t.id}`) ? ' looked' : ''}${wn.p.id === here ? '' : ' far'}`, b, IF);
     }
     for (const q of people) {
-      const name = e.shown(q.id), key = `person:${q.id}`;
+      const name = e.shown(q.id);
       const b = placeLabel(name, IF, around(q.x, q.y, 16, 16), ['below', 'above', 'right', 'left'], inner(q.at), taken, marksPx);
-      label(key, name, `pp${q.alive ? '' : ' dead'}${q.at === here ? '' : ' far'}`, b, IF);
+      label(name, `pp${q.alive ? '' : ' dead'}${q.at === here ? '' : ' far'}`, b, IF);
     }
-  }
-  // what lies on or in a thing, named in a list beside it while the pointer is on it (or its popup is open)
-  const lists: string[] = [];
-  if (!mini) for (const { p, l, ids } of holds) {
-    const thingKey = keyOf(p, l.t), b = px(l.box), rowH = IF + 6, w = Math.max(...ids.map(i => textWidth(short(i, 7), IF))) + 22, h = ids.length * rowH + 6;
-    const front: Side[] = l.turn === 90 ? ['left', 'below', 'above', 'right'] : l.turn === 180 ? ['above', 'right', 'left', 'below'] : l.turn === 270 ? ['right', 'below', 'above', 'left'] : ['below', 'right', 'left', 'above'];
-    // it shows only for a moment, over whatever is there: right in front of the thing, only kept inside the room
-    const box = placeBox(w, h, b, front, inner(p.id), [], []);
-    const [ax, ay, bx, by] = box[1] >= b[3] - 1 ? [(b[0] + b[2]) / 2, b[3], (box[0] + box[2]) / 2, box[1]] : box[3] <= b[1] + 1 ? [(b[0] + b[2]) / 2, b[1], (box[0] + box[2]) / 2, box[3]]
-      : box[0] >= b[2] - 1 ? [b[2], (b[1] + b[3]) / 2, box[0], (box[1] + box[3]) / 2] : [b[0], (b[1] + b[3]) / 2, box[2], (box[1] + box[3]) / 2];
-    const rows = ids.map((i, k) => {
-      const key = `item:${i}`, y = box[1] + 3 + rowH * (k + 0.5), seenIt = looked.has(`物:${i}`);
-      return `<g class="hy-row${seenIt ? ' looked' : ''}${pick(key)}"${pop(key)}><title>${esc(i)}</title><rect class="hy-hit" x="${r1(box[0] + 2)}" y="${r1(y - rowH / 2)}" width="${r1(w - 4)}" height="${r1(rowH)}"/><circle cx="${r1(box[0] + 9)}" cy="${r1(y)}" r="3.5"/><text class="hy-lb it lft${seenIt ? ' looked' : ''}" x="${r1(box[0] + 17)}" y="${r1(y + 0.5)}" font-size="${r1(IF)}">${esc(short(i, 7))}</text></g>`;
-    }).join('');
-    const open = o.picked === thingKey || ids.some(i => o.picked === `item:${i}`) ? ' open' : '';
-    const ux0 = Math.min(b[0], box[0]) - 4, uy0 = Math.min(b[1], box[1]) - 4, ux1 = Math.max(b[2], box[2]) + 4, uy1 = Math.max(b[3], box[3]) + 4;
-    lists.push(`<g class="hy-hold${open}"><rect class="hy-bridge" x="${r1(ux0)}" y="${r1(uy0)}" width="${r1(ux1 - ux0)}" height="${r1(uy1 - uy0)}"/>`
-      + `<rect class="hy-hit hy-holdhit" x="${r1(b[0] - 2)}" y="${r1(b[1] - 2)}" width="${r1(b[2] - b[0] + 4)}" height="${r1(b[3] - b[1] + 4)}" rx="2"${pop(thingKey)}><title>${esc(l.t.name ?? l.t.id)}：${esc(ids.join('、'))}</title></rect>`
-      + `<g class="hy-tray"><line x1="${r1(ax)}" y1="${r1(ay)}" x2="${r1(bx)}" y2="${r1(by)}"/><rect class="bg" x="${r1(box[0])}" y="${r1(box[1])}" width="${r1(w)}" height="${r1(h)}" rx="3"/>${rows}</g></g>`);
   }
   // the picked one, outlined
   const sb = o.picked && !mini ? boxes[o.picked] : undefined;
   const sel = sb ? `<rect class="hy-sel" x="${r1(sb[0] - 3)}" y="${r1(sb[1] - 3)}" width="${r1(sb[2] - sb[0] + 6)}" height="${r1(sb[3] - sb[1] + 6)}" rx="3"/>` : '';
 
-  // what the player hears, as ripples in the room it comes from, with what it is but not who
+  // what the player hears, as ripples in the room it comes from, with what it is but not who: small and faint, in
+  // that room, in the clear spot nearest the ripple, in a few short lines (three at most)
   const ripples: string[] = [];
   const heard = new Map<string, string[]>();
   for (const h of e.heard()) if (pos.has(h.place)) heard.set(h.place, [...(heard.get(h.place) ?? []), h.text]);
+  const SF = 9.5, lineH = SF + 2.5;
   for (const [pid, texts] of heard) {
     const [x, y, x2, y2] = roomPx(pid), w = x2 - x, h = y2 - y;
     const cx = x + w / 2, cy = y + h * 0.5, r = Math.max(5, Math.min(w, h) * 0.24);
-    ripples.push(`<g class="hy-sound"><title>听到：${esc(texts.join('、'))}</title>${[0, 1, 2].map(i => `<circle cx="${r1(cx)}" cy="${r1(cy)}" r="${r1(r)}" style="animation-delay:${(i * 0.8).toFixed(1)}s"/>`).join('')}${mini ? '' : `<text x="${r1(x2 - T / 2 - 4)}" y="${r1(y + T / 2 + 13)}">${esc(texts.join('、'))}</text>`}</g>`);
+    let words = '';
+    if (!mini) {
+      const room = inner(pid), lines = wrap(texts.join('、'), SF * 1.05, Math.min(room[2] - room[0] - 6, 128), 3);
+      const bw = Math.max(...lines.map(l => textWidth(l, SF * 1.05))) + 4, bh = lines.length * lineH + 2;
+      const b = placeFree(bw, bh, [cx, cy + r + bh / 2 + 2], room, taken, marksPx);
+      taken.push(b);
+      words = `<text>${lines.map((l, i) => `<tspan x="${r1((b[0] + b[2]) / 2)}" y="${r1(b[1] + 1 + lineH * (i + 0.5))}">${esc(l)}</tspan>`).join('')}</text>`;
+    }
+    ripples.push(`<g class="hy-sound"><title>听到：${esc(texts.join('、'))}</title>${[0, 1, 2].map(i => `<circle cx="${r1(cx)}" cy="${r1(cy)}" r="${r1(r)}" style="animation-delay:${(i * 0.8).toFixed(1)}s"/>`).join('')}${words}</g>`);
   }
   const areaLabels = labelled ? drawnAreas.map(a => {
     const bs = a.places.filter(p => pos.has(p.id)).map(p => pos.get(p.id)!);
@@ -660,7 +698,7 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
     <g class="hy-furn" filter="url(#hy-sh-${id})">${furn.filter(f => f.startsWith('<g class="hy-fn')).join('')}</g>
     <g class="hy-shade">${shade.join('')}</g>
     <g class="hy-walls">${fogWalls.join('')}${walls.join('')}</g>${furn.filter(f => f.startsWith('<g class="hy-win-m')).join('')}${doors.join('')}
-    ${items.join('')}${ripples.join('')}${tokens.join('')}${labels.join('')}${lists.join('')}${sel}${marks.join('')}</svg>`;
+    ${items.join('')}${ripples.join('')}${tokens.join('')}${labels.join('')}${sel}${marks.join('')}</svg>`;
   return { svg, width: W, height: H, floors, floor, style: 'plan', anchors, you };
 }
 
@@ -825,7 +863,7 @@ function drawRegion(c: Ctx, area: Area): Drawn {
     marks.push(`<g class="hy-mk ${cls}${pick(k)}"${pop(k)}><title>${esc(p.name ?? p.id)}</title>
       ${me ? `<circle class="glow" cx="${r1(x)}" cy="${r1(y)}" r="${r1(r * 3.2)}" fill="url(#hy-lamp-${id})"/><circle class="ring" cx="${r1(x)}" cy="${r1(y)}" r="${r1(r * 2)}"/>` : ''}
       ${placeIcon(p.icon, x, y, r, hash(p.id))}${mini ? '' : `<rect class="hy-hit" x="${r1(x - r * 2)}" y="${r1(y - r * 2)}" width="${r1(r * 4)}" height="${r1(r * 4)}"/>`}</g>`);
-    if (!mini || me) labels.push(`<text class="hy-lb pl ${cls}${pick(k)}"${pop(k)} x="${r1(x)}" y="${r1(y + r * 1.9 + (mini ? 8 : 10))}" font-size="${mini ? 9 : 11.5}">${esc(name)}</text>`);
+    if (!mini || me) labels.push(`<text class="hy-lb pl ${cls}" x="${r1(x)}" y="${r1(y + r * 1.9 + (mini ? 8 : 10))}" font-size="${mini ? 9 : 11.5}">${esc(name)}</text>`);
     if (others.length && !mini) {
       const t = `${others.length}人`, w = textWidth(t, 9.5) + 10;
       labels.push(`<g class="hy-count"><rect x="${r1(x + r * 1.4)}" y="${r1(y - r * 1.8 - 7)}" width="${r1(w)}" height="14" rx="7"/><text x="${r1(x + r * 1.4 + w / 2)}" y="${r1(y - r * 1.8 + 0.5)}">${t}</text></g>`);
