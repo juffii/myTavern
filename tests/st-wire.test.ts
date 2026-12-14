@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fromSTWire, stableStringify, toSTWire, wireFingerprint } from '../src/core/llm/st-wire';
+import { fromSTWire, messageOfWire, stableStringify, toolChoiceOf, toolOf, toSTWire, wireFingerprint } from '../src/core/llm/st-wire';
 import type { LLMRequest } from '../src/core/llm/types';
 
 const request: LLMRequest = {
@@ -115,5 +115,33 @@ describe('the request beside its wire form', () => {
     const wire = toSTWire(rich);
     expect(wireFingerprint(wire).length).toBeLessThan(40);
     expect(wireFingerprint({ ...wire, temperature: 0.7 })).not.toBe(wireFingerprint(wire));
+  });
+});
+
+describe('tools in the OpenAI form', () => {
+  const wire = { type: 'function', function: { name: 'world', description: 'd', parameters: { type: 'object', properties: {} } } };
+
+  it('read as ours, and a forced function is required', () => {
+    expect(toolOf(wire)).toEqual({ name: 'world', description: 'd', parameters: { type: 'object', properties: {} } });
+    expect(toolOf({ name: 'x', description: '', parameters: {} })).toEqual({ name: 'x', description: '', parameters: {} });
+    expect(toolOf({ type: 'function', function: {} })).toBeNull();
+    expect(toolChoiceOf({ type: 'function', function: { name: 'world' } })).toBe('required');
+    expect(toolChoiceOf('any')).toBe('required');
+    expect(toolChoiceOf('auto')).toBe('auto');
+    expect(toolChoiceOf(undefined)).toBeUndefined();
+  });
+
+  it('a request on the wire that forces a function keeps it required', () => {
+    const r = fromSTWire({ messages: [{ role: 'user', content: 'hi' }], tools: [wire], tool_choice: { type: 'function', function: { name: 'world' } } });
+    expect(r.tools?.map(t => t.name)).toEqual(['world']);
+    expect(r.tool_choice).toBe('required');
+  });
+
+  it("an extension's own messages: earlier tool calls and their thinking read as ours, ours left as they are", () => {
+    const call = { role: 'assistant', content: '', reasoning_content: '先想想', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'world', arguments: '{"a":1}' } }] };
+    const ours = { role: 'assistant' as const, content: '', reasoning: '先想想', tool_calls: [{ id: 'c1', name: 'world', arguments: '{"a":1}' }] };
+    expect(messageOfWire(call)).toEqual(ours);
+    expect(messageOfWire(ours)).toEqual(ours);
+    expect(messageOfWire({ role: 'tool', tool_call_id: 'c1', content: '好' })).toEqual({ role: 'tool', content: '好', tool_call_id: 'c1' });
   });
 });

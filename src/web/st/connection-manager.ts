@@ -3,7 +3,8 @@ import type { Register } from './slash-app';
 import { st, extensionSettings } from './state';
 import { api, type Profile } from '../api';
 import { presetSourceParams, sourceOf, recordConnection } from '@core/llm/connections';
-import type { LLMMessage, LLMRequest } from '@core/llm/types';
+import type { LLMMessage, LLMRequest, LLMTool } from '@core/llm/types';
+import { messageOfWire, placeCacheBreakpoints, toolChoiceOf, toolOf } from '@core/llm/st-wire';
 import { eventSource, event_types } from './bus';
 import { loadPresetData } from './data';
 import { StreamingDisplay } from './streaming-display';
@@ -45,9 +46,15 @@ export class ConnectionManagerRequestService {
     const profile = st.settings!.profiles.find(p => p.id === profileId); if (!profile || profile.draft) throw new Error(`Profile not found: ${profileId}`);
     const { persistSettings } = await import('../store'); await persistSettings();
     const opts = { ...this.defaultSendRequestParams, ...options };
+    // ST sends the messages and merges the override in the OpenAI form: tool calls and tools as { type: 'function', function },
+    // thinking as reasoning_content, a forced tool as an object
+    const { tools: wireTools, tool_choice: wireChoice, ...rest } = override ?? {};
+    const tools = Array.isArray(wireTools) ? wireTools.map(toolOf).filter((t): t is LLMTool => !!t) : undefined;
+    const choice = toolChoiceOf(wireChoice);
+    override = { ...rest, ...(tools?.length ? { tools } : {}), ...(choice ? { tool_choice: choice } : {}) };
     const saved: any = { ...profile, ...profile.saved }; for (const field of profile.excludedSettings ?? []) saved[field] = (active() as any)[field];
     const preset = opts.includePreset ? await loadPresetData(saved.presetName ?? st.settings!.presetName) : null;
-    const request: LLMRequest = { model: saved.model, messages: Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }], stream: !!opts.stream,
+    const request: LLMRequest = { model: saved.model, messages: Array.isArray(prompt) ? placeCacheBreakpoints(prompt.map(messageOfWire)) : [{ role: 'user', content: prompt }], stream: !!opts.stream,
       ...(preset ? { temperature: preset.temperature, top_p: preset.top_p, ...presetSourceParams(preset, sourceOf(saved).id), frequency_penalty: preset.frequency_penalty, presence_penalty: preset.presence_penalty, reasoning_effort: preset.reasoning_effort, verbosity: preset.verbosity, cache_retention: preset.cache_retention === 'long' ? 'long' : undefined, seed: Number(preset.seed ?? -1) } : {}), max_tokens: maxTokens, ...override };
     request.messages = postProcess(request.messages, (override.custom_prompt_post_processing ?? saved.postProcessing ?? 'none') as PostProcessing, { charName: st.character?.name ?? '', userName: st.session?.config.userName ?? 'User' }, !!request.tools?.length);
     const chunks = async function* () {

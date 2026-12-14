@@ -67,7 +67,8 @@ export function toSTWire(request: LLMRequest, opts: { stream?: boolean } = {}): 
   return body;
 }
 
-const toolOf = (t: any): LLMTool | null => {
+/** A tool as SillyTavern and the OpenAI API write it ({ type: 'function', function: {…} }), or already as ours. */
+export const toolOf = (t: any): LLMTool | null => {
   const f = t?.function ?? t;
   if (!f || typeof f.name !== 'string' || !f.name) return null;
   return {
@@ -98,6 +99,16 @@ export function placeCacheBreakpoints(messages: LLMMessage[]): LLMMessage[] {
 }
 
 /**
+ * A tool choice as the OpenAI API writes it: a word, or the one function to call ({ type: 'function',
+ * function: { name } }, Anthropic's { type: 'tool' }), which is 'required' here; 'any' is Anthropic's word for it.
+ */
+export function toolChoiceOf(choice: unknown): LLMRequest['tool_choice'] {
+  if (choice === 'auto' || choice === 'none' || choice === 'required') return choice;
+  if (choice === 'any' || (choice && typeof choice === 'object')) return 'required';
+  return undefined;
+}
+
+/**
  * Back from the wire: the request the provider adapter runs. Anything the extension dropped is gone.
  * `original`: the request the page built, for what the wire form does not carry (the cache lifetime, web
  * search, the system prompt switch …): settings of the preset, not the prompt an extension rewrites.
@@ -112,35 +123,43 @@ export function fromSTWire(body: Record<string, any>, original?: LLMRequest): LL
   return { ...kept, ...request };
 }
 
+/**
+ * A message as SillyTavern and the OpenAI API write it: its tool calls as { id, type: 'function', function },
+ * its thinking as reasoning_content (or ours, as they are already).
+ */
+export function messageOfWire(m: any): LLMMessage {
+  const base = fromSTMessage(m) as LLMMessage;
+  const out: LLMMessage = { role: base.role, content: base.content ?? '' };
+  if (base.name) out.name = base.name;
+  if (base.blocks?.length) out.blocks = base.blocks;
+  if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+    out.tool_calls = m.tool_calls.map((c: any, i: number) => {
+      const args = c?.function?.arguments ?? c?.arguments;
+      return {
+        id: String(c?.id ?? `call_${i}`),
+        name: String(c?.function?.name ?? c?.name ?? ''),
+        arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}),
+      };
+    });
+  }
+  if (typeof m.tool_call_id === 'string') out.tool_call_id = m.tool_call_id;
+  const reasoning = m.reasoning_content ?? m.reasoning;
+  if (typeof reasoning === 'string' && reasoning) out.reasoning = reasoning;
+  if (typeof m.reasoning_signature === 'string' && m.reasoning_signature) out.reasoningSignature = m.reasoning_signature;
+  return out;
+}
+
 function readSTWire(body: Record<string, any>): LLMRequest {
-  const messages: LLMMessage[] = (Array.isArray(body.messages) ? body.messages : []).map((m: any) => {
-    const base = fromSTMessage(m) as LLMMessage;
-    const out: LLMMessage = { role: base.role, content: base.content ?? '' };
-    if (base.name) out.name = base.name;
-    if (base.blocks?.length) out.blocks = base.blocks;
-    if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
-      out.tool_calls = m.tool_calls.map((c: any, i: number) => {
-        const args = c?.function?.arguments ?? c?.arguments;
-        return {
-          id: String(c?.id ?? `call_${i}`),
-          name: String(c?.function?.name ?? c?.name ?? ''),
-          arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}),
-        };
-      });
-    }
-    if (typeof m.tool_call_id === 'string') out.tool_call_id = m.tool_call_id;
-    const reasoning = m.reasoning_content ?? m.reasoning;
-    if (typeof reasoning === 'string' && reasoning) out.reasoning = reasoning;
-    if (typeof m.reasoning_signature === 'string' && m.reasoning_signature) out.reasoningSignature = m.reasoning_signature;
-    return out;
-  });
+  const messages: LLMMessage[] = (Array.isArray(body.messages) ? body.messages : []).map(messageOfWire);
   const request: LLMRequest = { messages };
   if (typeof body.model === 'string' && body.model) request.model = body.model;
   if (Array.isArray(body.tools)) {
     const tools = body.tools.map(toolOf).filter((t: LLMTool | null): t is LLMTool => !!t);
     if (tools.length) request.tools = tools;
   }
-  if (body.tool_choice === 'auto' || body.tool_choice === 'none' || body.tool_choice === 'required') request.tool_choice = body.tool_choice;
+  const choice = toolChoiceOf(body.tool_choice);
+  if (choice && request.tools?.length) request.tool_choice = choice;
+  else if (choice === 'auto' || choice === 'none') request.tool_choice = choice;
   if (typeof body.stream === 'boolean') request.stream = body.stream;
   for (const [from, to] of SAMPLERS) {
     const value = body[to];
