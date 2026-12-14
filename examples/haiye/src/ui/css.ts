@@ -75,6 +75,16 @@ export const UI_CSS = `${BASE_CSS}
 .hy-win .hy-wx{background:none;border:0;color:var(--hy-dim);font-size:16px;padding:2px 6px}
 .hy-win .hy-wx:hover{color:var(--hy-text)}
 .hy-win .hy-wb{overflow-y:auto;padding:14px 16px 16px;scrollbar-width:thin;scrollbar-color:#333 transparent}
+/* the grip in the bottom right corner; a window that has been sized keeps its height, and the map fills it */
+.hy-win .hy-wr{position:absolute;z-index:3;right:1px;bottom:1px;width:13px;height:13px;cursor:nwse-resize;touch-action:none;opacity:.45;
+  background:linear-gradient(135deg,transparent 0 52%,#cfc6b4 52% 59%,transparent 59% 72%,#cfc6b4 72% 79%,transparent 79%)}
+.hy-win .hy-wr:hover,.hy-win.hy-sizing .hy-wr{opacity:1}
+.hy-win.hy-sizing{user-select:none}
+.hy-win[data-sized] .hy-wb{flex:1 1 auto;min-height:0}
+.hy-win[data-sized][data-win="地图"] .hy-wb{display:flex;flex-direction:column}
+.hy-win[data-sized] .hy-map{flex:1;min-height:0;display:flex;flex-direction:column}
+.hy-win[data-sized] .hy-plan{height:auto;flex:1;min-height:0}
+.hy.hy-win .hy-zoom{right:12px;bottom:12px}
 .hy .hy-sec{font-size:11.5px;color:var(--hy-dim);letter-spacing:.3em;margin:16px 0 8px;display:flex;align-items:center;gap:8px}
 .hy .hy-sec:first-child{margin-top:0}
 .hy .hy-sec::after{content:'';flex:1;height:1px;background:var(--hy-line)}
@@ -515,6 +525,8 @@ export const UI_CSS = `${BASE_CSS}
   .hy-win .hy-wg{display:none}
   .hy-win .hy-wt{font-size:17px}
   .hy-win .hy-wx{width:44px;height:44px;font-size:18px}
+  .hy-win .hy-wr{display:none}
+  .hy.hy-win .hy-zoom{right:8px;bottom:8px}
   .hy-win .hy-wb{flex:1 1 auto;min-height:0}
   .hy-win[data-win="地图"] .hy-wb{display:flex;flex-direction:column}
   .hy-win .hy-map{flex:1;min-height:0;display:flex;flex-direction:column}

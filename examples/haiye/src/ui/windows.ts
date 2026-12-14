@@ -1,6 +1,7 @@
 /**
  * The floating windows: one per panel (角色 地图 物品 线索 记录, and the vending machine), dragged by the
- * title bar, several open at once, each where it was last left (kept in the browser). On a phone a window
+ * title bar and sized by the grip in the bottom right corner (a double click there gives back its own size),
+ * several open at once, each where and as large as it was last left (kept in the browser). On a phone a window
  * is a panel over the whole chat, one at a time: a window opened from another (a card from the clues, the
  * vending machine from the map) goes back to it when it is closed.
  */
@@ -43,15 +44,31 @@ const open = new Set<string>();
 let behind: string[] = [];
 let onChange: (() => void) | undefined;
 
-function saved(): Record<string, { x: number; y: number }> {
+/** where a window was left, and its size once it has been sized */
+interface Spot { x: number; y: number; w?: number; h?: number }
+const MIN_W = 260, MIN_H = 160;
+function saved(): Record<string, Spot> {
   try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; }
 }
-function remember(name: string, x: number, y: number) {
+function remember(name: string, change: Partial<Spot>) {
   const all = saved();
-  all[name] = { x, y };
+  all[name] = { ...(all[name] ?? home(name)), ...change };
   try { localStorage.setItem(KEY, JSON.stringify(all)); } catch { /* private mode */ }
 }
-const home = (name: string) => saved()[name] ?? { x: 236 + [...defs.keys()].indexOf(name) * 34, y: 56 + [...defs.keys()].indexOf(name) * 26 };
+const home = (name: string): Spot => saved()[name] ?? { x: 236 + [...defs.keys()].indexOf(name) * 34, y: 56 + [...defs.keys()].indexOf(name) * 26 };
+/** A window's size: the one it was left at, else its own width and as tall as what it shows. */
+function size(el: HTMLElement, name: string) {
+  const at = saved()[name];
+  el.style.width = `${at?.w ?? defs.get(name)?.width ?? 400}px`;
+  el.style.height = at?.h ? `${at.h}px` : '';
+  if (at?.h && !narrow()) el.dataset.sized = '1';
+  else delete el.dataset.sized;
+}
+/** The room inside a window that has been sized (to draw the map to fill it); none for one as tall as it shows. */
+export function sizedBody(name: string): { width: number; height: number } | undefined {
+  const body = win().document.querySelector<HTMLElement>(`.hy-win[data-win="${name}"][data-sized] .hy-wb`);
+  return body && body.clientHeight > 0 ? { width: body.clientWidth, height: body.clientHeight } : undefined;
+}
 
 export function defineWindow(name: string, def: WindowDef) { defs.set(name, def); }
 export const isOpen = (name: string) => open.has(name);
@@ -76,11 +93,11 @@ export function openWindow(name: string, from: 'window' | 'hud' = 'window') {
     const title = titleOf(def);
     $('body').append(`<div class="hy hy-win" data-win="${esc(name)}" role="dialog" aria-label="${esc(title)}">
       <div class="hy-wh"><span class="hy-wg">${esc(def.glyph)}</span><span class="hy-wt">${esc(title)}</span><button class="hy-wx" data-act="close-win" aria-label="关闭">✕</button></div>
-      <div class="hy-wb"></div></div>`);
+      <div class="hy-wb"></div><div class="hy-wr" title="拖动调整大小，双击还原"></div></div>`);
     $w = $(`.hy-win[data-win="${name}"]`);
     const el = $w[0] as HTMLElement;
     const at = home(name);
-    el.style.width = `${def.width}px`;
+    size(el, name);
     place(el, at.x, at.y);
     wire(el, name);
     open.add(name);
@@ -141,8 +158,7 @@ export function fitWindows() {
     const phone = narrow();
     if (phone !== (el.dataset.phone === '1')) {
       const name = el.dataset.win ?? '', at = home(name);
-      el.style.width = `${defs.get(name)?.width ?? 400}px`;
-      el.style.height = '';
+      size(el, name);
       place(el, at.x, at.y);
     } else fit(el);
   }
@@ -160,6 +176,7 @@ function fit(el: HTMLElement) {
   if (narrow()) {
     const box = chatBox();
     el.dataset.phone = '1';
+    delete el.dataset.sized;
     el.style.left = `${box.left}px`;
     el.style.top = `${box.top}px`;
     el.style.width = `${box.width}px`;
@@ -196,9 +213,43 @@ function wire(el: HTMLElement, name: string) {
     const up = () => {
       head.removeEventListener('pointermove', move);
       head.removeEventListener('pointerup', up);
-      remember(name, parseFloat(el.style.left), parseFloat(el.style.top));
+      remember(name, { x: parseFloat(el.style.left), y: parseFloat(el.style.top) });
     };
     head.addEventListener('pointermove', move);
     head.addEventListener('pointerup', up);
+  });
+  // the grip: as large as it is dragged, inside the screen and above the action list; drawn again at the new size
+  const grip = el.querySelector<HTMLElement>('.hy-wr')!;
+  grip.addEventListener('pointerdown', ev => {
+    if (narrow()) return;
+    ev.preventDefault();
+    // sizes as laid out, not as drawn (a window popping up is drawn a little smaller)
+    const left = el.getBoundingClientRect().left, w0 = el.offsetWidth, h0 = el.offsetHeight, sx = ev.clientX, sy = ev.clientY;
+    grip.setPointerCapture(ev.pointerId);
+    el.dataset.sized = '1';
+    el.classList.add('hy-sizing');
+    const move = (e: PointerEvent) => {
+      el.style.width = `${Math.round(Math.max(MIN_W, Math.min(win().innerWidth - left - 8, w0 + e.clientX - sx)))}px`;
+      el.style.height = `${Math.round(Math.max(MIN_H, h0 + e.clientY - sy))}px`;
+    };
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', up);
+      grip.removeEventListener('pointercancel', up);
+      el.classList.remove('hy-sizing');
+      el.style.height = `${el.offsetHeight}px`;
+      remember(name, { w: el.offsetWidth, h: el.offsetHeight });
+      drawWindow(name);
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up);
+    grip.addEventListener('pointercancel', up);
+  });
+  grip.addEventListener('dblclick', () => {
+    if (narrow()) return;
+    remember(name, { w: undefined, h: undefined });
+    size(el, name);
+    fit(el);
+    drawWindow(name);
   });
 }

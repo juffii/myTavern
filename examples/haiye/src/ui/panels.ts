@@ -12,6 +12,7 @@ import type { GameState, Holding } from '../state';
 import { esc } from '../theme';
 import { canAct } from './actions';
 import { areaLabel, drawPlan, knownPlaces, styleOf } from './plan';
+import { sizedBody } from './windows';
 
 /** What the windows remember between draws, and what they are told. */
 export interface Ui {
@@ -116,10 +117,11 @@ export function mapBody(ui: Ui): string {
   if (m.id === '即兴') {
     return `<div class="hy-pad">${sec('去过的地方')}<div class="hy-chips">${s.seen.map(id => id === here ? `<span class="hy-chip on">${esc(id)}</span>` : `<button class="hy-chip" data-q="${esc(`去${id}`)}">${esc(id)}</button>`).join('') || empty('无')}</div></div>`;
   }
-  // a small map is drawn larger, to fill the window (marks and names keep their size)
+  // a small map is drawn larger, to fill the window as it has been sized (marks and names keep their size)
   const opts = { unit: 80, area: ui.sel.area, floor: ui.sel.floor, picked: ui.sel.pop };
   let v = drawPlan(e, s, opts);
-  const grow = v.svg ? Math.min(1.4, 520 / v.width, 440 / v.height) : 1;
+  const room = sizedBody('地图') ?? { width: 520, height: 440 };
+  const grow = v.svg ? Math.min(1.4, room.width / v.width, room.height / v.height) : 1;
   if (grow > 1.05) v = drawPlan(e, s, { ...opts, unit: Math.round(80 * grow) });
   if (!v.svg) return `<div class="hy-pad">${empty('还没有去过任何地方。')}</div>`;
   const at = ui.sel.pop ? v.anchors[ui.sel.pop] : undefined;
