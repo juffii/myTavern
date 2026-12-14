@@ -102,7 +102,7 @@ const MESSAGE_TEMPLATE = `
 
 // ---- agent process (tool calls) ---------------------------------------------------------------
 
-interface ProcessCall { id?: string; name: string; args: unknown; result?: string; images?: string[]; error?: string; status?: string; access?: Array<{ allowed: boolean }>; progress?: { calls: number; current?: string } }
+interface ProcessCall { id?: string; name: string; args: unknown; result?: string; images?: string[]; error?: string; status?: string; access?: Array<{ allowed: boolean }>; progress?: { calls: number; current?: string }; activity?: string }
 
 /** Tool calls of a message: myTavern's audit, or ST's tool_invocations for chats made in SillyTavern. */
 function processCalls(mes: ChatMessage): ProcessCall[] {
@@ -185,9 +185,10 @@ const withActive = (calls: ProcessCall[], active?: ProcessCall) => [...calls, ..
 /** A call not finished yet: being written by the model (streaming), waiting to run (pending), or running. */
 const LIVE_LABELS: Record<string, string> = { streaming: 'Generating…', pending: 'Waiting to run…', running: 'Running…' };
 const liveLabel = (status: string) => (LIVE_LABELS[status] ? t(LIVE_LABELS[status]) : '');
-/** What a live call shows as its output: a subagent's progress, or the label of its state. */
+/** What a live call shows as its output: a subagent's progress, what the tool says it is doing, or the label of its state. */
 const liveOutput = (c: ProcessCall, status: string) => {
   const p = status === 'running' ? c.progress : undefined;
+  if (!p && status === 'running' && c.activity) return escapeHtml(c.activity);
   if (!p) return escapeHtml(liveLabel(status));
   return escapeHtml(p.current ? t`Subagent, call ${p.calls}: ${p.current}` : p.calls ? t`Subagent, ${p.calls} calls: thinking…` : t('Subagent starting…'));
 };
@@ -290,7 +291,7 @@ function stHTML(calls: ProcessCall[], active?: ProcessCall, reasoningHTML = ''):
     const input = pretty(c.args);
     return `<details class="mt_st_call" data-status="${escapeHtml(status)}">
       <summary><i class="fa-solid fa-fw ${ST_ICON[status] ?? ST_ICON.unknown} mt_st_icon"></i><span class="mt_st_name">${escapeHtml(toolLabel(c.name))}</span><span class="mt_st_args">${escapeHtml(oneLine(c.args, c.name))}</span></summary>
-      <div class="mt_st_body"><small>${t('Parameters')}</small><pre><code>${escapeHtml(input)}</code></pre>${liveLabel(status) ? (status === 'running' && c.progress ? `<small class="mt_process_shimmer">${liveOutput(c, status)}</small>` : '') : `<small>${status === 'failed' ? t('Error') : t('Result')}</small><pre><code>${escapeHtml(callOutput(c) || noOutput())}</code></pre>${callPictures(c)}`}</div>
+      <div class="mt_st_body"><small>${t('Parameters')}</small><pre><code>${escapeHtml(input)}</code></pre>${liveLabel(status) ? (status === 'running' && (c.progress || c.activity) ? `<small class="mt_process_shimmer">${liveOutput(c, status)}</small>` : '') : `<small>${status === 'failed' ? t('Error') : t('Result')}</small><pre><code>${escapeHtml(callOutput(c) || noOutput())}</code></pre>${callPictures(c)}`}</div>
     </details>`;
   }).join('');
   return `<details class="mt_st"><summary class="mt_st_header"><i class="fa-solid fa-fw ${active ? 'fa-gear fa-spin' : 'fa-screwdriver-wrench'}"></i><span class="mt_st_title">${title}</span>${failed ? `<span class="mt_st_failed">${t`${failed} failed`}</span>` : ''}<i class="mt_st_arrow fa-solid fa-chevron-up"></i></summary><div class="mt_st_list">${thinking}${rows}</div></details>`;

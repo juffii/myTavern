@@ -36,6 +36,8 @@ export type AgentEvent =
   | { type: 'tool_delta'; index: number; id?: string; name: string; args: unknown }
   | { type: 'tool_start'; call: AgentToolCall }
   | { type: 'tool_end'; call: AgentToolCall }
+  /** a running call said what it is doing (ToolHost.status): its `activity` */
+  | { type: 'tool_status'; call: AgentToolCall }
   | { type: 'usage'; input?: number; output?: number; cached?: number; cacheWrite?: number };
 
 export interface AgentRunOptions {
@@ -254,7 +256,8 @@ async function executeTool(tool: AgentTool | undefined, rec: AgentToolCall, opts
     if (!tool) throw new Error(`unknown tool "${rec.name}"`);
     if (tool.formatMessage) await tool.formatMessage(rec.args);
     if (opts.signal?.aborted) { rec.status = 'cancelled'; throw new Error('Cancelled before execution'); }
-    const value = await tool.run(rec.args, { ...opts.host, signal: opts.signal });
+    const status = (text: string) => { rec.activity = String(text ?? '') || undefined; opts.onEvent?.({ type: 'tool_status', call: rec }); };
+    const value = await tool.run(rec.args, { ...opts.host, signal: opts.signal, status });
     const { text: resultText, images } = toolResultOf(value);
     rec.result = resultText;
     if (images.length) rec.images = images;
@@ -264,6 +267,7 @@ async function executeTool(tool: AgentTool | undefined, rec: AgentToolCall, opts
     rec.error = err instanceof Error ? err.message : String(err);
     rec.result = `Error: ${rec.error}`;
   }
+  delete rec.activity;
   // what the app noted while it ran (a write the user applied only in part)
   if (rec.notes?.length) rec.result = `${rec.result ?? ''}\n\n${rec.notes.join('\n')}`;
 }

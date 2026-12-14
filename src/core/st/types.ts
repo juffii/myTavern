@@ -384,6 +384,8 @@ export interface AgentToolCall {
   notes?: string[];
   /** while it runs a subagent: how many calls the subagent made, and the one running (its label) */
   progress?: { calls: number; current?: string };
+  /** while it runs: what the tool says it is doing (ToolHost.status); not kept once it ends */
+  activity?: string;
 }
 
 /**

@@ -1,7 +1,11 @@
 /** Provider-independent tool contracts. Concrete tools belong to scripts/extensions. */
 import type { LLMTool } from '../llm/types';
 
-export interface ToolHost { signal?: AbortSignal }
+export interface ToolHost {
+  signal?: AbortSignal;
+  /** Says what the call is doing while it runs: its card shows the text until the call ends. */
+  status?(text: string): void;
+}
 export interface AgentTool {
   name: string;
   description: string;

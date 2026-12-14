@@ -32,7 +32,7 @@ ctx.unregisterFunctionTool('RollDice');
 | `name` | string | 必填。工具名；用已有的名字再注册会替换原来的工具 |
 | `description` | string | 给模型看的说明：做什么、什么时候用 |
 | `parameters` | object | 参数的 JSON Schema，原样发给模型 |
-| `action` | `(args, host?) => unknown` | 必填。执行调用，可以是异步函数。`args` 是解析后的参数；聊天里的调用还会传入 `host`，其中 `host.signal` 在用户停止生成时中止 |
+| `action` | `(args, host?) => unknown` | 必填。执行调用，可以是异步函数。`args` 是解析后的参数；聊天里的调用还会传入 `host`，其中 `host.signal` 在用户停止生成时中止，`host.status(text)` 把调用正在做什么显示在它的卡片上，直到调用结束 |
 | `displayName` | string | 可选。显示用的名字 |
 | `formatMessage` | `(args) => string` | 可选。调用开始时显示为一条提示；子智能体运行时也用它显示进度 |
 | `shouldRegister` | `() => boolean` | 可选，可以异步。每次准备请求时调用，返回假值时这次不向模型提供这个工具 |

@@ -116,6 +116,23 @@ describe('ST tool registry and protocol', () => {
     expect(result.steps[0].toolCalls?.map(c => c.result)).toEqual(['r1', 'r2', 'm1', 'w1', 'r3', 'm2']);
   });
 
+  it('a running call says what it is doing: the card hears it, and it is gone once the call ends', async () => {
+    const heard: Array<string | undefined> = [];
+    let requests = 0;
+    const result = await runAgent({ messages: [], toolMode: 'native', host: {}, request: {},
+      tools: [{ name: 'slow', description: '', parameters: {}, run: (_a, host) => { host.status?.('half done'); host.status?.('almost'); return 'ok'; } }],
+      onEvent: e => { if (e.type === 'tool_status') heard.push(e.call.activity); },
+      stream: async function* (): AsyncGenerator<LLMStreamEvent> {
+        if (requests++) { yield { type: 'done' }; return; }
+        yield { type: 'tool_call', index: 0, id: 's1', name: 'slow', argsDelta: '{}' };
+        yield { type: 'done' };
+      } });
+    expect(heard).toEqual(['half done', 'almost']);
+    const call = result.steps[0].toolCalls![0];
+    expect(call.result).toBe('ok');
+    expect(call.activity).toBeUndefined();
+  });
+
   it('leaves the messages of a sent request as they were sent', async () => {
     const sent: Array<{ req: LLMRequest; length: number }> = [];
     let prepared = 0;

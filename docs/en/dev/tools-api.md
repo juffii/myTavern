@@ -32,7 +32,7 @@ ctx.unregisterFunctionTool('RollDice');
 | `name` | string | Required. The tool's name; registering an existing name replaces that tool |
 | `description` | string | What the model reads: what the tool does and when to use it |
 | `parameters` | object | The JSON Schema of the arguments, sent to the model as it is |
-| `action` | `(args, host?) => unknown` | Required. Runs the call; may be async. `args` are the parsed arguments; a call made in a chat also gets `host`, whose `host.signal` aborts when the user stops the generation |
+| `action` | `(args, host?) => unknown` | Required. Runs the call; may be async. `args` are the parsed arguments; a call made in a chat also gets `host`, whose `host.signal` aborts when the user stops the generation and `host.status(text)` shows what the call is doing on its card until it ends |
 | `displayName` | string | Optional. The name shown |
 | `formatMessage` | `(args) => string` | Optional. Shown as a notice when the call starts; also used for the progress of a subagent |
 | `shouldRegister` | `() => boolean` | Optional, may be async. Called when a request is prepared; a falsy value leaves the tool out of that request |
