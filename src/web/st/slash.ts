@@ -1309,13 +1309,30 @@ register('getchatbook', async (ctx, cmd) => {
   return getOrCreateChatLorebook(ctx.arg(cmd, 'name') || undefined);
 });
 register('world', async (ctx, cmd) => {
-  const name = ctx.text(cmd);
+  // ST onWorldInfoChange: comma-separated names matched to the existing books without case; state on (the
+  // default), off or toggle; no name deactivates every global book
   const s = st.settings;
   if (!s) return '';
-  const state = ctx.arg(cmd, 'state', 'toggle');
-  const on = s.globalLorebooks.includes(name);
-  const enable = state === 'on' ? true : state === 'off' ? false : !on;
-  await st.saveSettings({ globalLorebooks: enable ? [...new Set([...s.globalLorebooks, name])] : s.globalLorebooks.filter(n => n !== name) }, { reload: true });
+  const silent = isTrue(ctx.arg(cmd, 'silent'));
+  const text = ctx.text(cmd).trim();
+  if (!text) {
+    if (!silent) toast('success', t('Deactivated all worlds'));
+    await st.saveSettings({ globalLorebooks: [] }, { reload: true });
+    return '';
+  }
+  const { worldNames } = await import('./data');
+  const state = ctx.arg(cmd, 'state');
+  let books = [...s.globalLorebooks];
+  for (const asked of text.toLowerCase().split(',')) {
+    const name = worldNames.find(n => n.toLowerCase() === asked.trim());
+    if (!name) { if (!silent) toast('error', t`No world found named: ${asked}`); continue; }
+    const on = books.includes(name);
+    if (state === 'off' && !on) { if (!silent) toast('error', t`World was not active: ${name}`); continue; }
+    const enable = state === 'off' ? false : state === 'toggle' ? !on : true;
+    books = enable ? [...new Set([...books, name])] : books.filter(n => n !== name);
+    if (!silent) toast('success', (enable ? t`Activated world: ${name}` : t`Deactivated world: ${name}`));
+  }
+  await st.saveSettings({ globalLorebooks: books }, { reload: true });
   return '';
 });
 register(['getentryfield'], async (ctx, cmd) => {
