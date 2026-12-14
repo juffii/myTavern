@@ -7,7 +7,8 @@ import { $, win } from '../env';
 import { esc } from '../theme';
 
 export interface WindowDef {
-  title: string;
+  /** its title, or how to tell it as things are now (the telephone: the phone's own name) */
+  title: string | (() => string);
   /** the character on the round button and the title bar */
   glyph: string;
   width: number;
@@ -31,6 +32,7 @@ function front(el: HTMLElement) {
   el.style.zIndex = String(++z);
 }
 const defs = new Map<string, WindowDef>();
+const titleOf = (def: WindowDef) => (typeof def.title === 'function' ? def.title() : def.title);
 const open = new Set<string>();
 let onChange: (() => void) | undefined;
 
@@ -58,8 +60,9 @@ export function openWindow(name: string) {
   if (!$w.length) {
     const i = [...defs.keys()].indexOf(name);
     const at = saved()[name] ?? { x: 236 + i * 34, y: 56 + i * 26 };
-    $('body').append(`<div class="hy hy-win" data-win="${esc(name)}" role="dialog" aria-label="${esc(def.title)}">
-      <div class="hy-wh"><span class="hy-wg">${esc(def.glyph)}</span><span class="hy-wt">${esc(def.title)}</span><button class="hy-wx" data-act="close-win" aria-label="关闭">✕</button></div>
+    const title = titleOf(def);
+    $('body').append(`<div class="hy hy-win" data-win="${esc(name)}" role="dialog" aria-label="${esc(title)}">
+      <div class="hy-wh"><span class="hy-wg">${esc(def.glyph)}</span><span class="hy-wt">${esc(title)}</span><button class="hy-wx" data-act="close-win" aria-label="关闭">✕</button></div>
       <div class="hy-wb"></div></div>`);
     $w = $(`.hy-win[data-win="${name}"]`);
     const el = $w[0] as HTMLElement;
@@ -92,6 +95,11 @@ export function toggleWindow(name: string) {
 export function drawWindow(name: string) {
   const def = defs.get(name), el = $(`.hy-win[data-win="${name}"]`)[0] as HTMLElement | undefined;
   if (!def || !el) return;
+  if (typeof def.title === 'function') {
+    const title = def.title();
+    el.setAttribute('aria-label', title);
+    el.querySelector<HTMLElement>('.hy-wt')!.textContent = title;
+  }
   const body = el.querySelector<HTMLElement>('.hy-wb')!;
   const scroll = body.scrollTop;
   const focused = win().document.activeElement as HTMLInputElement | null;

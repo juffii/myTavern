@@ -1,7 +1,7 @@
 /**
  * The GM's data as text: what the tools hand the model when a piece comes into play (engine.ts decides
  * when), and what the lookup tool shows again of what was handed over. Every block starts with
- * 【主持资料·…】: the preset tells the model these are for it alone.
+ * 【主持资料·…】: the worldbook's entries tell the model these are for it alone.
  */
 import type { Clue, Ending, GameEvent, Later, Memory, Module, Person, Track, Truth } from './data';
 
@@ -12,8 +12,10 @@ export const NAMES: Record<string, string> = {
   state: '状态', note: '备注', gm: '主持',
   sight: '视觉', hearing: '听觉', smell: '嗅觉', touch: '触觉',
 };
-const SKIP = new Set(['id', 'role', 'start', 'routine', 'routine_unless', 'reacts', 'arrives_after', 'reveal', 'later', 'sets']);
-export const ROLES: Record<string, string> = { player: '玩家', npc: '人物', monster: '怪物', group: '群体', companion: '同伴' };
+// what someone carries is in <此刻> as it is now, not as the data had it at the start
+const SKIP = new Set(['id', 'role', 'start', 'routine', 'routine_unless', 'reacts', 'arrives_after', 'reveal', 'later', 'sets', 'items']);
+// 玩家 is the one at the keyboard everywhere else: the module's other players are named so they are not taken for them
+export const ROLES: Record<string, string> = { player: '另一名玩家，由你扮演', npc: '人物', monster: '怪物', group: '群体', companion: '同伴，由你扮演' };
 
 /** A value of the data as text: lists one per line, maps as "名：值". */
 export function fmt(v: unknown, indent = '  '): string {
@@ -84,4 +86,4 @@ export const eventCard = (e: GameEvent) =>
   `【主持资料·事件·${e.id}】${e.when ? `${e.when}` : ''}${e.place ? `（${e.place}）` : ''}：${(e.text ?? '').trim()}${e.gm ? `\n（主持：${e.gm.trim()}）` : ''}`;
 
 export const memoryCard = (x: Memory) =>
-  `【主持资料·记忆碎片·${x.name}】${x.grade}，${x.kind}。${x.ability.trim()}${x.limits ? `\n限制：${x.limits.trim()}` : ''}${x.look ? `\n样子：${x.look}` : ''}${x.gm ? `\n（主持：${x.gm}）` : ''}`;
+  `【主持资料·${x.name.includes('回忆') ? x.name : `回忆·${x.name}`}】${x.grade}，${x.kind}。${x.ability.trim()}${x.limits ? `\n限制：${x.limits.trim()}` : ''}${x.look ? `\n样子：${x.look}` : ''}${x.gm ? `\n（主持：${x.gm}）` : ''}`;

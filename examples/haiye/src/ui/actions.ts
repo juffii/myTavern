@@ -12,13 +12,23 @@
  * the message as tags. The send button and Enter are caught before the page's own handlers, which then
  * send the box's text as they always do.
  */
+import { YOU } from '../engine';
 import { $, ctx, win } from '../env';
 import { editState, loadState } from '../store';
 import type { GameState } from '../state';
 import { esc } from '../theme';
 
+/** Whether the player can do anything: in play and alive. */
+export const canAct = (s: GameState | undefined): boolean => s?.phase === 'play' && !!s.people[YOU]?.alive;
+
+/** Checked out: the story is over. */
+function overHtml(): string {
+  return '<div class="hy-ql hy-wait"><div class="hy-qh"><span>已 退 房</span><span>故事在这里结束了</span></div></div>';
+}
+
 export function actionsHtml(s: GameState | undefined): string {
-  const q = s?.phase === 'play' ? s.queue ?? [] : [];
+  if (s?.phase === 'dead') return overHtml();
+  const q = canAct(s) ? s!.queue ?? [] : [];
   if (!q.length) return '';
   let n = 0;
   return `<div class="hy-ql"><div class="hy-qh"><span>行 动 列 表</span><span>按发送交给模型；输入框里可以再写别的，也可以空着</span></div>
@@ -39,8 +49,14 @@ export function drawActions(s: GameState | undefined) {
   if ($box.html() !== html) $box.html(html);
 }
 
-export async function queueAction(text: string) {
-  await editState(s => { (s.queue ??= []).push({ text }); });
+/** Adds an action to the list; with `go`, the walk there first, unless the list's last walk already goes there. */
+export async function queueAction(text: string, go?: string) {
+  await editState(s => {
+    const q = (s.queue ??= []);
+    const walk = go ? `去${go}` : '';
+    if (walk && [...q].reverse().find(x => x.text.startsWith('去'))?.text !== walk) q.push({ text: walk });
+    q.push({ text });
+  });
 }
 export async function unqueue(i: number) {
   await editState(s => { s.queue?.splice(i, 1); });
@@ -58,7 +74,7 @@ function enterSends(ev: KeyboardEvent): boolean {
 /** Puts the list into the box just before the page sends it, and empties the list. */
 function attach() {
   const s = loadState(), q = s?.queue ?? [];
-  if (!q.length || s?.phase !== 'play') return;
+  if (!q.length || !canAct(s)) return;
   const ta = win().document.getElementById('send_textarea') as HTMLTextAreaElement | null;
   if (!ta || ta.value.trimStart().startsWith('/')) return;
   const block = `<行动>\n${q.map(x => `${x.done ? '✓' : '▸'} ${x.text}`).join('\n')}\n</行动>`;

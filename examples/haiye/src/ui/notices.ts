@@ -26,18 +26,13 @@ export function showSettlement(s: GameState, onClose: () => void) {
   $('#hy-settle [data-act="ok"]').on('click', () => { $('#hy-settle').remove(); onClose(); }).trigger('focus');
 }
 
-export function showDeath(s: GameState, onRetry: (() => void) | undefined, onStay: () => void) {
+export function showDeath(s: GameState, onClose: () => void) {
   if ($('#hy-dead').length) return;
   $('body').append(`<div id="hy-dead" class="hy"><div class="hy-mask"><div class="hy-notice" role="dialog" aria-modal="true" aria-label="退房">
     <p style="font-size:13px;opacity:.7">【幸福小区】业主条例</p>
     <div class="hy-big">退房</div>
     <p>${esc(s.player?.name ?? '你')}的旅程在这里结束了。</p>
-    ${onRetry ? '<p style="font-size:13px;opacity:.75">可以从这个副本的入口重来：回到刚进副本的那一刻，之前的经过还留在聊天记录里。</p>' : ''}
-    <div style="display:flex;gap:10px;justify-content:center">
-      ${onRetry ? '<button class="hy-btn" data-act="retry">从副本入口重来</button>' : ''}
-      <button class="hy-btn" data-act="stay">留在这里</button>
-    </div>
+    <button class="hy-btn" data-act="ok">确定</button>
   </div></div></div>`);
-  $('#hy-dead [data-act="retry"]').on('click', () => { $('#hy-dead').remove(); onRetry?.(); });
-  $('#hy-dead [data-act="stay"]').on('click', () => { $('#hy-dead').remove(); onStay(); });
+  $('#hy-dead [data-act="ok"]').on('click', () => { $('#hy-dead').remove(); onClose(); }).trigger('focus');
 }

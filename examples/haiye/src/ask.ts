@@ -17,7 +17,8 @@ const CSS = `${BASE_CSS}
 #hy-ask .hy-opt:hover,#hy-ask .hy-opt:focus-visible{border-color:var(--hy-red);background:var(--hy-raise);outline:none}
 #hy-ask .hy-no{font-family:var(--hy-mono);color:var(--hy-red2);min-width:1em}
 #hy-ask .hy-own{display:flex;gap:8px;margin-top:12px}
-#hy-ask .hy-own textarea{min-height:40px;height:40px}
+#hy-ask .hy-own textarea{min-height:40px;height:40px;flex:1;min-width:0;width:auto}
+#hy-ask .hy-own .hy-btn{flex:none;white-space:nowrap}
 #hy-ask .hy-foot{margin-top:10px;font-size:12px;color:var(--hy-faint)}
 `;
 

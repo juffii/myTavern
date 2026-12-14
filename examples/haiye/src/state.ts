@@ -2,6 +2,7 @@
  * The game's state: one chat variable, "骇夜". Only the tools and the UI's own actions change it, both
  * through the engine (engine.ts), so the rules are applied the same way whoever acts.
  */
+import type { Loudness } from './data';
 
 export const VAR = '骇夜';
 
@@ -12,6 +13,8 @@ export interface PersonState {
   /** when the place was set; a routine takes over again at its next step after this */
   placedAt?: number;
   doing?: string;
+  /** what can be heard of them now (from their routine, or the GM): goes when they move or change what they do */
+  sound?: { text: string; loud?: Loudness };
   alive: boolean;
   /** 0 无伤, 1 轻伤, 2 重伤, 3 濒死; one more and the person dies */
   wound: number;
@@ -29,6 +32,16 @@ export interface PersonState {
   notes?: Array<{ t: string; text: string }>;
   /** what this person knows of the clues and rules: clue ids, "·free text", "规则:id" */
   knows?: string[];
+  /** what they carry, when they are not a resident (a resident's things are in `carry`) */
+  items?: Holding[];
+  /**
+   * what they saw, heard and did away from the player, as the world wrote it, with the loop it was in: the GM
+   * reads it when they are together (此刻), and a tool call tells it once of the entries not told yet (`livedTold`)
+   */
+  lived?: Array<{ t: string; text: string; loop?: number }>;
+  livedTold?: number;
+  /** the steps of their routine cancelled before their time (as the data writes them, "04:00"), until the loop starts over */
+  cancelled?: string[];
 }
 
 /** The player character's profile, fixed at creation. */
@@ -97,10 +110,23 @@ export interface Scene {
   rules: string[];
   /** the GM's data already handed to the model, by key ("人:素霞", "真:…", "局:…", "量:…", "事:…", "规:…") */
   known: string[];
+  /**
+   * What the GM was handed as the module started, for {{骇夜导演}}: where the player wakes and the people
+   * already in play, as they were then. So the first reply needs no call to have them.
+   */
+  opening?: { module: string; text: string };
   /** where and when each clue ("id", "·text") and rule ("规则:id") was found: "次卧·书桌抽屉" */
   found?: Record<string, { at: string; t: string }>;
-  /** the things the player has looked at, as "place/thing" */
+  /** the entities the player has looked at: things as "place/thing", items as "物:id" */
   looked?: string[];
+  /** items moved from where the data puts them: "" taken, or the place they were put down in */
+  moved?: Record<string, string>;
+  /** the closed things opened, as "place/thing" */
+  opened?: string[];
+  /** sounds that were heard once (a door shutting, footsteps), by where they came from and when; they fade after a while */
+  sounds?: Array<{ place: string; text: string; loud?: Loudness; t: number }>;
+  /** what the world means each person away from the player to do next: its own notes, never shown to the GM */
+  plans?: Record<string, string>;
 }
 
 /** One line of the record: what happened to the player's side, by kind. */
@@ -111,15 +137,16 @@ export interface LogEntry {
   text: string;
   /** the module's title */
   m?: string;
-  /** a check's two dice, total and result */
-  dice?: number[]; total?: number; result?: string;
+  /** a check: the d100 roll, what made the target, the target and the result (before v2: two d6, the total) */
+  dice?: number[]; mods?: string; total?: number; result?: string;
 }
 
 /** An action the player put on the list from the interface; `done` ones the engine already carried out (a purchase). */
 export interface QueuedAction { text: string; done?: boolean }
 
 export interface GameState extends Scene {
-  v: 1;
+  /** 2 since the percentile dice: attributes 0–100 */
+  v: 1 | 2;
   phase: 'creation' | 'play' | 'dead';
   player?: PlayerProfile;
   module: string;
@@ -141,16 +168,35 @@ export interface GameState extends Scene {
   /** the action list above the input box, sent with the player's next message */
   queue?: QueuedAction[];
   settlement?: Settlement;
-  /** the state as the module began, for a retry after death */
+  /** the state as the module began: in a loop, the players wake again with what they brought in */
   checkpoint?: string;
+  /**
+   * the GM's tool calls since the world last ran (a roll, a look: they move no clock), handed to it with the
+   * call that next moves the clock; kept in the state, so a regenerated reply takes them back with the rest
+   */
+  worldSteps?: string[];
   /** places of an improvised module, made up as the player goes */
   extraPlaces?: string[];
+  /** in a module with seats (see Module.seats): whose place the player took; none when in 你's own */
+  seat?: string;
 }
 
 export function emptyState(): GameState {
   return {
-    v: 1, phase: 'creation', module: '', clock: 0, hubTime: 0, time: 0,
+    v: 2, phase: 'creation', module: '', clock: 0, hubTime: 0, time: 0,
     people: {}, flags: {}, flagTimes: {}, fired: {}, seen: [], clues: [], rules: [], known: [],
     carry: {}, history: { done: [], dead: [], streak: 0 }, log: [], queue: [],
   };
+}
+
+/**
+ * A state saved before the percentile dice (v1) had the player's attributes 0–3: each step was 15 points
+ * over an ordinary 30. Brought up to date as it is read, so games in progress go on.
+ */
+export function upgrade(s: GameState): GameState {
+  if (s.v !== 2) {
+    if (s.player) s.player.attributes = Object.fromEntries(Object.entries(s.player.attributes).map(([k, v]) => [k, 30 + 15 * v]));
+    s.v = 2;
+  }
+  return s;
 }

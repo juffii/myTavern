@@ -1,3 +1,6 @@
+玩法.txt
+工具.txt
+文风.txt
 角色与规则.txt
 当前副本.txt
 此刻.txt

@@ -1,13 +1,14 @@
 /**
  * Build the example card 骇夜 from this folder, laid out like Lyra's (examples/lyra/build.ts, whose
- * readers it uses): characters/骇夜/…, worldbooks/骇夜/<folder>/<entry>, presets/骇夜·主持/<prompt>.txt.
+ * readers it uses): characters/骇夜/… and worldbooks/骇夜/<folder>/<entry>. The card brings no preset: how to
+ * play, the tools and the style are worldbook entries (worldbooks/骇夜/提示词/), so it runs under any preset.
  * The two scripts are bundled from src/: 骇夜·引擎 (src/engine-script.ts: the tools and macros) and
  * 骇夜·界面 (src/ui/index.ts: the HUD, the windows, the action list, the notices). The opening page
  * (src/opening/page.html) goes into the regex 骇夜·开局, which shows it in place of the greeting's
  * placeholder; four more regexes show the action list of a player's message as tags.
- * Output: dist/骇夜.json (the card, with its worldbook and scripts) and dist/骇夜·主持.json (the preset).
- * With --docs, also copies both to docs/public/examples/haiye/ for the docs site. With --install, writes
- * them into the default user's folder (data/default-user) now; reload the page afterwards.
+ * Output: dist/骇夜.json (the card, with its worldbook and scripts). With --docs, also copies it to
+ * docs/public/examples/haiye/ for the docs site. With --install, writes the card and its worldbook into the
+ * default user's folder (data/default-user) now; reload the page afterwards.
  *
  *   npx tsx examples/haiye/build.ts [--docs] [--install]
  */
@@ -19,12 +20,11 @@ import { build } from 'esbuild';
 import { convertWorldInfoToCharacterBook } from '../../src/core/st/card';
 import type { RegexScript } from '../../src/core/st/types';
 import * as F from '../lyra/src/format';
-import { readPreset, readWorld } from '../lyra/build';
+import { readWorld } from '../lyra/build';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(root, '../..');
 const NAME = '骇夜';
-const PRESET = '骇夜·主持';
 
 const stableId = (seed: string) => {
   const h = crypto.createHash('sha1').update(seed).digest('hex');
@@ -34,7 +34,10 @@ const read = (file: string) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\
 const exists = (file: string) => fs.existsSync(file);
 const files = (dir: string, ext: string) => (exists(dir) ? fs.readdirSync(dir).filter(f => f.endsWith(ext)).sort() : []);
 
-/** The greeting's placeholder, which the regex 骇夜·开局 replaces with the opening page. */
+/**
+ * The greeting's placeholder. The greeting is the placeholder, then the card's opening: the regex 骇夜·开局 shows the
+ * opening page in place of both, until the page has made the character and taken the placeholder out.
+ */
 export const OPENING = '[骇夜·开局]';
 
 /** A regex that only changes what is shown (the prompt keeps the text). placement: 1 the player's input, 2 the AI's output. */
@@ -54,7 +57,7 @@ function regexScripts(): RegexScript[] {
   // the message decodes entities before Tavern Helper draws the page
   if (/&(#\d+|[a-z]+);/i.test(page)) throw new Error('src/opening/page.html: no HTML entities (they are decoded on the way into the message)');
   return [
-    displayRegex('骇夜·开局', `/${OPENING.replace(/[[\]]/g, '\\$&')}/g`, `\`\`\`html\n${page}\n\`\`\``, 2),
+    displayRegex('骇夜·开局', `/${OPENING.replace(/[[\]]/g, '\\$&')}[\\s\\S]*/`, `\`\`\`html\n${page}\n\`\`\``, 2),
     // the action list in a player's message: each line a tag, the block a row under the text
     displayRegex('骇夜·行动·一项', '/^▸ ?(.+)$/gm', '<span class="hy-act">$1</span>', 1),
     displayRegex('骇夜·行动·已办', '/^✓ ?(.+)$/gm', '<span class="hy-act hy-done">✓ $1</span>', 1),
@@ -114,24 +117,21 @@ export async function buildCard() {
     creatorcomment: data.creator_notes, avatar: 'none', talkativeness: '0.5', fav: false, tags: data.tags,
     data,
   };
-  return { card, world, preset: readPreset(path.join(root, 'presets', PRESET)) };
+  return { card, world };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { card, world, preset } = await buildCard();
+  const { card, world } = await buildCard();
   const dist = path.join(root, 'dist');
   fs.mkdirSync(dist, { recursive: true });
-  const cardJson = JSON.stringify(card, null, 2), presetJson = JSON.stringify(preset, null, 2);
+  const cardJson = JSON.stringify(card, null, 2);
   fs.writeFileSync(path.join(dist, `${NAME}.json`), cardJson);
-  fs.writeFileSync(path.join(dist, `${PRESET}.json`), presetJson);
   const chars = world.reduce((n, e) => n + (e.content?.length ?? 0), 0);
   console.log(`dist/${NAME}.json: worldbook ${world.length} entries, ${chars} characters; scripts ${card.data.extensions.tavern_helper.scripts.map(s => `${s.name} ${s.content.length}`).join(', ')}`);
-  console.log(`dist/${PRESET}.json: ${(preset?.prompts as unknown[]).length} prompts`);
   if (process.argv.includes('--docs')) {
     const out = path.join(repo, 'docs/public/examples/haiye');
     fs.mkdirSync(out, { recursive: true });
     fs.writeFileSync(path.join(out, `${NAME}.json`), cardJson);
-    fs.writeFileSync(path.join(out, `${PRESET}.json`), presetJson);
     console.log(`copied to ${path.relative(repo, out)}`);
   }
   if (process.argv.includes('--install')) {
@@ -144,7 +144,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const userRoot = path.join(dataDir, DEFAULT_USER_HANDLE);
     const lib = new STData(userRoot, path.join(userRoot, 'backups'));
     await installBundle(lib, { name: NAME, card, world, preset: null });
-    await lib.savePreset(PRESET, preset as never);
-    console.log(`Installed into ${userRoot}: the card ${NAME}, the worldbook ${NAME}, the preset ${PRESET}. Reload the page to use them`);
+    console.log(`Installed into ${userRoot}: the card ${NAME} and the worldbook ${NAME}. Reload the page to use them`);
   }
 }

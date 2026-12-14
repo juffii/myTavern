@@ -11,25 +11,33 @@
 import { BOOK, type GameData } from '../data';
 import { Engine, YOU } from '../engine';
 import { $, g, win } from '../env';
-import { CHANGED, gameData, loadState, reloadData, saveRecorded, saveState } from '../store';
+import { CHANGED, gameData, loadState, reloadData, REVERTED, saveRecorded, saveState } from '../store';
 import { emptyState, type GameState, type PlayerProfile } from '../state';
 import { addStyle } from '../theme';
-import { catchSend, drawActions, queueAction, unqueue } from './actions';
+import { canAct, catchSend, drawActions, queueAction, unqueue } from './actions';
 import { UI_CSS } from './css';
-import { hudHtml, PANELS, toast } from './hud';
+import { hudHtml, PANELS, setupRing, toast } from './hud';
 import { showDeath, showSettlement } from './notices';
-import { charBody, clueBody, itemBody, logBody, mapBody, shopBody, type Ui } from './panels';
-import { closeAllWindows, defineWindow, drawWindow, drawWindows, fitWindows, isOpen, onWindowsChange, openWindow, openWindows, toggleWindow } from './windows';
+import { setupFeel } from './feel';
+import { setupMap } from './mapview';
+import { setupChat } from './chat';
+import { changeSetting, settingsBody } from './settings';
+import { cardBody, charBody, clueBody, feelBody, itemBody, logBody, mapBody, phoneBody, phoneHere, shopBody, type Ui } from './panels';
+import { closeAllWindows, closeWindow, defineWindow, drawWindow, drawWindows, fitWindows, isOpen, onWindowsChange, openWindow, openWindows, toggleWindow } from './windows';
 
-const RETRY = '（从副本入口重来）';
-export const START = '（开始游戏）';
 
 let data: GameData | undefined;
 let lastKey = '', busy = false;
+/**
+ * While a reply is being written the screen keeps the state as it was when the reply began: the tools change
+ * it step by step (a move, a wound, a death) before the story tells it. The new state shows when the reply ends.
+ */
+let frozen: GameState | undefined;
+const shown = (): GameState | undefined => (busy && frozen ? frozen : loadState());
 /** notices the player closed in this chat, so a redraw does not bring them back */
 let deathSeen = '';
 
-const ui: Ui = { data: undefined as unknown as GameData, state: loadState, sel: {}, fresh: new Set() };
+const ui: Ui = { data: undefined as unknown as GameData, state: shown, sel: {}, fresh: new Set() };
 
 function chatId(): string {
   try { return String(g.SillyTavern.getContext().chatId ?? ''); } catch { return ''; }
@@ -105,7 +113,7 @@ function notes(s: GameState | undefined) {
 // ———————————————————————————— drawing
 
 function open(name: string) {
-  const s = loadState();
+  const s = shown();
   if (s && PANEL_OF[name]) {
     for (const k of unseen(s, name)) ui.fresh.add(k);
     markSeen(s, name);
@@ -117,18 +125,24 @@ function mount() {
   $('#hy-hud,#hy-actions,.hy-win').remove();
   addStyle('hy-ui-style', UI_CSS);
   $('body').append('<div id="hy-hud" class="hy"><div id="hy-hud-main"></div><div id="hy-toasts"></div></div>');
+  setupRing($('#hy-hud')[0] as HTMLElement);
   defineWindow('角色', { title: '角色', glyph: '角', width: 580, body: () => charBody(ui) });
-  defineWindow('地图', { title: '地图', glyph: '图', width: 490, body: () => mapBody(ui), after: centreMap });
+  defineWindow('地图', { title: '地图', glyph: '图', width: 540, body: () => mapBody(ui), after: setupMap });
   defineWindow('物品', { title: '物品', glyph: '物', width: 400, body: () => itemBody(ui) });
   defineWindow('线索', { title: '线索', glyph: '线', width: 430, body: () => clueBody(ui) });
   defineWindow('记录', { title: '记录', glyph: '记', width: 450, body: () => logBody(ui), after: el => { const b = el.querySelector<HTMLElement>('.hy-wb'); if (b && !b.dataset.scrolled) { b.scrollTop = b.scrollHeight; b.dataset.scrolled = '1'; } } });
   defineWindow('售卖机', { title: '售卖机', glyph: '售', width: 540, body: () => shopBody(ui) });
+  // the telephone, called by the phone's own name
+  defineWindow('电话', { title: () => phoneName() ?? '电话', glyph: '话', width: 270, body: () => phoneBody(ui) });
+  defineWindow('卡片', { title: '卡片', glyph: '卡', width: 380, body: () => cardBody(ui) });
+  defineWindow('刻痕', { title: '刻痕', glyph: '刻', width: 400, body: () => feelBody(ui), after: setupFeel });
+  defineWindow('设置', { title: '设置', glyph: '设', width: 380, body: () => settingsBody() });
   onWindowsChange(() => {
     for (const k of [...ui.fresh]) {
       const panel = k.startsWith('物:') ? '物品' : '线索';
       if (!isOpen(panel)) ui.fresh.delete(k);
     }
-    const s = loadState();
+    const s = shown();
     $('#hy-hud-main').html(hudHtml(data, s, dots(s), new Set(openWindows())));
   });
   const $doc = $(win().document);
@@ -138,9 +152,12 @@ function mount() {
     else if (isOpen(name)) toggleWindow(name);
     else open(name);
   });
+  $doc.on('change.hy', '.hy-win [data-set]', function (this: HTMLInputElement | HTMLSelectElement) { void changeSetting(this, () => drawWindow('设置')); });
   $doc.on('click.hy', '.hy-win [data-q]', async function (this: HTMLElement) {
     ui.sel.picker = undefined;
-    await queueAction(String($(this).data('q')));
+    ui.sel.pop = undefined;
+    if (!canAct(loadState())) { drawWindows(); return; }
+    await queueAction(String($(this).data('q')), $(this).data('go') ? String($(this).data('go')) : undefined);
   });
   $doc.on('click.hy', '.hy-win [data-pick]', function (this: HTMLElement) {
     const v = String($(this).data('pick'));
@@ -149,12 +166,52 @@ function mount() {
     if (v.startsWith('talk:')) $('.hy-win [data-talk-input]').trigger('focus');
   });
   $doc.on('click.hy', '.hy-win [data-char]', function (this: HTMLElement) { ui.sel.char = String($(this).data('char')); drawWindow('角色'); });
-  $doc.on('click.hy', '.hy-win .hy-plan [data-room]', function (this: Element) { ui.sel.room = this.getAttribute('data-room') ?? undefined; ui.sel.picker = undefined; drawWindow('地图'); });
-  $doc.on('click.hy', '.hy-win [data-area]', function (this: HTMLElement) { ui.sel.area = String($(this).data('area')); ui.sel.room = undefined; drawWindow('地图'); });
+  // the map: a click picks what it is on and opens its popup. While a popup is open, a click anywhere else on the
+  // map only closes it, and picks nothing; a link in the popup opens what it names. ✕ closes it too.
+  $doc.on('click.hy', '.hy-win .hy-plan', function (this: Element, ev: Event) {
+    const t = ev.target as Element, inPop = !!t.closest('.hy-pop');
+    // the popup's own buttons have their own handlers
+    if (inPop && !t.closest('[data-pop]')) return;
+    const key = t.closest('[data-pop]')?.getAttribute('data-pop') ?? undefined;
+    const next = inPop ? key : ui.sel.pop ? undefined : key;
+    if (next === ui.sel.pop) return;
+    ui.sel.pop = next;
+    ui.sel.picker = undefined;
+    drawWindow('地图');
+  });
+  $doc.on('click.hy', '.hy-win [data-pop-close]', () => { ui.sel.pop = undefined; ui.sel.picker = undefined; drawWindow('地图'); });
+  $doc.on('click.hy', '.hy-win button[data-area]', function (this: HTMLElement) {
+    ui.sel.area = String($(this).data('area'));
+    ui.sel.floor = undefined;
+    ui.sel.pop = undefined;
+    drawWindow('地图');
+  });
+  $doc.on('click.hy', '.hy-win [data-floor]', function (this: HTMLElement) { ui.sel.floor = Number($(this).data('floor')); ui.sel.pop = undefined; drawWindow('地图'); });
   $doc.on('click.hy', '.hy-win [data-item]', function (this: HTMLElement) { ui.sel.item = Number($(this).data('item')); ui.sel.picker = undefined; drawWindow('物品'); });
   $doc.on('click.hy', '.hy-win [data-clue-at]', function (this: HTMLElement) { ui.sel.clueAt = String($(this).attr('data-clue-at')); drawWindow('线索'); });
   $doc.on('click.hy', '.hy-win [data-log-kind]', function (this: HTMLElement) { ui.sel.logKind = String($(this).data('log-kind')); drawWindow('记录'); });
   $doc.on('click.hy', '.hy-win [data-shop]', () => openWindow('售卖机'));
+  // an entity's card, opened from the clue list or another card; the carving under the sofa, felt for in the dark
+  const show = (name: string) => { if (isOpen(name)) drawWindow(name); openWindow(name); };
+  $doc.on('click.hy', '.hy-win [data-card]', function (this: HTMLElement) { ui.sel.card = this.getAttribute('data-card') ?? undefined; ui.sel.picker = undefined; show('卡片'); });
+  $doc.on('click.hy', '.hy-win [data-feel]', function (this: HTMLElement) { ui.sel.feel = this.getAttribute('data-feel') ?? undefined; ui.sel.pop = undefined; drawWindow('地图'); show('刻痕'); });
+  // the telephone: the player dials the number themselves, with the keys or the keyboard
+  $doc.on('click.hy', '.hy-win [data-phone]', () => { ui.sel.dial = ''; ui.sel.pop = undefined; drawWindow('地图'); openWindow('电话'); });
+  $doc.on('click.hy', '.hy-win [data-dial]', function (this: HTMLElement) { void dial(this.getAttribute('data-dial') ?? ''); });
+  // Esc closes the map's popup
+  $doc.on('keydown.hy', (ev: KeyboardEvent) => {
+    if (ev.key !== 'Escape' || !ui.sel.pop || !isOpen('地图') || (ev.target as HTMLElement | null)?.closest?.('input,textarea,select,[contenteditable="true"]')) return;
+    ui.sel.pop = undefined;
+    ui.sel.picker = undefined;
+    drawWindow('地图');
+  });
+  $doc.on('keydown.hy', (ev: KeyboardEvent) => {
+    if (!isOpen('电话') || (ev.target as HTMLElement | null)?.closest?.('input,textarea,select,[contenteditable="true"]')) return;
+    const key = /^[0-9*#]$/.test(ev.key) ? ev.key : ev.key === 'Backspace' ? 'back' : ev.key === 'Enter' ? 'call' : '';
+    if (!key) return;
+    ev.preventDefault();
+    void dial(key);
+  });
   $doc.on('click.hy', '.hy-win [data-shop-kind]', function (this: HTMLElement) { ui.sel.shopKind = String($(this).data('shop-kind')); drawWindow('售卖机'); });
   $doc.on('input.hy', '.hy-win [data-shop-query]', function (this: HTMLInputElement) { ui.sel.shopQuery = this.value; drawWindow('售卖机'); });
   $doc.on('click.hy', '.hy-win [data-buy]', function (this: HTMLElement) {
@@ -174,19 +231,9 @@ function mount() {
   $doc.on('click.hy', '#hy-actions [data-unqueue]', function (this: HTMLElement) { void unqueue(Number($(this).data('unqueue'))); });
 }
 
-/** The map window opens with the player's room in view. */
-function centreMap(el: HTMLElement) {
-  const box = el.querySelector<HTMLElement>('[data-plan]'), here = box?.querySelector<SVGGElement>('.hy-room.here rect');
-  if (!box || !here || box.dataset.centred) return;
-  box.dataset.centred = '1';
-  const x = Number(here.getAttribute('x')), y = Number(here.getAttribute('y'));
-  box.scrollLeft = Math.max(0, x - box.clientWidth / 2 + 40);
-  box.scrollTop = Math.max(0, y - box.clientHeight / 2 + 30);
-}
-
 /** Redraws what changed; `force` also when the state did not. */
 function draw(force = false) {
-  const s = loadState();
+  const s = shown();
   const key = JSON.stringify(s ?? null) + (data ? '' : '…');
   if (!force && key === lastKey) return;
   lastKey = key;
@@ -211,7 +258,7 @@ function notices(s: GameState | undefined) {
   }
   if (s?.phase === 'dead' && !busy && deathSeen !== `${chat}:${s.log[0]?.t ?? ''}`) {
     deathSeen = `${chat}:${s.log[0]?.t ?? ''}`;
-    showDeath(s, s.checkpoint ? retry : undefined, () => {});
+    showDeath(s, () => {});
   }
 }
 
@@ -245,15 +292,28 @@ async function buy(id: string, qty: number) {
   toast('买 到', `${id}${qty > 1 ? `×${qty}` : ''}　−¥${price}`, '物品', open);
 }
 
-async function retry() {
+/**
+ * A key of the telephone: a digit, * or #, back (删除) or call (拨出). Calling puts the act 拨号 with the number
+ * on the action list and hangs up the window; whether anyone answers is the model's, with the next message.
+ */
+/** The phone where the player stands, by its name. */
+function phoneName(): string | undefined {
   const s = loadState();
-  if (!s?.checkpoint || !data) return;
-  const back = JSON.parse(s.checkpoint) as GameState;
-  back.checkpoint = s.checkpoint;
-  if (back.settlement) back.settlement.shown = true;
-  await saveRecorded(back);
-  draw(true);
-  await g.triggerSlash(`/send ${RETRY}|/trigger`);
+  return s && data ? phoneHere(new Engine(data, s), s) : undefined;
+}
+
+async function dial(key: string) {
+  const n = ui.sel.dial ?? '';
+  if (key === 'back') ui.sel.dial = n.slice(0, -1);
+  else if (key === 'call') {
+    const s = loadState();
+    if (!n || !s || !data || !canAct(s)) return;
+    ui.sel.dial = '';
+    closeWindow('电话');
+    await queueAction(`用${phoneName() ?? '电话'}拨号：${n}`);
+    return;
+  } else if (/^[0-9*#]$/.test(key) && n.length < 16) ui.sel.dial = n + key;
+  drawWindow('电话');
 }
 
 /** What the opening page in the first message uses: the rules for making a character, and making it. */
@@ -261,7 +321,7 @@ function lendOpening() {
   g.initializeGlobal?.('骇夜开局', {
     roles: () => data?.roles,
     started: () => { const s = loadState(); return !!s && s.phase !== 'creation'; },
-    /** Makes the character. Not recorded on a message: the opening message is deleted right after. */
+    /** Makes the character. Not recorded on a message: the first message stays the story's opening and is never written again. */
     async create(p: PlayerProfile): Promise<string | undefined> {
       if (!data) return '资料还在载入，稍等再点。';
       const s = loadState() ?? emptyState();
@@ -287,10 +347,21 @@ $(async () => {
   draw(true);
   const ev = g.tavern_events;
   const undoSend = catchSend();
+  // the tool calls as quiet lines; in SillyTavern a reply's steps shown as one message
+  const undoChat = setupChat();
   g.eventOn(CHANGED, () => draw());
-  g.eventOn(ev.GENERATION_STARTED, () => { busy = true; });
-  for (const name of [ev.GENERATION_ENDED, ev.GENERATION_STOPPED]) g.eventOn(name, () => { busy = false; draw(true); });
-  for (const name of [ev.MESSAGE_SWIPED, ev.MESSAGE_DELETED, ev.MESSAGE_RECEIVED, ev.CHAT_CHANGED]) if (name) g.eventOn(name, () => setTimeout(() => draw(), 200));
+  // a quiet generation (an extension's, in the background) has no end event and changes nothing shown
+  // the state as the reply began; the action list went out with the message (it is emptied as it is sent)
+  const freeze = () => { frozen = loadState(); if (frozen) frozen.queue = []; };
+  g.eventOn(ev.GENERATION_STARTED, (type?: string, _options?: unknown, dryRun?: boolean) => {
+    // SillyTavern starts each step of a reply again after its tool calls: the screen stays as the reply began
+    if (type === 'quiet' || dryRun || busy) return;
+    freeze();
+    busy = true;
+  });
+  // SillyTavern: a regenerate deletes the old reply as it starts, and the engine undoes that reply's changes
+  g.eventOn(REVERTED, () => { if (busy) freeze(); draw(); });
+  for (const name of [ev.GENERATION_ENDED, ev.GENERATION_STOPPED]) g.eventOn(name, () => { busy = false; frozen = undefined; draw(true); });  for (const name of [ev.MESSAGE_SWIPED, ev.MESSAGE_DELETED, ev.MESSAGE_RECEIVED, ev.CHAT_CHANGED]) if (name) g.eventOn(name, () => setTimeout(() => draw(), 200));
   if (ev.CHAT_CHANGED) g.eventOn(ev.CHAT_CHANGED, () => { closeAllWindows(); ui.sel = {}; ui.fresh.clear(); before = undefined; });
   if (ev.WORLDINFO_UPDATED) g.eventOn(ev.WORLDINFO_UPDATED, async () => { reloadData(); try { data = await gameData(); draw(true); } catch { /* keep the old data */ } });
   // what no event reports: a rollback of tool changes, variables edited by hand
@@ -299,6 +370,7 @@ $(async () => {
   window.addEventListener('pagehide', () => {
     clearInterval(timer);
     undoSend();
+    undoChat();
     $(win().document).off('.hy');
     $(win()).off('.hy');
     $('#hy-hud,#hy-actions,.hy-win,#hy-settle,#hy-dead,#hy-ui-style').remove();
