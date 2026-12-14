@@ -1524,7 +1524,8 @@ app.post('/api/characters', async c => {
     const form = await c.req.parseBody();
     character = JSON.parse(String(form.character ?? '{}'));
     const file = form.avatar;
-    if (file && typeof file !== 'string') image = Buffer.from(await file.arrayBuffer());
+    // a picture that is no PNG becomes one; one that can't be read leaves ST's default (writeCharacterData)
+    if (file && typeof file !== 'string') image = await avatarPng(Buffer.from(await file.arrayBuffer())).catch(() => undefined);
   } else {
     character = await c.req.json<Character>();
   }
@@ -1813,7 +1814,10 @@ app.put('/api/characters/:avatar/image', async c => {
   const form = await c.req.parseBody();
   const file = form.file;
   if (!file || typeof file === 'string') return c.json({ error: 'no file' }, 400);
-  await library.replaceCharacterImage(c.req.param('avatar'), Buffer.from(await file.arrayBuffer()));
+  // any picture (JPEG, WebP…) is the card's PNG, as ST's edit-avatar makes it
+  const image = await avatarPng(Buffer.from(await file.arrayBuffer())).catch(() => null);
+  if (!image) return c.json({ error: 'not an image' }, 400);
+  await library.replaceCharacterImage(c.req.param('avatar'), image);
   return c.json({ ok: true });
 });
 

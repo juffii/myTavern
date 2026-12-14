@@ -592,12 +592,17 @@ function CharacterEditor({ avatar }: { avatar: string }) {
     void refreshSession();
   };
   const preview = newAvatar ? URL.createObjectURL(newAvatar) : creating ? '/img/ai4.png' : api.avatarUrl(avatar);
-  const pickAvatar = async (f: File | undefined) => {
+  const pickAvatar = async (input: HTMLInputElement) => {
+    const f = input.files?.[0];
+    // the same file can be picked again
+    input.value = '';
     if (!f) return;
     if (creating) return setNewAvatar(f);
-    await api.replaceCharacterImage(avatar, f);
-    const img = document.querySelector<HTMLImageElement>('#avatar_load_preview');
-    if (img) img.src = `${api.avatarUrl(avatar)}&t=${Date.now()}`;
+    try {
+      await api.replaceCharacterImage(avatar, f);
+    } catch (err) {
+      notify('error', (err as Error).message, t('Failed to change avatar'));
+    }
   };
   const create = async () => {
     if (!character.name.trim()) return notify('error', t('Name is required'));
@@ -656,7 +661,8 @@ function CharacterEditor({ avatar }: { avatar: string }) {
     await refreshCharacters();
   };
   const convertToPersona = async () => {
-    const blob = await fetch(api.avatarUrl(avatar, true)).then(r => r.blob());
+    // asked of the server: the image may have changed in the last minutes
+    const blob = await fetch(api.avatarUrl(avatar, true), { cache: 'no-cache' }).then(r => r.blob());
     await createPersona(character.name, { avatar: blob, description: d.description });
     notify('success', t('You can now pick ${0} as a persona in the Persona Management menu.').replace('${0}', character.name), t('Persona Created'));
   };
@@ -704,7 +710,7 @@ function CharacterEditor({ avatar }: { avatar: string }) {
             <div id="avatar_div" className="avatar_div buttons_block alignitemsflexstart justifySpaceBetween flexnowrap">
               <label id="avatar_div_div" className="add_avatar avatar" title={t('Click to select a new avatar for this character')}>
                 <img id="avatar_load_preview" src={preview} alt="avatar" />
-                <input hidden type="file" ref={avatarRef} accept="image/*" onChange={e => void pickAvatar(e.target.files?.[0])} />
+                <input hidden type="file" ref={avatarRef} accept="image/*" onChange={e => void pickAvatar(e.target)} />
               </label>
               <div className="flex-container" id="avatar_controls">
                 <div className="form_create_bottom_buttons_block buttons_block">

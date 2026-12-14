@@ -5,7 +5,7 @@ import { compressRequest } from './st/request-compression';
 import type { RequestCompression } from '@core/st/settings-wire';
 // before the first request: a session ended on the server sends the page to the login page (account.ts)
 import type { Account } from './account';
-import './account';
+import { userKey } from './account';
 import type { LLMRequest, LLMStreamEvent, ConnectionProfile } from '@core/llm/types';
 import type { QuickReplySet } from '@core/quick-reply';
 import type { ChatGroup } from '@core/st/types';
@@ -521,7 +521,30 @@ export function trackWrites(fn: WriteTracker | null): void {
  * (st/data.ts otherPageWrote). The server passes it on (st/live.ts).
  */
 export function onOtherPageWrite(fn: (write: ResourceWrite) => void): void {
-  onLiveWrite(w => { forgetDoc(w); fn(w); });
+  onLiveWrite(w => {
+    forgetDoc(w);
+    if (w.type === 'image' && w.kind === 'character') void reloadImage(api.avatarUrl(w.name));
+    fn(w);
+  });
+}
+
+/** public/sw.js IMAGES */
+const IMAGES = 'mytavern-images-v1';
+/**
+ * A picture replaced under its URL, shown anew (ST read_avatar_load): the worker's copies go, the browser's is
+ * fetched again, and each image on the page that shows it loads it again under a new stamp.
+ */
+async function reloadImage(url: string): Promise<void> {
+  const abs = new URL(url, location.href).href;
+  // the URL itself, or with more after it (`&full=1`, a stamp), not another file's that begins the same
+  const shows = (src: string) => src === abs || src.startsWith(`${abs}&`);
+  const cache = typeof caches === 'undefined' ? null : await caches.open(userKey(IMAGES)).catch(() => null);
+  for (const key of (await cache?.keys().catch(() => null)) ?? []) if (shows(key.url)) await cache!.delete(key).catch(() => {});
+  await fetch(url, { cache: 'reload' }).catch(() => {});
+  const stamp = Date.now();
+  for (const img of Array.from(document.images)) {
+    if (shows(img.src)) img.src = `${img.src.replace(/&t=\d+$/, '')}&t=${stamp}`;
+  }
 }
 const tellOtherPages = (w: ResourceWrite) => void post('/api/live/write', { write: w }).catch(() => {});
 const tracked = <A extends unknown[], T>(write: (first: NoInfer<A>[0]) => ResourceWrite, fn: (...args: A) => Promise<T>) =>
@@ -668,10 +691,12 @@ export const api = {
   }),
   duplicateCharacter: tracked(() => ({ type: 'create', kind: 'character' }), (avatar: string) => fetch(`/api/characters/${enc(avatar)}/duplicate`, { method: 'POST' }).then(r => json<{ avatar: string }>(r))),
   renameCharacter: tracked(avatar => ({ type: 'rename', kind: 'character', name: avatar }), (avatar: string, name: string, chats: boolean = false) => afterSaves(avatar, () => post(`/api/characters/${enc(avatar)}/rename`, { name, chats }).then(r => json<{ avatar: string; settings: AppSettings }>(r)))),
-  replaceCharacterImage: tracked(avatar => ({ type: 'image', kind: 'character', name: avatar }), (avatar: string, file: Blob) => {
+  replaceCharacterImage: tracked(avatar => ({ type: 'image', kind: 'character', name: avatar }), async (avatar: string, file: Blob) => {
     const form = new FormData();
     form.append('file', file, 'avatar.png');
-    return fetch(`/api/characters/${enc(avatar)}/image`, { method: 'PUT', body: form }).then(r => json<{ ok: true }>(r));
+    const done = await fetch(`/api/characters/${enc(avatar)}/image`, { method: 'PUT', body: form }).then(r => json<{ ok: true }>(r));
+    await reloadImage(api.avatarUrl(avatar));
+    return done;
   }),
   deleteCharacter: tracked(avatar => ({ type: 'delete', kind: 'character', name: avatar }), (avatar: string, deleteChats: boolean) => afterSaves(avatar, () => fetch(`/api/characters/${enc(avatar)}?chats=${deleteChats ? 1 : 0}`, { method: 'DELETE' }).then(r => json<{ ok: true }>(r)))),
   avatarUrl: (avatar: string, full = false) => `/thumbnail?type=avatar&file=${enc(avatar)}${full ? '&full=1' : ''}`,
