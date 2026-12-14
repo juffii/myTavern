@@ -294,7 +294,12 @@ function itemCard(ui: Ui, e: Engine, s: GameState, id: string): string {
   const carried = !!held, here = e.where() ?? '', seen = !carried && e.seesItem(id, here), play = canAct(s);
   const looked = carried || (s.looked ?? []).includes(`物:${id}`);
   const title = head(id, esc(spotOf(e, id)));
-  if (!looked) return `${title}<div class="hy-dim">还没查看过。</div>${seen && play ? acts(A(`查看${id}`, '查看', 'hy-p')) : ''}`;
+  if (!looked) {
+    // seen in another room: go there first, then look, as a thing's card does
+    const at = carried ? undefined : e.itemAt(id), there = !seen && !!at && e.seesItem(id, at.place);
+    return `${title}<div class="hy-dim">还没查看过。</div>${!play ? '' : seen ? acts(A(`查看${id}`, '查看', 'hy-p'))
+      : there ? `${acts(A(`查看${id}`, '查看', '', at!.place))}<div class="hy-hint">先去${esc(at!.place)}，到了再看：两步一起排进行动列表。</div>` : ''}`;
+  }
   const people = near(e, s).filter(x => s.people[x].alive);
   const use = ui.sel.picker === `use:${id}`, give = ui.sel.picker === `giveitem:${id}`;
   const buttons = play ? [
