@@ -68,7 +68,7 @@ async function runWorld(store: Store, data: GameData, e: Engine, from: number, l
   if (!e.waiting && (s.time <= from || !worldHas(e))) return false;
   // said on the call's line while the world runs, for the player to see: nothing of what the call did, nor of how
   // long the world runs (after a death, how long the others last)
-  host?.status?.('世界代理在推进不在玩家眼前的人……');
+  host?.status?.('世界代理在推进……');
   const count = (text: string) => (store.count ? store.count(text).catch(() => roughly(text)) : Promise.resolve(roughly(text)));
   const { at: limit, after } = store.compress?.() ?? { at: 0, after: 0 };
 

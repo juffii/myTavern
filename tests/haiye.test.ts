@@ -1402,7 +1402,7 @@ describe('the world', () => {
     expect(said).toEqual([]);
     await w.update({ minutes: 2 }, host);
     expect(said).toHaveLength(1);
-    expect(said[0]).toBe('世界代理在推进不在玩家眼前的人……｜问过0次'); // said before the world is asked, without the result
+    expect(said[0]).toBe('世界代理在推进……｜问过0次'); // said before the world is asked, without the result
     // after a death, the same words: nothing of how long it runs
     said.length = 0;
     await w.update({ people: [{ id: '你', alive: false }] }, host);
