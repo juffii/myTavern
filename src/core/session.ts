@@ -680,16 +680,18 @@ export class ChatSession {
   }
 
   /**
-   * Which stored reasoning the history sends back natively: every reply's signed thinking where the API signs
-   * it (Claude, OpenRouter's reasoning_details), and ST's signature sources.
+   * Which stored reasoning the history sends back natively: every reply's (not only the current turn's, as ST
+   * does), as the API takes it: the thinking's text, or only the signed thinking where the API signs it
+   * (Claude, OpenRouter's reasoning_details, Gemini's thought signatures). The adapters leave out what an API
+   * does not read.
    */
   private get replayReasoning(): AssembleInput['replayReasoning'] {
     const source = this.completionSource;
-    const signed = source === 'claude' || source === 'openrouter';
+    const gemini = source === 'makersuite' || source === 'vertexai';
     return {
-      all: signed,
-      signedOnly: signed,
-      signatures: source === 'makersuite' || source === 'vertexai' || (source === 'openrouter' && /google\/gemini/i.test(this.config.model)),
+      all: true,
+      signedOnly: source === 'claude' || source === 'openrouter' || gemini,
+      signatures: gemini || (source === 'openrouter' && /google\/gemini/i.test(this.config.model)),
     };
   }
 

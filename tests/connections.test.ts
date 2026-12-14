@@ -234,7 +234,7 @@ describe('custom request processing', () => {
     expect(ask('claude-opus-5-5', { tools, tool_choice: 'required' })).not.toHaveProperty('tool_choice');
     expect(ask('claude-sonnet-4-5', { tools, tool_choice: 'required' }).tool_choice).toEqual({ type: 'any' });
   });
-  it('sends the current turn’s tool-call reasoning back (ST Since Last User Message)', () => {
+  it('sends every reply’s thinking back; a tool call of the current turn without its own borrows the reply’s (ST)', () => {
     const turn = (reasoning?: string): LLMMessage => ({ role: 'assistant', content: '', reasoning, tool_calls: [{ id: 't', name: 'x', arguments: '{}' }] });
     const messages: LLMMessage[] = [
       { role: 'user', content: 'Old' }, turn('old thought'), { role: 'tool', content: 'r', tool_call_id: 't' },
@@ -242,8 +242,8 @@ describe('custom request processing', () => {
       { role: 'assistant', content: 'Looking', reasoning: 'text thought' }, turn(), { role: 'tool', content: 'r', tool_call_id: 't' },
     ];
     const sent = buildOpenAIBody(custom, { messages }).messages as any[];
-    expect(sent.filter(m => m.tool_calls).map(m => m.reasoning_content)).toEqual([undefined, 'text thought']);
-    expect(sent.filter(m => m.role === 'assistant' && !m.tool_calls).map(m => m.reasoning_content)).toEqual([undefined, undefined]);
+    expect(sent.filter(m => m.tool_calls).map(m => m.reasoning_content)).toEqual(['old thought', 'text thought']);
+    expect(sent.filter(m => m.role === 'assistant' && !m.tool_calls).map(m => m.reasoning_content)).toEqual(['answer thought', 'text thought']);
   });
   it('sends every reply’s signed thinking back, and none on the retry', () => {
     const claude: ConnectionProfile = { id: 'c', name: 'C', provider: 'anthropic', source: 'claude', baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5' };
@@ -284,10 +284,11 @@ describe('custom request processing', () => {
     const body = (profile: ConnectionProfile, extra: Partial<LLMRequest> = {}, list = messages): any => buildOpenAIBody(profile, { messages: list, tools, ...extra });
     const assistant = (b: any) => b.messages.filter((m: any) => m.role === 'assistant');
 
-    it('goes as reasoning_content, the current turn’s only, on most services (SiliconFlow’s GLM among them)', () => {
-      for (const url of ['https://api.siliconflow.cn/v1', 'https://open.bigmodel.cn/api/paas/v4', 'https://api.minimax.io/v1', 'https://fixture.test/v1']) {
-        expect(assistant(body(at(url))).map((m: any) => m.reasoning_content)).toEqual([undefined, undefined, 'new']);
+    it('goes as reasoning_content, every turn’s, on most services (SiliconFlow’s GLM among them); not to OpenAI’s own API', () => {
+      for (const url of ['https://api.siliconflow.cn/v1', 'https://open.bigmodel.cn/api/paas/v4', 'https://api.minimax.io/v1', 'https://fixture.test/v1', 'https://api.moonshot.ai/v1']) {
+        expect(assistant(body(at(url))).map((m: any) => m.reasoning_content)).toEqual(['old', 'answer', 'new']);
       }
+      expect(assistant(body(at('https://api.openai.com/v1'))).some((m: any) => 'reasoning_content' in m)).toBe(false);
     });
     it('goes as `reasoning` on Groq, as a thinking chunk on Mistral, not at all on xAI', () => {
       expect(assistant(body(at('https://api.groq.com/openai/v1'))).at(-1)).toMatchObject({ reasoning: 'new' });
@@ -297,13 +298,13 @@ describe('custom request processing', () => {
       expect(mistral).not.toHaveProperty('reasoning_content');
       expect(assistant(body(at('https://api.x.ai/v1'))).at(-1)).not.toHaveProperty('reasoning_content');
     });
-    it('goes back from every turn on DeepSeek and Kimi K3, and a tool call without thinking gets an empty field (ST)', () => {
+    it('on DeepSeek and Kimi K3, a tool call without thinking gets an empty field (ST)', () => {
       const lost: LLMMessage[] = [{ role: 'user', content: 'Old' }, { role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', content: 'r', tool_call_id: 't' }, { role: 'user', content: 'New' }];
       for (const profile of [at('https://api.deepseek.com/v1', 'deepseek-v4'), at('https://api.moonshot.ai/v1', 'kimi-k3.1-pro')]) {
         expect(assistant(body(profile)).map((m: any) => m.reasoning_content)).toEqual(['old', 'answer', 'new']);
         expect(assistant(body(profile, {}, lost))[0].reasoning_content).toBe('');
       }
-      expect(assistant(body(at('https://api.moonshot.ai/v1', 'kimi-k2.6'))).map((m: any) => m.reasoning_content)).toEqual([undefined, undefined, 'new']);
+      expect(assistant(body(at('https://api.moonshot.ai/v1', 'kimi-k2.6'), {}, lost))[0]).not.toHaveProperty('reasoning_content');
     });
     it('asks Qwen to read it, on the models that can', () => {
       const dashscope = 'https://dashscope.aliyuncs.com/compatible-mode/v1';

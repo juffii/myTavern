@@ -124,11 +124,11 @@ function audioPart(part: Record<string, any>): Record<string, any> {
 
 /**
  * A reply's thinking text as its service takes it back: most read `reasoning_content`; Groq's field is
- * `reasoning`, Mistral's a thinking chunk in the content. Gemini goes by its signatures alone, and xAI's
- * Chat Completions have no field for it (its reasoning is in the Responses API only).
+ * `reasoning`, Mistral's a thinking chunk in the content. Gemini goes by its signatures alone, and the Chat
+ * Completions of xAI and OpenAI have no field for it (their reasoning is in the Responses API only).
  */
 function putReasoning(out: Record<string, unknown>, service: string, reasoning: string): void {
-  if (service === 'google' || service === 'xai') return;
+  if (service === 'google' || service === 'xai' || service === 'openai') return;
   if (service === 'groq') out.reasoning = reasoning;
   else if (service === 'mistral') {
     const content = out.content as string | Array<Record<string, any>>;
@@ -137,9 +137,9 @@ function putReasoning(out: Record<string, unknown>, service: string, reasoning: 
 }
 
 /**
- * Services that read the thinking of every earlier turn in a request with tools, and want the field on
- * each tool call: DeepSeek (400 without it), Kimi K2.7 and K3. K2.6 and the rest forget earlier turns' by themselves.
- * OpenCode Go passes these models' `reasoning_content` through, so the same models get it there.
+ * Services that want the thinking field on each tool call of a request with tools, empty when a turn's thinking
+ * is gone: DeepSeek (400 without it), Kimi K2.7 and K3. OpenCode Go passes these models' `reasoning_content`
+ * through, so the same models get it there.
  */
 const keepsAllThinking = (service: string, model: string) => service === 'deepseek' || (service === 'moonshot' && /kimi-k(?:3|2\.7)/i.test(model))
   || (service === 'opencode-go' && /^deepseek-|kimi-k(?:3|2\.7)/i.test(model));
@@ -178,9 +178,10 @@ function borrowedReasoning(req: LLMRequest, i: number): string {
 }
 
 /**
- * Which thinking goes back, by what each API reads: signed reasoning_details (OpenRouter: Claude, Gemini, …)
- * for every reply, as the APIs that sign it ask; every turn's text where the service reads all of it with
- * tools (keepsAllThinking); otherwise the text of the current turn's tool calls, the ones that need it.
+ * Which thinking goes back: every reply's that the request carries (the history gives each reply's own, not
+ * only the current turn's), as each API reads it: signed reasoning_details (OpenRouter: Claude, Gemini, …),
+ * else the text as putReasoning puts it. A tool call of the current turn without thinking of its own borrows
+ * the reply's (ST); on the services that want the field (keepsAllThinking), any other goes with an empty one.
  * stripThinking: no reasoning_details, the retry after the API refused a signed one.
  */
 export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest, opts: { stripThinking?: boolean } = {}): Record<string, unknown> {
@@ -199,7 +200,6 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest, opt
   const shortTail = long === 'openrouter-anthropic' && (firstShort !== undefined || !!req.messages.at(-1)?.cacheShort);
   const controlAt = (i: number) => (firstShort !== undefined && i >= firstShort ? { type: 'ephemeral' } : cacheControl);
   const keepsAll = keepsAllThinking(service, model);
-  const replayAll = keepsAll && !!req.tools?.length;
   const lastUser = req.messages.findLastIndex(m => m.role === 'user');
   const detailsOf = (m: LLMMessage) => (opts.stripThinking ? undefined : reasoningDetails(m.reasoningSignature));
   const toolPictures = TOOL_PICTURES.has(service);
@@ -217,17 +217,17 @@ export function buildOpenAIBody(profile: ConnectionProfile, req: LLMRequest, opt
       // reasoning_details (Claude rejects a tool turn without its thinking), the others as putReasoning says
       const details = detailsOf(m);
       if (details) out.reasoning_details = details;
-      else if (i > lastUser || replayAll) {
-        const reasoning = m.reasoning || borrowedReasoning(req, i);
+      else {
+        const reasoning = m.reasoning || (i > lastUser ? borrowedReasoning(req, i) : '');
         if (reasoning) putReasoning(out, service, reasoning);
       }
       // ST addReasoningContentToToolCalls: a turn whose thinking is gone goes with an empty one
       if (keepsAll && !out.reasoning_content) out.reasoning_content = '';
     } else if (m.role === 'assistant') {
-      // a reply's signed reasoning; its text where the service reads every turn's
+      // a reply's signed reasoning, else its text
       const details = detailsOf(m);
       if (details) out.reasoning_details = details;
-      else if (replayAll && m.reasoning) putReasoning(out, service, m.reasoning);
+      else if (m.reasoning) putReasoning(out, service, m.reasoning);
     }
     if (m.role === 'tool') out.tool_call_id = m.tool_call_id;
     return out;

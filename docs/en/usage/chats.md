@@ -47,7 +47,7 @@ The **Message Actions** button next to the pencil reveals more actions: **Exclud
 
 To delete several messages at once, choose **Delete messages** in the options menu and click a message: it and every message after it are selected. Click **Delete** to confirm or **Cancel** to leave.
 
-Reasoning returned by the model is shown in a collapsible block above the message text and can be edited, copied or removed on its own.
+Reasoning returned by the model is shown in a collapsible block above the message text and can be edited, copied or removed on its own. Every later request sends each reply's reasoning back to the model that wrote it, in the form its API takes: most APIs take the text; Claude, models through OpenRouter and Gemini take only the reasoning they signed; the Chat Completions of OpenAI and xAI take none. After switching models, the reasoning an earlier model wrote is no longer sent.
 
 ## Branches and checkpoints
 

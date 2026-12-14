@@ -377,7 +377,7 @@ describe('reasoning in prompts', () => {
     expect(all).toContain('Greeting');
   });
 
-  it('sends earlier replies\' own reasoning natively only for All Messages, signatures to the model that made them', () => {
+  it('sends earlier replies\' own reasoning natively with All Messages, the same model\'s only; signatures to the model that made them', () => {
     const signed: ChatMessage[] = [
       { name: 'Bob', is_user: false, mes: 'Greeting', extra: { reasoning: 'first thought', reasoning_signature: 'sig1', model: 'm' } },
       { name: 'Alice', is_user: true, mes: 'hello' },
@@ -389,10 +389,11 @@ describe('reasoning in prompts', () => {
       .map(m => [m.content, m.reasoning, m.reasoningSignature]);
     expect(replies({})).toEqual([['Greeting', undefined, undefined], ['Reply', undefined, undefined]]);
     expect(replies({ replayReasoning: { signatures: true } })).toEqual([['Greeting', undefined, 'sig1'], ['Reply', undefined, undefined]]);
-    expect(replies({ replayReasoning: { all: true } })).toEqual([['Greeting', 'first thought', 'sig1'], ['Reply', 'second thought', undefined]]);
+    // another model's thinking is not this one's
+    expect(replies({ replayReasoning: { all: true } })).toEqual([['Greeting', 'first thought', 'sig1'], ['Reply', undefined, undefined]]);
     // Add to Prompts leaves out what goes natively: on Claude only signed thinking does
     expect(replies({ replayReasoning: { all: true, signedOnly: true }, promptReasoning: { ...template, maxAdditions: 2 } }))
-      .toEqual([['Greeting', 'first thought', 'sig1'], ['<think>second thought</think>\nReply', 'second thought', undefined]]);
+      .toEqual([['Greeting', 'first thought', 'sig1'], ['<think>second thought</think>\nReply', undefined, undefined]]);
   });
 });
 

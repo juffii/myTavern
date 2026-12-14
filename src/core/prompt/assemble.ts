@@ -299,14 +299,15 @@ export function assemble(input: AssembleInput): AssembleResult {
   };
   const unitOf = new Map(depths.units.flatMap((unit, u) => unit.map(i => [i, u] as const)));
   const core = depths.units.flat().map(i => ({ m: chat[i], i }));
-  // Stored reasoning goes back natively for the current turn (tool steps after the latest user message);
-  // earlier replies' where the API signs its thinking. Signatures only to the model and API that made them.
+  // Stored reasoning goes back natively for the current turn (tool steps after the latest user message), and
+  // with `all` for earlier replies too, those the same model wrote: another model's thinking is not this one's.
+  // Signatures only to the model and API that made them.
   const replay = input.replayReasoning ?? {};
   const lastUser = chat.findLastIndex(m => m.is_user && !m.is_system);
   const otherModel = (m: ChatMessage) => !!((input.model && m.extra?.model && m.extra.model !== input.model) || (input.api && m.extra?.api && m.extra.api !== input.api));
   const storedReasoning = (m: ChatMessage) => (typeof m.extra?.reasoning === 'string' && m.extra.reasoning ? m.extra.reasoning : undefined);
   const signatureOf = (m: ChatMessage) => (!otherModel(m) && typeof m.extra?.reasoning_signature === 'string' && m.extra.reasoning_signature ? m.extra.reasoning_signature : undefined);
-  const sentNatively = (m: ChatMessage) => !!replay.all && !!storedReasoning(m) && (!replay.signedOnly || !!signatureOf(m));
+  const sentNatively = (m: ChatMessage) => !!replay.all && !otherModel(m) && !!storedReasoning(m) && (!replay.signedOnly || !!signatureOf(m));
   // ST PromptReasoning: from the newest message back, the stored reasoning goes before the text in the
   // reasoning template, for at most max_additions messages; a continued message always takes its own.
   // A continued reply with no text yet would continue the reasoning itself, which is not supported.
@@ -341,7 +342,8 @@ export function assemble(input: AssembleInput): AssembleResult {
     const content = ((reasoningPrefix.get(i) ?? '') + (fileTexts.length ? `${fileTexts.join('\n\n')}\n\n${regexed}` : regexed)).replace(/\r/g, '');
     const role: Role = m.is_user ? 'user' : m.extra?.type === 'narrator' ? 'system' : 'assistant';
     const toolMessages = toolHistory(m);
-    if (otherModel(m)) for (const block of toolMessages) delete block.reasoningSignature;
+    // another model's: no signatures, and before the current turn, no thinking
+    if (otherModel(m)) for (const block of toolMessages) { delete block.reasoningSignature; if (i <= lastUser) delete block.reasoning; }
     const signature = replay.all || replay.signatures ? signatureOf(m) : undefined;
     return {
       toolMessages,
@@ -354,7 +356,7 @@ export function assemble(input: AssembleInput): AssembleResult {
       depth: regexDepth,
       unit,
       isUser: !!m.is_user,
-      reasoning: replay.all || i > lastUser ? storedReasoning(m) : undefined,
+      reasoning: i > lastUser || (replay.all && !otherModel(m)) ? storedReasoning(m) : undefined,
       ...(signature ? { reasoningSignature: signature } : {}),
       toolSteps: m.extra?.agent?.steps,
       injectedLore: m.extra?.agent?.injected,
