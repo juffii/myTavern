@@ -141,6 +141,17 @@ function wrap(text: string, font: number, w: number, n: number): string[] {
   }
   return line ? [...lines, line] : lines;
 }
+/** The same, with its lines as even as they go: as narrow as it can be without taking another line or cutting. */
+function wrapEven(text: string, font: number, w: number, n: number): string[] {
+  let lines = wrap(text, font, w, n);
+  if (lines.length < 2 || lines[lines.length - 1].endsWith('…')) return lines;
+  for (let w2 = w - 4; w2 > font * 2; w2 -= 4) {
+    const again = wrap(text, font, w2, n);
+    if (again.length !== lines.length || again[again.length - 1].endsWith('…')) break;
+    lines = again;
+  }
+  return lines;
+}
 
 /** A rectangle by its corners [x0, y0, x1, y1]. */
 type Rc = [number, number, number, number];
@@ -171,20 +182,20 @@ function placeLabel(text: string, font: number, t: Rc, sides: Side[], bounds: Rc
   return placeBox(textWidth(text, font) + 4, font + 3, t, sides, bounds, taken, avoid);
 }
 /**
- * Where a box of w × h goes anywhere in bounds: the clearest spot, nearest `near` among the clear ones. Covering
- * what is taken costs most, then a mark.
+ * Where a box of w × h goes anywhere in bounds, and what it costs there: the spot where it covers least, by what
+ * covering each thing costs (`weighed`: the boxes and their cost per pixel), nearest `near` among equals.
  */
-function placeFree(w: number, h: number, near: [number, number], bounds: Rc, taken: Rc[], avoid: Rc[]): Rc {
+function placeFree(w: number, h: number, near: [number, number], bounds: Rc, weighed: Array<[Rc[], number]>): { box: Rc; cost: number } {
   const x0 = bounds[0] + w / 2, x1 = Math.max(x0, bounds[2] - w / 2), y0 = bounds[1] + h / 2, y1 = Math.max(y0, bounds[3] - h / 2);
-  let best = around(Math.max(x0, Math.min(x1, near[0])), Math.max(y0, Math.min(y1, near[1])), w, h), score = Infinity;
+  let box = around(Math.max(x0, Math.min(x1, near[0])), Math.max(y0, Math.min(y1, near[1])), w, h), cost = Infinity;
   for (let y = y0; y <= y1 + EPS; y += 5) {
     for (let x = x0; x <= x1 + EPS; x += 5) {
       const b = around(x, y, w, h);
-      const sc = taken.reduce((a, r) => a + overlap(b, r), 0) * 6 + avoid.reduce((a, r) => a + overlap(b, r), 0) * 3 + Math.hypot(x - near[0], y - near[1]) * 0.6;
-      if (sc < score) { score = sc; best = b; }
+      const sc = weighed.reduce((a, [rs, k]) => a + rs.reduce((t, r) => t + overlap(b, r), 0) * k, 0) + Math.hypot(x - near[0], y - near[1]) * 0.6;
+      if (sc < cost) { cost = sc; box = b; }
     }
   }
-  return best;
+  return { box, cost };
 }
 /** Where a box of w × h goes by what it belongs to (t), the same way as a label. */
 function placeBox(w: number, h: number, t: Rc, sides: Side[], bounds: Rc, taken: Rc[], avoid: Rc[]): Rc {
@@ -657,23 +668,32 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
   const sel = sb ? `<rect class="hy-sel" x="${r1(sb[0] - 3)}" y="${r1(sb[1] - 3)}" width="${r1(sb[2] - sb[0] + 6)}" height="${r1(sb[3] - sb[1] + 6)}" rx="3"/>` : '';
 
   // what the player hears, as ripples in the room it comes from, with what it is but not who: small and faint, in
-  // that room, in the clear spot nearest the ripple, in a few short lines (three at most)
-  const ripples: string[] = [];
+  // that room, in the clear spot nearest the ripple (off the names, and the people and the dots most of all; over
+  // furniture if it must), in a few short lines (four, or five in a narrow gap), written over everything else
+  const ripples: string[] = [], heardWords: string[] = [];
+  const dotsAndPeople = marksPx.filter(r => !furnPx.includes(r));
   const heard = new Map<string, string[]>();
   for (const h of e.heard()) if (pos.has(h.place)) heard.set(h.place, [...(heard.get(h.place) ?? []), h.text]);
   const SF = 9.5, lineH = SF + 2.5;
   for (const [pid, texts] of heard) {
     const [x, y, x2, y2] = roomPx(pid), w = x2 - x, h = y2 - y;
     const cx = x + w / 2, cy = y + h * 0.5, r = Math.max(5, Math.min(w, h) * 0.24);
-    let words = '';
     if (!mini) {
-      const room = inner(pid), lines = wrap(texts.join('、'), SF * 1.05, Math.min(room[2] - room[0] - 6, 128), 3);
-      const bw = Math.max(...lines.map(l => textWidth(l, SF * 1.05))) + 4, bh = lines.length * lineH + 2;
-      const b = placeFree(bw, bh, [cx, cy + r + bh / 2 + 2], room, taken, marksPx);
+      // as wide as fits best: a narrower block, in more lines, finds a gap a wide one does not
+      const room = inner(pid), text = texts.join('、');
+      let best: { box: Rc; cost: number; lines: string[] } | undefined;
+      for (const width of [128, 104, 84, 64]) {
+        const lines = wrapEven(text, SF * 1.05, Math.min(room[2] - room[0] - 6, width), width < 80 ? 5 : 4);
+        const bw = Math.max(...lines.map(l => textWidth(l, SF * 1.05))) + 4, bh = lines.length * lineH + 2;
+        const at = placeFree(bw, bh, [cx, cy + r + bh / 2 + 2], room, [[taken, 6], [dotsAndPeople, 12], [furnPx, 1]]);
+        const cost = at.cost + lines.length * 15;
+        if (!best || cost < best.cost) best = { ...at, cost, lines };
+      }
+      const { box: b, lines } = best!;
       taken.push(b);
-      words = `<text>${lines.map((l, i) => `<tspan x="${r1((b[0] + b[2]) / 2)}" y="${r1(b[1] + 1 + lineH * (i + 0.5))}">${esc(l)}</tspan>`).join('')}</text>`;
+      heardWords.push(`<g class="hy-sound"><text>${lines.map((l, i) => `<tspan x="${r1((b[0] + b[2]) / 2)}" y="${r1(b[1] + 1 + lineH * (i + 0.5))}">${esc(l)}</tspan>`).join('')}</text></g>`);
     }
-    ripples.push(`<g class="hy-sound"><title>听到：${esc(texts.join('、'))}</title>${[0, 1, 2].map(i => `<circle cx="${r1(cx)}" cy="${r1(cy)}" r="${r1(r)}" style="animation-delay:${(i * 0.8).toFixed(1)}s"/>`).join('')}${words}</g>`);
+    ripples.push(`<g class="hy-sound"><title>听到：${esc(texts.join('、'))}</title>${[0, 1, 2].map(i => `<circle cx="${r1(cx)}" cy="${r1(cy)}" r="${r1(r)}" style="animation-delay:${(i * 0.8).toFixed(1)}s"/>`).join('')}</g>`);
   }
   const areaLabels = labelled ? drawnAreas.map(a => {
     const bs = a.places.filter(p => pos.has(p.id)).map(p => pos.get(p.id)!);
@@ -698,7 +718,7 @@ function drawRooms(c: Ctx, drawnAreas: Area[], single: boolean): Drawn {
     <g class="hy-furn" filter="url(#hy-sh-${id})">${furn.filter(f => f.startsWith('<g class="hy-fn')).join('')}</g>
     <g class="hy-shade">${shade.join('')}</g>
     <g class="hy-walls">${fogWalls.join('')}${walls.join('')}</g>${furn.filter(f => f.startsWith('<g class="hy-win-m')).join('')}${doors.join('')}
-    ${items.join('')}${ripples.join('')}${tokens.join('')}${labels.join('')}${sel}${marks.join('')}</svg>`;
+    ${items.join('')}${ripples.join('')}${tokens.join('')}${labels.join('')}${heardWords.join('')}${sel}${marks.join('')}</svg>`;
   return { svg, width: W, height: H, floors, floor, style: 'plan', anchors, you };
 }
 
