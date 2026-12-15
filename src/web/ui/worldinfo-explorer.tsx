@@ -7,18 +7,19 @@
  * Folders are the entries' `mytavern.folder` (core/worldinfo/folders.ts). Items are selected with
  * clicks (Ctrl / Shift for several) and the keyboard, moved by dragging them onto a folder or book
  * (Ctrl copies), with cut / copy / paste, or — in the list's own order (the # column) — dragged
- * between entries. Books are loaded when opened or expanded, and saved shortly after each change.
+ * between entries. Books are loaded when opened or expanded, saved shortly after each change, and shown
+ * anew when changed elsewhere (a tool call, a script, another page).
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { debounce, type DebouncedFunc } from 'lodash-es';
+import { debounce, isEqual, type DebouncedFunc } from 'lodash-es';
 import type { WorldBook, WorldEntry } from '@core/st/types';
 import { normalizeWorldBook } from '@core/st/card';
 import { lifecycleOf } from '@core/prompt/lifecycle';
 import { TEXT_TYPES, entryTitle, entryType, extensionOf, imageTypeOfMime, isImageType, setEntryImage, type EntryType } from '@core/worldinfo/file-types';
 import { folderEnd, folderName, folderOf, folderTree, foldersOf, isWithin, normalizeFolder, outermost, parentFolder, rebaseFolder, relocate, setFolder, withFolder, type FolderNode, type TreeItem } from '@core/worldinfo/folders';
 import { st } from '../st/state';
-import { worldNames, loadWorldInfo, saveWorldInfo, createNewWorldInfo, deleteWorldInfo, renameWorldInfo, newWorldEntry, freeUid } from '../st/data';
+import { worldNames, loadWorldInfo, saveWorldInfo, createNewWorldInfo, deleteWorldInfo, renameWorldInfo, newWorldEntry, freeUid, watchWorlds, type WorldWrite } from '../st/data';
 import { callGenericPopup, POPUP_TYPE } from '../st/popup';
 import { download, escapeHtml, getFileText, pickFile } from '../st/util';
 import { t } from '../i18n';
@@ -695,6 +696,19 @@ function Row({ item, ctx }: { item: Item; ctx: RowContext }) {
 const ROW_HEIGHT = 30;
 const PLACE_KEY = 'mytavern:wiSelected';
 
+/**
+ * `mine`, the panel's book with changes not saved yet (made from `base`), over `theirs`, the book as written
+ * elsewhere since: an entry changed, added or removed here keeps that change, every other entry is theirs.
+ */
+function rebase(base: WorldBook, mine: WorldBook, theirs: WorldBook): WorldBook {
+  const entries = { ...theirs.entries };
+  for (const [uid, entry] of Object.entries(mine.entries)) {
+    if (entry !== base.entries[uid] && !isEqual(entry, base.entries[uid])) entries[uid] = entry;
+  }
+  for (const uid of Object.keys(base.entries)) if (!(uid in mine.entries)) delete entries[uid];
+  return { ...theirs, entries };
+}
+
 function storedBook(): string {
   try {
     const v = JSON.parse(localStorage.getItem(userKey(PLACE_KEY)) ?? '""');
@@ -729,6 +743,10 @@ export function WorldExplorer() {
   booksRef.current = books;
   const loading = useRef(new Map<string, Promise<WorldBook>>());
   const savers = useRef(new Map<string, DebouncedFunc<(b: WorldBook) => void>>());
+  // each book as last loaded or sent to be saved: the panel's copy differs from it while a change waits to be saved
+  const based = useRef(new Map<string, WorldBook>());
+  // what the panel sent to be saved, to know its own saves among the changes it hears of
+  const sent = useRef(new WeakSet<object>());
   const loadBook = (name: string): Promise<WorldBook> => {
     const have = booksRef.current[name];
     if (have) return Promise.resolve(have);
@@ -737,6 +755,7 @@ export function WorldExplorer() {
       p = loadWorldInfo(name).then(b => {
         const book = b ? structuredClone(b) : { entries: {} };
         booksRef.current = { ...booksRef.current, [name]: book };
+        based.current.set(name, book);
         setBooks(booksRef.current);
         loading.current.delete(name);
         return book;
@@ -750,13 +769,50 @@ export function WorldExplorer() {
     setBooks(booksRef.current);
     let save = savers.current.get(name);
     if (!save) {
-      save = debounce((b: WorldBook) => void saveWorldInfo(name, b).catch(err => notify('error', (err as Error).message)), 600);
+      save = debounce((b: WorldBook) => {
+        sent.current.add(b);
+        based.current.set(name, b);
+        void saveWorldInfo(name, b).catch(err => notify('error', (err as Error).message));
+      }, 600);
       savers.current.set(name, save);
     }
     save(book);
   };
   const flushAll = () => savers.current.forEach(s => s.flush());
   useEffect(() => () => flushAll(), []);
+  // a book changed elsewhere (a tool call, a script, another page): shown as it now is, with the changes made
+  // here and not saved yet kept on it, so neither the panel's old copy nor those changes overwrite the other
+  useEffect(() => {
+    const follow = async ({ name, saved, book }: WorldWrite) => {
+      if (saved && sent.current.has(saved)) return;
+      // the list of books may have changed
+      rerender(x => x + 1);
+      await loading.current.get(name)?.catch(() => null);
+      if (!booksRef.current[name]) return;
+      // a save in another page: read without the permission check, which would count against the tool call running here
+      const now = worldNames.includes(name) ? (book ?? (await api.world(name).catch(() => null))) : null;
+      const mine = booksRef.current[name];
+      if (!mine) return;
+      if (!now) {
+        if (worldNames.includes(name)) return;
+        // deleted or renamed
+        savers.current.get(name)?.cancel();
+        based.current.delete(name);
+        const { [name]: _gone, ...rest } = booksRef.current;
+        booksRef.current = rest;
+        setBooks(rest);
+        return;
+      }
+      const theirs = structuredClone(now);
+      const base = based.current.get(name);
+      const next = base && mine !== base ? rebase(base, mine, theirs) : theirs;
+      based.current.set(name, theirs);
+      booksRef.current = { ...booksRef.current, [name]: next };
+      setBooks(booksRef.current);
+      if (next !== theirs) savers.current.get(name)?.(next);
+    };
+    return watchWorlds(w => void follow(w).catch(err => console.warn('[myTavern] a changed world book could not be shown', err)));
+  }, []);
   const setEntries = (name: string, entries: WorldEntry[]) => writeBook(name, { ...booksRef.current[name], entries: Object.fromEntries(entries.map(e => [e.uid, e])) });
   // folders made here that have no entries yet, by book
   const [emptyFolders, setEmptyFolders] = useState<Record<string, string[]>>({});
@@ -1164,6 +1220,7 @@ export function WorldExplorer() {
   const refresh = () => {
     flushAll();
     loading.current.clear();
+    based.current.clear();
     booksRef.current = {};
     setBooks({});
     if (bookName) void loadBook(bookName);

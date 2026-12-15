@@ -42,6 +42,31 @@ export function invalidateWorld(name?: string): void {
   else worldCache.clear();
 }
 
+/**
+ * A change to a world book: saved, deleted or renamed in this page, or written in another page
+ * (otherPageWrote). A save in this page has `saved`, the object it was given, and `book`, the book as saved.
+ */
+export interface WorldWrite {
+  name: string;
+  saved?: object;
+  book?: WorldBook;
+}
+const worldWatchers = new Set<(w: WorldWrite) => void>();
+/** Hears of every change to a world book, whoever made it (the World Info panel keeps its own copy of the books it shows). */
+export function watchWorlds(fn: (w: WorldWrite) => void): () => void {
+  worldWatchers.add(fn);
+  return () => void worldWatchers.delete(fn);
+}
+function worldWritten(w: WorldWrite): void {
+  for (const fn of worldWatchers) {
+    try {
+      fn(w);
+    } catch (err) {
+      console.warn('[myTavern] a change to a world book could not be shown', err);
+    }
+  }
+}
+
 /** Entries of a book in display order. */
 export async function worldEntries(name: string): Promise<WorldEntry[]> {
   const w = await loadWorldInfo(name);
@@ -57,6 +82,7 @@ export async function saveWorldInfo(name: string, data: Partial<WorldBook> & { e
   worldCache.set(name, Promise.resolve(book));
   if (!worldNames.includes(name)) setWorldNames([...worldNames, name]);
   refreshSessionBook(name, book);
+  worldWritten({ name, saved: data, book });
   void toSave;
   await eventSource.emit(event_types.WORLDINFO_UPDATED, name, book);
 }
@@ -94,6 +120,7 @@ export async function deleteWorldInfo(name: string): Promise<boolean> {
   setWorldNames(worldNames.filter(n => n !== name));
   const s = st.session;
   if (s) s.books = s.books.filter(b => b.name !== name);
+  worldWritten({ name });
   return true;
 }
 
@@ -101,6 +128,7 @@ export async function renameWorldInfo(from: string, to: string): Promise<string>
   const { name } = await api.renameWorld(from, to);
   worldCache.delete(from);
   setWorldNames(worldNames.map(n => (n === from ? name : n)));
+  worldWritten({ name: from });
   return name;
 }
 
@@ -125,9 +153,12 @@ export async function otherPageWrote(w: ResourceWrite): Promise<boolean> {
     if (w.type !== 'save') {
       invalidateWorld();
       await refreshWorldNames();
+      worldWritten({ name: w.name });
       return false;
     }
     invalidateWorld(w.name);
+    if (!worldNames.includes(w.name)) setWorldNames([...worldNames, w.name]);
+    worldWritten({ name: w.name });
     if (st.session?.books.some(b => b.name === w.name)) {
       const book = await api.world(w.name).catch(() => null);
       if (book) refreshSessionBook(w.name, book);

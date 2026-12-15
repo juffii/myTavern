@@ -8,10 +8,10 @@
  */
 import { useEffect, useState } from 'react';
 import { st } from '../st/state';
-import { worldNames } from '../st/data';
+import { watchWorlds, worldNames } from '../st/data';
 import { t } from '../i18n';
 import { saveSettings } from '../store';
-import { Select2, useVersion } from './kit';
+import { Select2, useExternal, useVersion } from './kit';
 import { WorldExplorer } from './worldinfo-explorer';
 
 // ---- global settings ----------------------------------------------------------------------------------------
@@ -103,6 +103,8 @@ function GlobalSettings() {
 
 function ActiveBooks() {
   useVersion();
+  // books made, deleted or renamed by a tool call, a script or another page
+  useExternal(watchWorlds, () => worldNames.join('\u0000'));
   const s = st.settings;
   if (!s) return null;
   return (
