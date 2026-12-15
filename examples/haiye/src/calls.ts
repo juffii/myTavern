@@ -25,7 +25,8 @@ export function callWords(name: string, a: Record<string, any> | undefined): Cal
       const list = (v: unknown) => (Array.isArray(v) ? v.filter(mine) : []);
       const parts = [
         a.move && `去${a.move}`,
-        ...list(a.acts).map(x => `${x.act ?? ''}${x.on ?? ''}`),
+        // an attack is on a person, whose name the player may not know: only that it was made
+        ...list(a.acts).map(x => (x.act === '攻击' ? '攻击' : `${x.act ?? ''}${x.on ?? ''}`)),
         a.open && `打开${a.open}`,
         a.look && `查看${a.look}`,
         ...list(a.take).filter(x => !x.from).map(x => `拿起${x.item ?? ''}`),
@@ -36,7 +37,7 @@ export function callWords(name: string, a: Record<string, any> | undefined): Cal
       ].filter(Boolean) as string[];
       return { tool: '变动', parts: parts.length ? parts : ['记录'] };
     }
-    case 'check': return { tool: '判定', parts: [String(a.action ?? '')] };
+    case 'check': return { tool: '判定', parts: a.action ? [String(a.action)] : [] };
     case 'lookup': return { tool: '查阅资料', parts: [] };
     case 'ask': return { tool: '抉择', parts: [String(a.question ?? '')] };
     default: return undefined;

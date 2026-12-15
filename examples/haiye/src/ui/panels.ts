@@ -7,7 +7,7 @@
  * have been to; the clues, rules and things they have; the record of what happened to them.
  */
 import { asList, DIAL, HUB, itemDef, place, type Act, type Detail, type Doc, type GameData, type Place, type Reveal, type Rule, type Thing } from '../data';
-import { Engine, WOUNDS, YOU } from '../engine';
+import { Engine, YOU } from '../engine';
 import type { GameState, Holding } from '../state';
 import { esc } from '../theme';
 import { canAct } from './actions';
@@ -29,7 +29,11 @@ const empty = (text: string) => `<div class="hy-empty">${esc(text)}</div>`;
 const sec = (title: string) => `<div class="hy-sec">${esc(title)}</div>`;
 const row = (k: string, v: string) => `<div class="hy-row"><span>${esc(k)}</span><span>${v}</span></div>`;
 const avatar = (name: string, cls = '') => `<span class="hy-av${cls ? ` ${cls}` : ''}">${esc(name.slice(0, 1))}</span>`;
-const wound = (n: number) => `<span class="hy-w${Math.min(n, 3)}">${WOUNDS[Math.min(n, 3)]}</span>`;
+/** how badly someone is hurt, in a word; `life`: with the life they have left, for the player's own */
+const wound = (e: Engine, id: string, life = false) => {
+  const w = e.wound(id);
+  return `<span class="hy-w${Math.min(w.n, 3)}">${life ? `${e.life(id)} / ${e.maxLife(id)}　` : ''}${esc(w.id)}</span>`;
+};
 
 // ———————————————————————————— people
 
@@ -73,10 +77,14 @@ function you(ui: Ui, e: Engine, s: GameState): string {
   const sub = [[p.gender, p.age, p.job].filter(Boolean).join('，'), c.number ? `编号 ${c.number}` : '', c.room ? `房间 ${c.room}` : ''].filter(Boolean).join('　');
   return `<div class="hy-chead">${avatar(p.name, 'me big')}<div><div class="hy-cname">${esc(p.name)}</div><div class="hy-csub">${esc(sub)}</div></div></div>
     ${p.look ? `<div class="hy-look">${esc(p.look)}</div>` : ''}
-    ${sec('属性')}<div class="hy-attrs">${roles.attributes.map(a => `<div class="hy-attr" title="${esc(a.desc)}"><b>${p.attributes[a.id] ?? 0}</b><span>${esc(a.id)}</span></div>`).join('')}</div>
+    ${sec('属性')}<div class="hy-attrs">${roles.attributes.map(a => {
+      // as wounds, hunger and pollution leave it; what it was is in the tip
+      const raw = p.attributes[a.id] ?? 0, now = st?.alive ? e.attr(YOU, a.id) : raw;
+      return `<div class="hy-attr${now < raw ? ' low' : ''}" title="${esc(now < raw ? `${a.desc}（原本 ${raw}）` : a.desc)}"><b>${now}</b><span>${esc(a.id)}</span></div>`;
+    }).join('')}</div>
     ${p.specialties.length ? `<div class="hy-chips" style="margin-top:8px">${p.specialties.map(x => `<span class="hy-chip">${esc(x)}</span>`).join('')}</div>` : ''}
     ${sec('状况')}
-    ${row('伤势', st ? (st.alive || s.phase === 'play' ? wound(st.wound) : '<span class="hy-red">死亡</span>') : '—')}
+    ${row('生命', st ? (st.alive || s.phase === 'play' ? wound(e, YOU, true) : '<span class="hy-red">死亡</span>') : '—')}
     ${row('饥饿', `<span class="hy-w${hunger >= 4 ? 2 : hunger >= 2 ? 1 : 0}">${hstep ? esc(hstep.effect.replace(/。$/, '')) : '不饿'}</span>`)}
     ${row('精神污染', `${c.pollution}%${pstep ? `<span class="hy-dim">　${esc(pstep.effect.replace(/。$/, ''))}</span>` : ''}`)}
     <div class="hy-meter"><i style="width:${c.pollution}%"></i></div>
@@ -94,7 +102,7 @@ function someone(ui: Ui, e: Engine, s: GameState, id: string, mate: boolean, isN
     ${look ? `<div class="hy-look">${esc(look)}</div>` : ''}
     ${isNear ? row('在哪', '就在你身边') : st?.last ? row('最后见到', `${esc(st.last.place)}　<span class="hy-dim">${esc(st.last.t)}</span>`) : !st ? row('在哪', '不在这里') : ''}
     ${isNear ? '<div class="hy-hint">就在身边：在地图上和他说话、给东西。</div>' : ''}
-    ${st ? `${sec('状况')}${row('伤势', st.alive ? wound(st.wound) : '<span class="hy-red">死亡</span>')}` : ''}
+    ${st ? `${sec('状况')}${row('伤势', st.alive ? wound(e, id) : '<span class="hy-red">死亡</span>')}` : ''}
     ${mate ? `${sec('知道的线索')}${knows.length ? `<div class="hy-chips">${knows.map(k => `<span class="hy-chip">${esc(k)}</span>`).join('')}</div>` : empty('还什么都不知道。')}` : ''}
     ${st?.notes?.length ? `${sec('记下的事')}<ul class="hy-notes">${st.notes.map(n => `<li><span class="hy-t">${esc(n.t)}</span>${esc(n.text)}</li>`).join('')}</ul>` : ''}`;
 }
@@ -337,7 +345,7 @@ function personPop(ui: Ui, e: Engine, s: GameState, id: string): string {
   const def = e.def(id), prof = ui.data.roles.companions.find(x => x.id === id), look = st.met ? prof?.look ?? def?.look : undefined;
   const name = e.shown(id), play = canAct(s), talk = ui.sel.picker === `talk:${id}`, give = ui.sel.picker === `give:${id}`;
   const carried = [...new Set((s.carry[YOU]?.items ?? []).map(h => h.id))];
-  return `${head(name, st.alive ? (st.wound ? WOUNDS[Math.min(st.wound, 3)] : '') : '尸体')}
+  return `${head(name, st.alive ? (e.wound(id).n ? e.wound(id).id : '') : '尸体')}
     ${look ? `<div class="hy-look">${esc(short(look, 70))}</div>` : ''}
     ${acts(`${st.alive ? `<button class="hy-a hy-p${talk ? ' on' : ''}" data-pick="talk:${esc(id)}" ${play ? '' : 'disabled'}>说话</button><button class="hy-a${give ? ' on' : ''}" data-pick="give:${esc(id)}" ${play && carried.length ? '' : 'disabled'}>给东西</button>` : ''}${play ? A(`打量${name}`, '打量') : ''}`)}
     ${talk ? `<div class="hy-picker"><div class="hy-say"><input data-keep="talk" data-talk-input placeholder="对${esc(name)}说……" maxlength="200"><button class="hy-a hy-p" data-talk="${esc(id)}">加入</button></div></div>` : ''}
@@ -422,7 +430,7 @@ export function clueBody(ui: Ui): string {
 
 // ———————————————————————————— the record
 
-const KINDS: Record<string, string> = { 判定: 'd', 线索: 'c', 规则: 'c', 事件: 'e', 受伤: 'h', 死亡: 'h', 醒来: 'e', 结局: 'c', 获得: '', 购买: '' };
+const KINDS: Record<string, string> = { 判定: 'd', 线索: 'c', 规则: 'c', 事件: 'e', 攻击: 'h', 受伤: 'h', 死亡: 'h', 醒来: 'e', 结局: 'c', 获得: '', 购买: '' };
 
 export function logBody(ui: Ui): string {
   const s = ui.state();
@@ -443,11 +451,8 @@ export function logBody(ui: Ui): string {
     groups[groups.length - 1].list.push(l);
   }
   const line = (l: (typeof entries)[number]) => {
-    // a d100 against its target; a record from before the percentile dice has two d6 and their total
-    const how = !l.dice ? '' : l.dice.length === 1
-      ? `<span class="hy-dim">目标 ${l.total}${l.mods ? `（${esc(l.mods)}）` : ''}</span>`
-      : `${l.mods ? `<span class="hy-dim">${esc(l.mods)}</span>` : ''}＝${l.total}`;
-    const dice = l.dice ? `<span class="hy-dice">${l.dice.map(d => `<i>${d}</i>`).join('')}</span> ${how}　<span class="${l.result === '成功' ? 'hy-ok' : l.result === '失败' ? 'hy-red' : 'hy-warn'}">${esc(l.result ?? '')}</span>` : '';
+    // a check: the d100, the chances of its branches, what came of it
+    const dice = l.dice ? `<span class="hy-dice">${l.dice.map(d => `<i>${d}</i>`).join('')}</span>${l.mods ? ` <span class="hy-dim">${esc(l.mods)}</span>` : ''}${l.result ? `　${esc(l.result)}` : ''}` : '';
     const text = l.kind === '进入' ? seenTitle(l.text) : l.text;
     return `<div class="hy-ev ${KINDS[l.kind] ?? ''}"><span class="hy-t">${esc(l.t.replace(/^第\d+天 /, ''))}</span><span class="hy-dot"></span><span><span class="hy-k">${esc(l.kind)}</span>${esc(text)}${dice ? ` ${dice}` : ''}</span></div>`;
   };

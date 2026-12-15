@@ -52,11 +52,9 @@ export const UI_CSS = `${BASE_CSS}
 .hy .hy-stat{margin-top:8px;display:flex;flex-direction:column;gap:5px;padding-left:4px;font-size:12px;text-shadow:0 1px 3px #000}
 .hy .hy-sr{display:flex;align-items:center;gap:8px}
 .hy .hy-sl{width:26px;color:var(--hy-dim)}
-.hy .hy-pips{display:flex;gap:3px}
-.hy .hy-pips i{width:18px;height:6px;border-radius:1px;background:#2a2826}
-.hy .hy-pips i.w1{background:var(--hy-warn)} .hy .hy-pips i.w2,.hy .hy-pips i.w3{background:var(--hy-red2)}
 .hy .hy-mtr{width:60px;height:5px;border-radius:3px;background:#2a2826;overflow:hidden}
 .hy .hy-mtr i{display:block;height:100%;background:var(--hy-red)}
+.hy .hy-life.w0 i{background:#8f897d} .hy .hy-life.w1 i{background:var(--hy-warn)} .hy .hy-life.w2 i,.hy .hy-life.w3 i{background:var(--hy-red2)}
 .hy .hy-money{font-family:var(--hy-mono)}
 #hy-toasts{margin-top:14px;display:flex;flex-direction:column;gap:6px;width:230px}
 .hy .hy-toast{background:rgba(12,12,14,.95);border:1px solid var(--hy-line2);border-left:2px solid var(--hy-red2);border-radius:3px;padding:6px 10px;font-size:12.5px;cursor:pointer;animation:hySlide .35s ease;transition:opacity .5s}
@@ -143,6 +141,7 @@ export const UI_CSS = `${BASE_CSS}
 .hy .hy-attr{background:var(--hy-bg);border:1px solid var(--hy-line);border-radius:3px;padding:5px 0;text-align:center}
 .hy .hy-attr b{display:block;font:600 19px/1.2 var(--hy-mono)}
 .hy .hy-attr span{font-size:11px;color:var(--hy-dim)}
+.hy .hy-attr.low b{color:var(--hy-red2)}
 .hy .hy-notes{margin:0;padding:0;list-style:none}
 .hy .hy-notes li{font-size:13px;padding:3px 0;border-bottom:1px dashed var(--hy-line)}
 .hy .hy-notes .hy-t,.hy .hy-ev .hy-t{font:11.5px var(--hy-mono);color:var(--hy-faint);margin-right:6px}

@@ -1,19 +1,21 @@
 /**
  * The world: everyone away from the player, run by a second model that knows the whole module, secrets
- * and truths included. Each time a tool call moves the clock, it reads what the GM has just recorded and
- * written, and decides what the others did in those minutes; the engine carries that out (applyWorld) and
- * tells the GM only what the player perceives of it. After the player's death it runs the rest alone,
+ * and truths included. It runs with the clock: when a tool call of the GM's is to take time, the world is
+ * asked before the clock moves, told how long the GM means it to be and what the GM has just recorded and
+ * written, and decides what the others do in that time (it may say the time is shorter: then that is how
+ * long it is). The clock moves, the engine carries its answer out (applyWorld) and tells the GM only what the
+ * player perceives of it. After the player's death it runs the rest alone,
  * round by round, until the loop starts over or the story ends. What it knows never reaches the GM, so
  * none of it can leak into the story.
  *
  * It is an agent with a conversation of its own, kept in the chat (WorldLog): each run is a user message
  * (the time, the story since, the GM's step, the state), its answer a call of the tool world with its
- * thinking, and the tool's reply what of it was not done. A new module starts a new conversation. When the
+ * thinking, and the tool's reply what of it was not done and what came of its acts. A new module starts a new conversation. When the
  * conversation has grown past the size the settings give, the world writes a summary of it; once enough
  * followed, the summary takes the place of the runs it covers (summarize, applySummary).
  */
 import { asList, type GameData, type Module } from './data';
-import { Engine, WOUNDS, YOU, type WorldChange } from './engine';
+import { Engine, YOU, type WorldChange } from './engine';
 import type { GameState } from './state';
 
 /** the one tool the world answers with (an OpenAI-style function tool) */
@@ -58,7 +60,7 @@ export interface WorldTurn {
   reasoning?: string;
   content?: string;
   args: string;
-  /** the tool's reply: what was not done */
+  /** the tool's reply: what was not done, what came of its acts */
   result: string;
   /** its size in tokens, the state included while it is kept */
   tokens: number;
@@ -105,9 +107,9 @@ export const TOOL: WorldTool = {
               doing: { type: 'string', description: '现在在做什么，一句话' },
               sound: { type: 'string', description: '他此刻一直在发出的、附近听得到的声音，几个字；安静了写空字符串' },
               loud: LOUD,
-              wound: { type: 'integer', description: '加几级伤' },
+              damage: { type: 'integer', description: '扣多少生命（满 100，归零就死）：摔、烫、割之类的伤。被人打的不写在这里，用 acts 的攻击' },
               alive: { type: 'boolean', description: 'false：死了' },
-              lived: { type: 'string', description: '他自己这段时间看到、听到、做了什么，一两句，只写他知道的事实。叙述者会在他回到玩家身边时读到' },
+              lived: { type: 'string', description: '他自己这段时间看到、听到、做了什么，一两句，只写他知道的事实。叙事引擎会在他回到玩家身边时读到' },
               plan: { type: 'string', description: '他接下来打算做什么。只有你下次会看到' },
               cancel: { type: 'array', items: { type: 'string' }, description: '取消他还没到点的作息步骤：写作息里的时刻，如 ["21:30"]，或 ["全部"]。人还在作息的位置上、却不会照它走了时用；用 place 把他挪去别处的，工具就不再照作息挪他，不用取消' },
             },
@@ -122,8 +124,8 @@ export const TOOL: WorldTool = {
         flags: { type: 'object', description: '标记的新值，如 {"后门": "反锁", "台灯": "开"}。门：开、关、锁、反锁、堵死' },
         acts: {
           type: 'array',
-          description: '谁做了资料里东西上 acts 列着的事：东西在他所在的地方，或在他身上。会引出什么由工具照资料执行',
-          items: { type: 'object', properties: { act: { type: 'string', description: '照资料里的字样' }, on: { type: 'string', description: '在哪样东西上' }, who: { type: 'string' } }, required: ['act', 'who'] },
+          description: '谁做了一件由工具照资料算结果的事，结果在工具的回复里。两种。一、资料里东西上 acts 列着的事：东西在他所在的地方，或在他身上。二、对人动手：act 写“攻击”，on 写被打的人（可以是玩家），两人要在同一个地点；躲没躲开、伤了多少、死没死由工具算',
+          items: { type: 'object', properties: { act: { type: 'string', description: '照资料里的字样；对人动手写“攻击”' }, on: { type: 'string', description: '在哪样东西上；攻击时写被打的人' }, number: { type: 'string', description: '拨号时拨的号码' }, who: { type: 'string', description: '做这件事的人，不能是玩家' } }, required: ['act', 'who'] },
         },
         take: {
           type: 'array',
@@ -135,7 +137,7 @@ export const TOOL: WorldTool = {
           description: '谁用掉、丢下了什么',
           items: { type: 'object', properties: { item: { type: 'string' }, qty: { type: 'integer' }, who: { type: 'string' } }, required: ['item', 'who'] },
         },
-        minutes: { type: 'integer', description: '只在玩家死后用：这一段推进多少分钟（1到120）' },
+        minutes: { type: 'integer', description: '这一段过多少分钟。玩家活着时一般不写，就照叙事引擎要推进的时间；写了就以你的为准（不能比叙事引擎给的长）。玩家死后每一段都要写（1到120）' },
       },
     },
   },
@@ -169,7 +171,7 @@ function moduleText(data: GameData, m: Module, s: GameState): string {
 }
 
 /** The state, as the world reads it: everyone where they are now, what they hear, carry and know. */
-function stateText(e: Engine, s: GameState, from: number): string {
+function stateText(e: Engine, s: GameState, from: number, ahead?: number): string {
   const m = e.mod, here = e.where(), me = s.people[YOU];
   const clueName = (k: string) => (k.startsWith('规则:') ? `规则${k.slice(3)}` : k.startsWith('·') ? k.slice(1) : (m.clues ?? []).find(c => c.id === k)?.name ?? k);
   const held = (id: string) => (s.carry[id]?.items ?? s.people[id]?.items ?? []).map(h => `${h.id}${h.qty > 1 ? `×${h.qty}` : ''}`);
@@ -182,7 +184,7 @@ function stateText(e: Engine, s: GameState, from: number): string {
       st.alive && st.place === here && me?.alive ? '，和玩家在一起' : '',
       st.alive && e.offRoutine(id) ? '；作息停了：他不在作息的位置上，工具不再照作息挪他' : '',
       st.alive && st.doing ? `；在做：${st.doing}` : '',
-      st.alive && st.wound ? `；${WOUNDS[Math.min(st.wound, 3)]}` : '',
+      st.alive && e.wound(id).n ? `；生命${e.life(id)}/${e.maxLife(id)}（${e.wound(id).id}）` : '',
       st.sound && st.alive ? `；发出：${st.sound.text}` : '',
       held(id).length ? `；身上：${held(id).join('、')}` : '',
       st.knows?.length ? `；知道：${st.knows.map(clueName).join('、')}` : '',
@@ -195,9 +197,9 @@ function stateText(e: Engine, s: GameState, from: number): string {
   const flags = Object.entries(s.flags).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join('；') || '无' : String(v)}`);
   return [
     '# 此刻',
-    `时间：${e.now()}（这一段：${e.now(from)} → ${e.now()}）${s.loop ? `；第${s.loop.n}次循环` : ''}`,
-    me?.alive ? `玩家（${[e.label(YOU), s.player?.gender, s.player?.age && (/^\d+$/.test(s.player.age) ? `${s.player.age}岁` : s.player.age)].filter(Boolean).join('，')}）在${here ?? '不明'}${me.doing ? `：${me.doing}` : ''}${me.wound ? `，${WOUNDS[Math.min(me.wound, 3)]}` : ''}；身上：${held(YOU).join('、') || '什么都没有'}` : `玩家（${e.label(YOU)}）已经死了`,
-    me?.alive && e.inView().length > 1 ? `玩家看得到的地方：${e.inView().join('、')}（这些地方发生的事，工具会告诉叙述者）` : '',
+    `时间：${e.now()}（${ahead ? `接下来这一段：${e.now()} → ${e.now(s.time + ahead)}，钟还没走` : `这一段：${e.now(from)} → ${e.now()}`}）${s.loop ? `；第${s.loop.n}次循环` : ''}`,
+    me?.alive ? `玩家（${[e.label(YOU), s.player?.gender, s.player?.age && (/^\d+$/.test(s.player.age) ? `${s.player.age}岁` : s.player.age)].filter(Boolean).join('，')}）在${here ?? '不明'}${me.doing ? `：${me.doing}` : ''}${e.wound(YOU).n ? `，生命${e.life(YOU)}/${e.maxLife(YOU)}（${e.wound(YOU).id}）` : ''}；身上：${held(YOU).join('、') || '什么都没有'}` : `玩家（${e.label(YOU)}）已经死了`,
+    me?.alive && e.inView().length > 1 ? `玩家看得到的地方：${e.inView().join('、')}（这些地方发生的事，工具会告诉叙事引擎）` : '',
     '## 每个人',
     ...Object.keys(s.people).filter(id => id !== YOU).map(person),
     flags.length ? `## 标记\n${flags.join('，')}` : '',
@@ -211,22 +213,28 @@ export function newLog(data: GameData, s: GameState, headTokens: number): WorldL
   return { module: s.module, loop: s.loop?.n, head: moduleText(data, e.mod, s), headTokens, turns: [] };
 }
 
-/** What one run is told and asked. `from` is when its minutes began, `step` the GM's call, `story` the chat since the run before. */
+/**
+ * What one run is told and asked. `step` is the GM's call, `story` the chat since the run before. `ahead`: the
+ * minutes the GM's call is about to take, from now (the clock has not moved); without it (after the player's
+ * death, when the world says how long each round is) `from` is when the minutes just passed began.
+ */
 export interface TurnInput {
   told: string;
   asked: string;
   state: string;
 }
-export function turnInput(data: GameData, s: GameState, o: { from: number; step?: string; story?: string; after?: boolean; again?: number }): TurnInput {
+export function turnInput(data: GameData, s: GameState, o: { from: number; step?: string; story?: string; after?: boolean; again?: number; ahead?: number }): TurnInput {
   const e = new Engine(data, s);
   return {
     told: [
-      `【${e.now(o.from)} → ${e.now()}】${o.again ? `循环重新开始了，这是第${o.again}次。` : ''}`,
+      `【${o.ahead ? `${e.now()} 起，接下来 ${o.ahead} 分钟（到 ${e.now(s.time + o.ahead)}）` : `${e.now(o.from)} → ${e.now()}`}】${o.again ? `循环重新开始了，这是第${o.again}次。` : ''}`,
       o.story ? `# 刚才的故事\n${o.story}` : '',
-      o.step ? `# 叙述者这一步记下的\n${o.step}` : '',
+      o.step ? `# 叙事引擎这一步记下的\n${o.step}` : '',
     ].filter(Boolean).join('\n\n'),
-    state: stateText(e, s, o.from),
-    asked: o.after ? `# 现在\n${data.world?.after ?? ''}` : '# 现在\n决定这一段里不在玩家眼前的人做了什么，用 world 交回。',
+    state: stateText(e, s, o.from, o.ahead),
+    asked: o.after ? `# 现在\n${data.world?.after ?? ''}`
+      : o.ahead ? `# 现在\n叙事引擎要推进 ${o.ahead} 分钟，钟还没走。决定这 ${o.ahead} 分钟里不在玩家眼前的人做了什么，用 world 交回：交回之后这段时间才过去。`
+        : '# 现在\n决定这一段里不在玩家眼前的人做了什么，用 world 交回。',
   };
 }
 
@@ -256,8 +264,22 @@ export function worldChat(data: GameData, log: WorldLog, current?: TurnInput): {
 /** The conversation's size: the data, the summary and the runs. */
 export const logTokens = (log: WorldLog) => log.headTokens + (log.summaryTokens ?? 0) + log.turns.reduce((n, t) => n + t.tokens, 0);
 
-/** The tool's reply to a run: what of it was not done. */
-export const resultText = (refused: string[]) => (refused.length ? `没有照办：\n${refused.map(r => `- ${r}`).join('\n')}` : '已照办。');
+/** The tool's reply to a run: what of it was not done, and what came of its acts (Engine.came). */
+export const resultText = (refused: string[], came: string[] = []) => [
+  refused.length ? `没有照办：\n${refused.map(r => `- ${r}`).join('\n')}` : '已照办。',
+  came.length ? `acts 的结果：\n${came.map(r => `- ${r}`).join('\n')}` : '',
+].filter(Boolean).join('\n');
+
+/** Why an answer with the player in it was not carried out at all (Engine.playerParts names the parts). */
+export const playerRefused = (parts: string[]) =>
+  `整份：里面写了玩家（${parts.join('、')}），一样都没有照办。玩家归叙事引擎：他去哪、是死是活都不由你写。有人对他下手，用 acts 的攻击（who 写动手的人，on 写玩家），结果由工具算；动手的人的 doing、lived 只写到动手为止。`;
+
+/** The run asked again after an answer with the player in it: the same minutes, the same state. */
+export const againInput = (first: TurnInput): TurnInput => ({
+  told: `${first.told.split('\n')[0]}还是这一段。`,
+  state: first.state,
+  asked: '# 现在\n上一次交回的一样都没有照办，钟还没走。重新交回这一段，用 world 交回。',
+});
 
 /**
  * A summary written, laid by until enough followed: once the runs after the last one it covers reach `after`

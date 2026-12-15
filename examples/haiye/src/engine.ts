@@ -12,17 +12,23 @@ import {
   type Act, type Character, type Detail, type Doc, type Ending, type GameData, type GameEvent, type Loudness, type Module, type Person, type Place, type Profile, type Reveal, type Rule, type SeatKind, type Thing, type Track, type When,
 } from './data';
 import { eventCard, laterCard, memoryCard, personCard, trackCard, truthCard } from './gm';
+import { calc, treeOf, type Lookup, type Outcome, type Tree } from './tree';
 import { emptyState, type Carry, type GameState, type Holding, type LogEntry, type PersonState, type PlayerProfile, type Scene } from './state';
 
 export const YOU = '你';
-export const WOUNDS = ['无伤', '轻伤', '重伤', '濒死'];
+/** the most life someone has when their data gives none */
+export const LIFE = 100;
+/** the attributes a wound lowers (Roles.condition.wounds) */
+const BODY = ['体魄', '身手'];
 /** door states that stop anyone from going through, in every module (a module may add its own: Module.doors) */
 const BLOCKING = new Set(['锁', '反锁', '堵死']);
 const HUNGER_STEP = 12 * 60;
 const IMPROVISED = '即兴';
 
 export interface PeopleChange {
-  id: string; place?: string; doing?: string; alive?: boolean; wound?: number; heal?: number;
+  id: string; place?: string; doing?: string; alive?: boolean;
+  /** life lost, life got back */
+  damage?: number; heal?: number;
   track?: Record<string, number>; pollution?: number; money?: number; note?: string; met?: boolean;
   /** clues (names or ids) and rules (ids) this person learns: the player told them */
   learn?: string[];
@@ -44,8 +50,11 @@ export interface Change {
   /** who gets an item (the player when not given), and from whom when it is handed over */
   take?: Array<{ item: string; qty?: number; note?: string; who?: string; from?: string }>;
   drop?: Array<{ item: string; qty?: number; who?: string }>;
-  /** acts someone did (an act of a thing or an item where they are, or of one they carry): the player when no `who` */
-  acts?: Array<{ act: string; on?: string; who?: string }>;
+  /**
+   * what someone did, the player when no `who`: an act of a thing or an item where they are (or of one they
+   * carry), or an action on a person where they are (攻击), `on` naming them; `number`: what was dialled (拨号)
+   */
+  acts?: Array<{ act: string; on?: string; who?: string; number?: string }>;
   people?: PeopleChange[];
   /** sounds heard once in this step, where they came from: a door shutting, footsteps, something falling */
   sounds?: Array<{ at: string; text: string; loud?: Loudness }>;
@@ -70,18 +79,17 @@ export interface WorldChange {
   flags?: Record<string, unknown>;
   take?: Array<{ item: string; qty?: number; who: string; from?: string }>;
   drop?: Array<{ item: string; qty?: number; who: string }>;
-  acts?: Array<{ act: string; on?: string; who: string }>;
+  acts?: Array<{ act: string; on?: string; who: string; number?: string }>;
   /** after the player's death: how many minutes this round covers */
   minutes?: number;
 }
-export interface Cost {
-  wound?: number; pollution?: number; track?: Record<string, number>; lose?: string;
-  flags?: Record<string, unknown>; die?: boolean; to?: string; text?: string;
-}
-export interface CheckArgs {
-  action: string; attribute: string; who?: string; value?: number;
-  difficulty?: string; bonus?: number; specialty?: boolean; cost?: Cost; partial?: Cost;
-}
+/**
+ * A check: something whose outcome is not sure, as a tree the GM wrote for it (tree.ts), walked like the
+ * data's. `action`: what is tried, in a line, for the player's screen and record only.
+ */
+export interface CheckArgs { action?: string; tree: Tree }
+/** A d100 rolled for the cases by chance of one tree: the roll, and the share of the hundred each took. */
+interface Roll { roll: number; shares: number[] }
 
 /** how many minutes a sound heard once stays on the map */
 const SOUND_FADES = 2;
@@ -125,6 +133,15 @@ export class Engine {
   private hush = false;
   /** what was refused of the world's answer meanwhile: told back to the world, not to the GM */
   private hushed: string[] = [];
+  /** the world has someone do something (an act, an action on a person): what comes of it is kept for the world (`came`) */
+  private acting = false;
+  /** and it is done where the player sees it: what comes of it is told the GM too and recorded, as it is (`witnessed`) */
+  private aloud = false;
+  private witnessed: string[] = [];
+  /** the people whose wound or death was told that way: not told again from how they changed */
+  private toldOf = new Set<string>();
+  /** what came of the acts of the world's last answer (applyWorld), for its reply */
+  came: string[] = [];
   /** a world runs the people away from the player (world.ts): after the player's death too, so the GM is not asked to */
   worldRuns = false;
 
@@ -138,13 +155,20 @@ export class Engine {
 
   /** The text for the model, and whether anything was refused. */
   result(): string { return this.out.join('\n'); }
+  /** What happened, without the GM's data and notes handed over with it: for the world, which has the data. */
+  happened(): string { return this.out.filter(l => !l.startsWith('【资料') && !l.startsWith('（提示：')).join('\n'); }
   get refused(): boolean { return this.failed; }
 
   get mod(): Module { return this.data.modules[this.s.module] ?? improvised(this.data); }
   get inHub(): boolean { return this.s.module === HUB; }
   get days(): boolean { return this.inHub || multiDay(this.mod); }
   now(t = this.s.time): string { return formatTime(t, this.days); }
-  private say(line: string) { if (line && !this.hush) this.out.push(this.fill(line)); }
+  private say(line: string) {
+    if (!line) return;
+    if (!this.hush) { this.out.push(this.fill(line)); return; }
+    if (this.acting) this.came.push(this.fill(line));
+    if (this.aloud) this.witnessed.push(this.fill(line));
+  }
   private refuse(line: string) {
     if (this.hush) { this.hushed.push(this.fill(line)); return; }
     this.failed = true; this.refusals++; this.out.push(`【未执行】${this.fill(line)}`);
@@ -175,9 +199,13 @@ export class Engine {
     for (const [orig, sub] of subs) out = out.split(orig).join(sub.id);
     return out;
   }
-  /** A line of the player's record (the 记录 panel), newest first. */
+  /**
+   * A line of the player's record (the 记录 panel), newest first. Dead, the player perceives nothing more: only
+   * the death itself, the waking and the story's end are recorded then.
+   */
   private log(kind: string, text: string, extra: Partial<LogEntry> = {}) {
-    if (this.hush) return;
+    if (this.hush && !this.aloud) return;
+    if (this.s.people[YOU]?.alive === false && !['死亡', '醒来', '结局'].includes(kind)) return;
     this.s.log.unshift({ t: this.now(), kind, text, m: this.mod.title, ...extra });
     this.s.log.length = Math.min(this.s.log.length, 150);
   }
@@ -201,7 +229,7 @@ export class Engine {
     return known.find(k => k === id) ?? this.mod.cast.find(c => c.id === id || c.name === id)?.id ?? fuzzy(known, id, k => [k]) ?? id;
   }
   state(id: string): PersonState {
-    return (this.s.people[id] ??= { alive: true, wound: 0 });
+    return (this.s.people[id] ??= { alive: true });
   }
   /** The profile with attributes: the player's, or a companion's. */
   profile(id: string): Profile | PlayerProfile | undefined {
@@ -400,7 +428,7 @@ export class Engine {
       Object.assign(s, s.hub);
       s.hub = undefined;
       s.time = s.hubTime;
-      for (const r of Object.keys(s.carry)) if (s.people[r]) Object.assign(s.people[r], { alive: !s.history.dead.includes(r), wound: 0 });
+      for (const r of Object.keys(s.carry)) if (s.people[r]) Object.assign(s.people[r], { alive: !s.history.dead.includes(r), life: undefined });
       this.placeResidentsHome();
     } else {
       s.seat = this.seatKind(m)?.takes;
@@ -464,10 +492,10 @@ export class Engine {
         id = m.substitutes[c.id].id;
       }
       if ((c.role === 'companion' || s.carry[id]) && s.history.dead.includes(id)) continue;
-      s.people[id] = { alive: c.state !== '死亡', wound: 0, place: startAt, placedAt: -1 };
+      s.people[id] = { alive: c.state !== '死亡', place: startAt, placedAt: -1 };
       if (!s.carry[id]) this.equip(id, (id === c.id ? c : m.substitutes?.[c.id] ?? c).items, m.id);
     }
-    s.people[YOU] ??= { alive: true, wound: 0, place: m.cast.find(c => c.id === YOU)?.start };
+    s.people[YOU] ??= { alive: true, place: m.cast.find(c => c.id === YOU)?.start };
     s.people[YOU].met = true;
     for (const c of m.clues ?? []) for (const id of c.known_by ?? []) if (s.people[id]) (s.people[id].knows ??= []).push(c.id);
     for (const [id, was] of Object.entries(keep ?? {})) {
@@ -554,9 +582,10 @@ export class Engine {
       const st = s.people[who];
       if (st?.alive) Object.assign(st, { place: where, placedAt: t, doing: undefined });
     }
-    const text = [this.text(e.text), e.gm ? `（主持：${e.gm.trim()}）` : ''].filter(Boolean).join(' ');
+    const text = [this.text(e.text), e.gm ? `（提示：${e.gm.trim()}）` : ''].filter(Boolean).join(' ');
     this.say(`【${this.now(t)}】${text}`);
-    if (e.text) s.log.unshift({ t: this.now(t), kind: '事件', text: this.text(e.text).trim(), m: this.mod.title });
+    // with the event's own time; as in log(), nothing while it is the world's, or once the player is dead
+    if (e.text && !this.hush && s.people[YOU]?.alive !== false) s.log.unshift({ t: this.now(t), kind: '事件', text: this.text(e.text).trim(), m: this.mod.title });
     if (e.kill === 'players') for (const p of this.players()) this.kill(p, '死了');
   }
 
@@ -823,7 +852,7 @@ export class Engine {
         // a deadly place ends the move there, whether on the way or where it was going
         if (p.enter.kill) {
           for (const who of party) Object.assign(this.state(who), { place: p.id, placedAt: this.s.time });
-          for (const who of party) this.kill(who, `死在${p.id}`);
+          for (const who of party) if (this.befalls(who, p.enter)) this.kill(who, `死在${p.id}`);
           return this.afterDeaths();
         }
       }
@@ -868,7 +897,7 @@ export class Engine {
     const here = Object.entries(this.s.people).filter(([pid, st]) => pid !== YOU && st.place === p.id);
     if (here.length) lines.push(`在这里：${here.map(([pid, st]) => `${this.label(pid)}${this.shown(pid) !== pid ? `（玩家还不知道名字，称呼「${this.shown(pid)}」）` : ''}${st.alive ? (st.doing ? `（${st.doing}）` : '') : '（尸体）'}`).join('、')}`);
     if (p.id === this.where()) this.sight();
-    if (p.gm) lines.push(`（主持：${p.gm}）`);
+    if (p.gm) lines.push(`（提示：${p.gm}）`);
     return lines.join('\n');
   }
 
@@ -912,7 +941,7 @@ export class Engine {
     }
     if (t.hide) this.say(`能藏人：${t.hide}`);
     this.actsLine(t.acts);
-    if (t.gm) this.say(`（主持：${t.gm}）`);
+    if (t.gm) this.say(`（提示：${t.gm}）`);
   }
 
   /** A place seen from afar (through a thing's `view`): how it looks now, who is there and what they do. */
@@ -933,7 +962,7 @@ export class Engine {
     if (def?.take === false) this.say('拿不走。');
     if (def?.clue) this.addClue(def.clue, this.at(id));
     this.actsLine(def?.acts, def?.phone);
-    if (def?.gm) this.say(`（主持：${def.gm}）`);
+    if (def?.gm) this.say(`（提示：${def.gm}）`);
   }
 
   /** The details of an entity that show for this player (with the clues found in them), and its picture's text, the marks in words. */
@@ -979,37 +1008,169 @@ export class Engine {
     if (can.length) this.say(`能做：${can.join('、')}（做了用变动的 acts 记下）`);
   }
 
+  /** What someone can do to a person where they are, by name: their own actions before the ones anyone has. */
+  private actions(id: string): Record<string, Tree> {
+    return { ...this.data.roles.actions, ...(this.profile(id) as Character | undefined)?.actions, ...this.def(id)?.actions };
+  }
+
   /**
-   * Someone did an act of a thing or an item where they are, or of one they carry. What it brings about, if
-   * anything, is carried out (see ActEffect) and told; nothing is told when it brings nothing about.
+   * Someone did something: an act of a thing or an item where they are (or of one they carry), or one of
+   * their actions on a person (攻击), who must be where they are. Its tree is walked (tree.ts) and what came
+   * of it carried out and told; of a thing's act nothing is told when it brings nothing about.
    */
-  act(name: string, on?: string, whoName?: string) {
+  act(name: string, on?: string, whoName?: string, number?: string) {
     const who = whoName ? this.resolve(whoName) : YOU, st = this.s.people[who];
     if (!st) return this.refuse(`没有「${whoName}」这个人。`);
     if (!st.alive) return this.refuse(`${this.label(who)}已经死了。`);
-    const here = st.place, list = here ? this.actsAt(here, who) : [];
+    const here = st.place;
+    const mine = this.actions(who), action = Object.keys(mine).find(k => norm(k) === norm(name));
+    if (action) {
+      const target = on ? this.resolve(on) : undefined, ts = target ? this.s.people[target] : undefined;
+      if (!target || !ts) return this.refuse(on ? `没有「${on}」这个人。` : `${this.label(who)}的「${action}」要写对谁做（on）。`);
+      if (target === who) return this.refuse(`「${action}」是对别人做的。`);
+      if (!ts.alive) return this.refuse(`${this.label(target)}已经死了。`);
+      if (!here || ts.place !== here) return this.refuse(`${this.label(who)}在${here ?? '别处'}，${this.label(target)}在${ts.place ?? '别处'}：不在同一个地方，${action}不到。`);
+      return this.bringAbout(mine[action], who, target, here, `${this.label(who)}${action}${this.label(target)}`, action);
+    }
+    const list = here ? this.actsAt(here, who) : [];
     const of = on ? list.filter(x => norm(x.on) === norm(on)) : list;
     const found = of.find(x => norm(x.act.text) === norm(name)) ?? fuzzy(of, name, x => [x.act.text]);
     if (!here || !found) {
       const can = list.map(x => `${x.on}：${x.act.text}`);
-      return this.refuse(`${this.label(who)}在${here ?? '别处'}，${on ? `${on}上` : '那里'}没有「${name}」可做。${can.length ? `能做的：${can.join('、')}` : ''}`);
+      const onPeople = Object.keys(mine);
+      return this.refuse(`${this.label(who)}在${here ?? '别处'}，${on ? `${on}上` : '那里'}没有「${name}」可做。${can.length ? `能做的：${can.join('、')}` : ''}${onPeople.length ? `${can.length ? '；' : ''}对人能做的：${onPeople.join('、')}（on 写对谁）` : ''}`);
     }
-    const d = found.act.does;
-    if (!d) return;
-    // kept from happening: the model is told what comes of it then, if the data says
-    const otherwise = () => { if (d.otherwise) this.say(`（主持：${this.text(d.otherwise.trim())}）`); };
-    if ((d.who?.length && !d.who.map(w => this.resolve(w)).includes(who)) || !this.conditions(d.if, d.unless)) return otherwise();
-    if (d.by) {
-      // they come for it: only when alive and on a way here anyone could take, no locked door between
-      const by = this.resolve(d.by), bs = this.s.people[by];
-      const from = bs?.alive && bs.place ? place(this.mod, bs.place) : undefined, to = place(this.mod, here);
-      const r = from && to ? this.route(from, to) : null;
-      if (!r || !('path' in r)) return otherwise();
-      Object.assign(bs, { place: here, placedAt: this.s.time, doing: undefined, sound: undefined });
+    this.bringAbout(treeOf(found.act.does), who, undefined, here, undefined, undefined, number);
+  }
+
+  /**
+   * Walks a behavior's tree for the one who did it, and the one it was done to if any, and carries out what
+   * came of it. `said`: what was done, for an action on a person, told with what came of it. `dialed`: the
+   * number, for 拨号. The world's (hush) is kept for its reply; where the player sees it, the GM is told too.
+   */
+  private bringAbout(tree: Tree, who: string, target: string | undefined, here: string, said?: string, action?: string, dialed?: string) {
+    this.acting = this.hush;
+    this.aloud = this.hush && !!this.s.people[YOU]?.alive && this.inView().includes(here);
+    try {
+      this.comeOf(tree, who, target, here, said && `【${here}】${said}`, action, dialed);
+    } catch (err) {
+      // an expression of the data that cannot be read, an action it names that no one has
+      this.refuse(`资料有误：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.acting = this.aloud = false;
     }
-    if (d.flags) this.setFlags(d.flags);
-    if (d.text) this.say(`【${here}】${this.text(d.text)}`);
-    if (d.kill) this.kill(who, `死在${here}`);
+  }
+
+  /**
+   * What comes of a tree, carried out and told; and of the action that follows it (Outcome.next), the same
+   * way. `head`: what was done, told with what came of it (an action on a person, a check); without one (a
+   * thing's act) only the outcome's own text is told. `dialed`: the number, for a case's `dialed`. What the
+   * cases marked `also` bring about is carried out first. Returns the outcome, if any.
+   */
+  private comeOf(tree: Tree, who: string, target: string | undefined, here: string, head?: string | ((rolls: Roll[], o?: Outcome) => string), action?: string, dialed?: string): Outcome | undefined {
+    // a number of one side, or of anyone by name
+    const num: Lookup = (side, name) => {
+      const id = side === '自己' ? who : side === '目标' ? target : this.someone(side);
+      if (id === undefined) return undefined;
+      return name === '生命' ? this.life(id) : this.data.roles.attributes.some(a => a.id === name) ? this.attr(id, name) : undefined;
+    };
+    const rolls: Roll[] = [], also: Outcome[] = [];
+    const o = this.walk(tree, { who, here, num, rolls, also, dialed });
+    for (const x of also) this.carryOut(x, who, target, here, num);
+    const said = typeof head === 'function' ? head(rolls, o) : head;
+    if (said && !o) this.say(`${said}：没有引出什么。`);
+    if (o) this.carryOut(o, who, target, here, num, said, action);
+    return o;
+  }
+
+  /** Someone by name, when there is such a person. */
+  private someone(name: string): string | undefined {
+    const id = this.resolve(name);
+    return this.s.people[id] ? id : undefined;
+  }
+
+  /** An outcome carried out and told (comeOf): `said` and `action` as there. */
+  private carryOut(o: Outcome, who: string, target: string | undefined, here: string, num: Lookup, said?: string, action?: string) {
+    const to = !o.to ? target ?? who : o.to === '自己' ? who : o.to === '目标' ? target ?? who : this.someone(o.to);
+    if (to === undefined) throw new Error(`没有「${o.to}」这个人`);
+    const at = this.s.people[to]?.place ?? here;
+    const lost = o.damage === undefined ? undefined : calc(o.damage, num);
+    // an action on a person of the player's side, or by one of them, goes into the record, by the names the player knows
+    if (action && target && (this.ours(who) || this.ours(target))) {
+      this.log(action, `${this.shown(who)} → ${this.shown(target)}${o.text ? `：${o.text.trim().replace(/。$/, '')}` : ''}${lost !== undefined && lost < 1 ? '，没有受伤' : ''}`);
+    }
+    if (o.flags) this.setFlags(o.flags);
+    if (o.text) this.say(said ? `${said}：${this.text(o.text)}` : `【${here}】${this.text(o.text)}`);
+    else if (said) this.say(`${said}。`);
+    if (o.gm) this.say(`（提示：${this.text(o.gm.trim())}）`);
+    if (lost !== undefined) {
+      if (lost >= 1) this.hurt(to, lost);
+      else this.say(`${this.label(to)}没有受伤。`);
+    }
+    if (o.pollution) this.pollute(to, o.pollution);
+    if (o.track) for (const [k, v] of Object.entries(o.track)) this.addTrack(to, k, v);
+    if (o.lose) this.drop(o.lose, 1, to);
+    if (o.die) this.kill(to, at ? `死在${at}` : '死了');
+    if (o.next) {
+      const doer = this.resolve(o.next.who), ds = this.s.people[doer];
+      const theirs = this.actions(doer), next = Object.keys(theirs).find(k => norm(k) === norm(o.next!.act));
+      if (!ds) throw new Error(`没有「${o.next.who}」这个人`);
+      if (!next) throw new Error(`${doer}没有「${o.next.act}」这个行为`);
+      if (doer === to || !this.s.people[to]?.alive) return;
+      if (!ds.alive || !at || ds.place !== at) this.say(`${this.label(doer)}不在${this.label(to)}身边，没有${next}（${next}的人要和对方在同一个地点）。`);
+      else this.comeOf(theirs[next], doer, to, at, `【${at}】${this.label(doer)}${next}${this.label(to)}`, next);
+    }
+  }
+
+  /**
+   * The outcome of a tree: of its first case whose conditions all hold, which may be a tree again. For the
+   * cases by chance of one tree a single d100 is rolled, and each takes the next share of the hundred as it is
+   * come to: 45 then 20 are 1–45 and 46–65, the rest falling to what comes after. A case marked `also` that
+   * holds puts what it brings about in `also`, and the cases after it are tried as though it had not held.
+   */
+  private walk(tree: Tree, w: { who: string; here: string; num: Lookup; rolls: Roll[]; also: Outcome[]; dialed?: string }): Outcome | undefined {
+    const { who, here, num, rolls } = w;
+    let rolled: Roll | undefined, taken = 0;
+    const digits = (n: unknown) => String(n).replace(/[^\d*#]/g, '');
+    const holds = (c: Tree[number]) => !(c.who?.length && !c.who.map(x => this.resolve(x)).includes(who))
+      && !(c.dialed?.length && !(w.dialed && c.dialed.some(n => digits(n) === digits(w.dialed))))
+      && this.conditions(c.if, c.unless) && !(c.test !== undefined && !(calc(c.test, num) > 0));
+    const share = (c: Tree[number]) => Math.max(0, Math.round(calc(c.chance!, num)));
+    for (const [i, c] of tree.entries()) {
+      if (!holds(c)) continue;
+      if (c.by && !this.comes(c.by, here, false)) continue;
+      if (c.also) {
+        if (c.chance !== undefined) throw new Error('写了 also 的一条不能有 chance');
+        if (c.by) this.comes(c.by, here, true);
+        const o = Array.isArray(c.then) ? this.walk(c.then, w) : c.then;
+        if (o) w.also.push(o);
+        continue;
+      }
+      if (c.chance !== undefined) {
+        if (!rolled) rolls.push(rolled = { roll: 1 + Math.floor(Math.random() * 100), shares: [] });
+        rolled.shares.push(share(c));
+        taken += rolled.shares.at(-1)!;
+        if (rolled.roll > taken) continue;
+      }
+      if (c.by) this.comes(c.by, here, true);
+      // the shares of the cases by chance after the one taken too: what is shown of the roll is all it was rolled against
+      if (rolled) for (const d of tree.slice(i + 1)) if (d.chance !== undefined && !d.by && !d.also && holds(d)) rolled.shares.push(share(d));
+      return Array.isArray(c.then) ? this.walk(c.then, w) : c.then;
+    }
+    return undefined;
+  }
+
+  /**
+   * Whether someone alive can get to a place the way anyone could: no locked door between, a climb of their
+   * own does not count. With `go`, they are there.
+   */
+  private comes(name: string, here: string, go: boolean): boolean {
+    const by = this.resolve(name), bs = this.s.people[by];
+    const from = bs?.alive && bs.place ? place(this.mod, bs.place) : undefined, to = place(this.mod, here);
+    const r = from && to ? this.route(from, to) : null;
+    if (!r || !('path' in r)) return false;
+    if (go) Object.assign(bs, { place: here, placedAt: this.s.time, doing: undefined, sound: undefined });
+    return true;
   }
 
   // ———————————————————————————— where the items are
@@ -1122,7 +1283,7 @@ export class Engine {
   private ruleNote(r: Rule): string {
     if (!r.gm || !this.gm || this.s.known.includes(`规:${r.id}`)) return '';
     this.s.known.push(`规:${r.id}`);
-    return `（主持：${r.gm.trim()}）`;
+    return `（提示：${r.gm.trim()}）`;
   }
 
   /** The key a clue is kept under: its id, or "·text" for one the GM wrote down. */
@@ -1142,7 +1303,7 @@ export class Engine {
     if (this.s.clues.includes(key)) return;
     this.s.clues.push(key);
     this.s.found![key] = { at, t: this.now() };
-    if (c) this.say(`【线索·${c.name ?? c.id}】${c.text.trim()}${c.gm ? `（主持：${c.gm.trim()}）` : ''}`);
+    if (c) this.say(`【线索·${c.name ?? c.id}】${c.text.trim()}${c.gm ? `（提示：${c.gm.trim()}）` : ''}`);
     else this.say(`【记下】${id}`);
     this.log('线索', c?.name ?? id);
   }
@@ -1238,7 +1399,7 @@ export class Engine {
       } else {
         // kept by its id, whatever name it was given by
         Object.assign(st, { place: ch.place === '不在场' ? undefined : to?.id ?? ch.place, placedAt: this.s.time, doing: ch.doing });
-        if (offPage && st.alive && to?.enter?.kill && this.conditions(undefined, to.enter.unless)) {
+        if (offPage && st.alive && to?.enter?.kill && this.befalls(id, to.enter) && this.conditions(undefined, to.enter.unless)) {
           this.say(`【${to.id}】${to.enter.text}`);
           this.kill(id, `死在${to.id}`);
         }
@@ -1259,10 +1420,10 @@ export class Engine {
       this.teach(rule ? `规则:${rule.id}` : this.clueKey(x), [id]);
     }
     if (ch.learn?.length) this.say(`${this.label(id)}知道了：${ch.learn.join('、')}`);
-    // a wound written below zero is a healing
-    const heal = (ch.heal ?? 0) + (ch.wound && ch.wound < 0 ? -ch.wound : 0);
-    if (heal > 0) st.wound = Math.max(0, st.wound - heal);
-    if (ch.wound && ch.wound > 0) this.hurt(id, ch.wound);
+    // a damage written below zero is a healing
+    const heal = (ch.heal ?? 0) + (ch.damage && ch.damage < 0 ? -ch.damage : 0);
+    if (heal > 0) this.heal(id, heal);
+    if (ch.damage && ch.damage > 0) this.hurt(id, ch.damage);
     if (ch.track) for (const [k, v] of Object.entries(ch.track)) this.addTrack(id, k, v);
     if (ch.pollution) this.pollute(id, ch.pollution);
     if (ch.money) {
@@ -1273,7 +1434,7 @@ export class Engine {
     }
     if (ch.alive === false && st.alive) this.kill(id, '死了');
     if (ch.alive === true && !st.alive && offPage) this.refuse(`${this.label(id)}已经死了，死人不会再活过来。`);
-    else if (ch.alive === true && !st.alive) { st.alive = true; st.wound = Math.min(st.wound, 3); this.say(`${this.label(id)}还活着。`); }
+    else if (ch.alive === true && !st.alive) { st.alive = true; if (st.life !== undefined && st.life < 1) st.life = 1; this.say(`${this.label(id)}还活着。`); }
   }
 
   /**
@@ -1303,17 +1464,64 @@ export class Engine {
     this.say(`${this.label(id)}：${fresh.join('、')}的作息取消了。`);
   }
 
-  hurt(id: string, levels: number) {
-    const st = this.state(id);
-    if (!st.alive || !(levels > 0)) return;
-    st.wound += levels;
-    if (st.wound >= WOUNDS.length) return this.kill(id, '伤重死去');
-    this.say(`${this.label(id)}：${WOUNDS[st.wound]}。`);
-    if (this.ours(id)) this.log('受伤', `${this.shown(id)}：${WOUNDS[st.wound]}`);
+  /** The most life someone has: what their data says, LIFE when it says nothing. */
+  maxLife(id: string): number {
+    const v = Number(this.def(id)?.life ?? (this.profile(id) as Character | undefined)?.life);
+    return v > 0 ? v : LIFE;
+  }
+  /** The life someone has left. */
+  life(id: string): number {
+    const max = this.maxLife(id);
+    return Math.max(0, Math.min(max, this.s.people[id]?.life ?? max));
+  }
+  /** How badly someone is hurt, by the share of their life left: the entry of the data's list, and its place in it (0: unhurt). */
+  wound(id: string): { n: number; id: string; factor: number; effect: string } {
+    const list = this.data.roles.condition.wounds, left = (this.life(id) / this.maxLife(id)) * 100;
+    const i = list.findIndex(w => left >= w.from), n = i < 0 ? list.length - 1 : i;
+    return { n, ...list[n] };
+  }
+  /** An attribute as the data has it: the player's or a companion's profile, the cast's, else an ordinary person's. */
+  rawAttr(id: string, attr: string): number {
+    return this.profile(id)?.attributes[attr] ?? this.def(id)?.attributes?.[attr] ?? this.data.roles.ordinary;
+  }
+  /**
+   * An attribute as their state leaves it, which is what checks and the behaviors' trees count with: 体魄 and
+   * 身手 times the wound's factor, less the penalty when weak from hunger; 心志 less the penalty when polluted.
+   */
+  attr(id: string, attr: string): number {
+    const c = this.s.carry[id], penalty = this.data.roles.check.penalty;
+    let v = this.rawAttr(id, attr);
+    if (BODY.includes(attr)) v = Math.round(v * this.wound(id).factor) - (c && this.hunger(id) >= 4 ? penalty : 0);
+    else if (attr === '心志' && (c?.pollution ?? 0) >= 50) v -= penalty;
+    return Math.max(0, v);
+  }
+
+  /** Someone loses life: at none they die. */
+  hurt(id: string, damage: number) {
+    const st = this.state(id), lost = Math.round(damage);
+    if (!st.alive || !(lost > 0)) return;
+    const before = this.life(id), after = Math.max(0, before - lost);
+    st.life = after;
+    if (this.aloud) this.toldOf.add(id);
+    if (!after) { this.say(`${this.label(id)}：生命 ${before}→0。`); return this.kill(id, '伤重死去'); }
+    const w = this.wound(id);
+    this.say(`${this.label(id)}：生命 ${before}→${after}（${w.id}）。`);
+    if (this.ours(id)) this.log('受伤', `${this.shown(id)}：生命 ${before}→${after}（${w.id}）`);
+  }
+
+  /** Someone gets life back, up to what they can have. */
+  heal(id: string, amount: number) {
+    const st = this.state(id), before = this.life(id), after = Math.min(this.maxLife(id), before + Math.round(amount));
+    if (!st.alive || after <= before) return;
+    st.life = after;
+    this.say(`${this.label(id)}：生命 ${before}→${after}（${this.wound(id).id}）。`);
   }
 
   /** The player and the teammates: whose wounds and deaths go into the player's record. */
   private ours(id: string): boolean { return id === YOU || !!this.s.carry[id] || this.teammates().includes(id); }
+
+  /** Whether what a place does to those who enter it befalls this person: with `who: players`, only the player and the teammates. */
+  private befalls(id: string, enter: { who?: string }): boolean { return enter.who !== 'players' || id === YOU || this.teammates().includes(id); }
 
   kill(id: string, how: string) {
     const st = this.state(id);
@@ -1322,6 +1530,7 @@ export class Engine {
     st.doing = undefined;
     st.sound = undefined;
     if (id === YOU) this.youDied = true;
+    if (this.aloud) this.toldOf.add(id);
     this.say(`【死亡】${this.label(id)}${how}。`);
     if (this.ours(id) && (id === YOU || this.s.people[YOU]?.alive !== false)) this.log('死亡', `${this.shown(id)}${how}`);
     if (this.inHub && id !== YOU && !this.s.history.dead.includes(id)) this.s.history.dead.push(id);
@@ -1409,6 +1618,8 @@ export class Engine {
     if (m.loop && s.loop) {
       const players = this.players();
       if (players.length && players.every(p => !s.people[p].alive)) return this.resetLoop();
+      // the last waking: whatever becomes of the others, the player does not wake again, so nobody waits for it
+      if (!s.people[YOU]?.alive && s.loop.lives <= 1) return this.gameOver(this.text(m.loop.last));
       if (!s.people[YOU]?.alive && !this.waitSaid && !this.worldRuns) this.waitNotice();
       return;
     }
@@ -1422,7 +1633,7 @@ export class Engine {
     this.waitSaid = true;
     const alive = this.players().filter(p => s.people[p].alive).map(p => this.label(p)).join('、');
     if (this.youDied) this.say(`【等待】${this.label(YOU)}死了，还活着的玩家：${alive}。${this.text(m.loop.wait)}${ASIDE}`);
-    else this.say(`（主持：${this.label(YOU)}已经死了，还活着的玩家：${alive}。接着用变动推进他们的事，这些都不写进故事；工具不再这样提醒时，再写玩家死去的那一刻和工具报出的事。）`);
+    else this.say(`（提示：${this.label(YOU)}已经死了，还活着的玩家：${alive}。接着用变动推进他们的事，这些都不写进故事。）`);
   }
 
   /**
@@ -1463,8 +1674,8 @@ export class Engine {
     this.s.phase = 'dead';
     const then = close ? `，最后一句写「${close}」` : '';
     this.say(this.youDied
-      ? `${this.text(`【退房】${this.label(YOU)}死了，故事到此结束：写下{他|她}死去的那一刻`)}${then}，然后停笔。${ASIDE}`
-      : `【退房】故事到此结束，别的玩家怎样不写进故事。${this.label(YOU)}死去的那一刻还没写的话，先写它${close ? `；最后另起一段，只写「${close}」` : ''}，然后停笔。${ASIDE}`);
+      ? `${this.text(`【退房】${this.label(YOU)}死了，故事到此结束：写下{他|她}死去的那一刻`)}${then}。${ASIDE}`
+      : `【退房】故事到此结束，别的玩家怎样不写进故事。${this.label(YOU)}死去的那一刻还没写的话，先写它${close ? `；最后另起一段，只写「${close}」` : ''}。${ASIDE}`);
     this.log('死亡', '退房');
   }
 
@@ -1556,7 +1767,7 @@ export class Engine {
     mine.brand = p.brand;
     mine.room = p.room ?? '802';
     for (const c of this.data.roles.companions) if (s.carry[c.id]) Object.assign(s.carry[c.id], { number: c.number, brand: c.brand, room: c.room });
-    this.say(`（主持：新业主们站在8楼电梯口。物业女会迎接他们、宣布房号（${this.label(YOU)} ${mine.room}${this.data.roles.companions.filter(c => s.people[c.id]?.alive).map(c => `，${c.id} ${c.room}`).join('')}）、发奖金、带他们入住。身上的编号烙印要过一阵才会被发现：${this.label(YOU)}的是${mine.number}，${mine.brand ? `在${mine.brand}` : '位置由你定'}。）`);
+    this.say(`（提示：新业主们站在8楼电梯口。物业女会迎接他们、宣布房号（${this.label(YOU)} ${mine.room}${this.data.roles.companions.filter(c => s.people[c.id]?.alive).map(c => `，${c.id} ${c.room}`).join('')}）、发奖金、带他们入住。身上的编号烙印要过一阵才会被发现：${this.label(YOU)}的是${mine.number}，${mine.brand ? `在${mine.brand}` : '位置由你定'}。）`);
   }
 
   /** Into the elevator: the next game on the list, or one the GM makes up. */
@@ -1586,49 +1797,28 @@ export class Engine {
 
   // ———————————————————————————— checks
 
+  /**
+   * A check: the GM's tree for something whose outcome is not sure, walked as the data's trees are. In it 自己
+   * is the player, anyone is written by name, and an outcome falls on the player unless it says on whom. Who
+   * comes or who did it (by, who) are the data's conditions: a tree of the GM's moves no one.
+   */
   check(a: CheckArgs): void {
-    const roles = this.data.roles, rule = roles.check, who = this.resolve(a.who ?? YOU), st = this.s.people[who];
-    if (st && !st.alive) return this.refuse(`${this.label(who)}已经死了。`);
-    const prof = this.profile(who);
-    const attr = roles.attributes.find(x => x.id === a.attribute)?.id;
-    if (!attr) return this.refuse(`没有这个属性：${a.attribute}。属性：${roles.attributes.map(x => x.id).join('、')}`);
-    const base = prof ? (prof.attributes[attr] ?? 0) : a.value;
-    if (base === undefined) return this.refuse(`${this.label(who)}没有属性资料，请给出 value（0到100）。`);
-    const diff = rule.difficulty[a.difficulty ?? '普通'] ?? 0, step = rule.penalty;
-    const mods: string[] = [];
-    let penalty = 0;
-    if (st && st.wound >= 2 && (attr === '体魄' || attr === '身手')) { penalty -= step; mods.push(`重伤−${step}`); }
-    if (this.s.carry[who] && this.hunger(who) >= 4 && (attr === '体魄' || attr === '身手')) { penalty -= step; mods.push(`虚弱−${step}`); }
-    if ((this.s.carry[who]?.pollution ?? 0) >= 50 && attr === '心志') { penalty -= step; mods.push(`污染−${step}`); }
-    const spec = a.specialty ? rule.specialty : 0;
-    const bonus = Math.max(-rule.bonus, Math.min(rule.bonus, a.bonus ?? 0));
-    const target = base + spec + diff + bonus + penalty;
-    const roll = 1 + Math.floor(Math.random() * 100);
-    // how far over the target the roll went picks the band: 0 success, 1 at a cost, 2 failure; the sure rolls override
-    const over = roll <= rule.always.success ? 0 : roll >= rule.always.failure ? Infinity : roll - target;
-    const found = rule.results.findIndex(r => r.over !== undefined && over <= r.over);
-    const level = found < 0 ? rule.results.length - 1 : found, band = rule.results[level];
-    const parts = [`${attr}${base}`, spec ? `专长+${spec}` : '', diff ? `${a.difficulty}${diff}` : '', bonus ? `情境${bonus > 0 ? '+' : ''}${bonus}` : '', ...mods].filter(Boolean);
-    this.say(`【判定·${a.action}】${this.label(who)}：d100 掷出 ${roll}，目标 ${target}（${parts.join(' ')}）：${band.name}。${band.effect}`);
-    this.log('判定', `${this.shown(who)}·${a.action}（${attr}）`, { dice: [roll], mods: parts.join(' '), total: target, result: band.name });
-    const cost = level === 0 ? undefined : level === 1 ? a.partial : a.cost;
-    if (cost) this.pay(who, cost);
-    else if (level === 1 && !a.partial) this.say('（主持：有代价的成功，没有声明部分代价，请写出一个别的麻烦。）');
+    if (!Array.isArray(a.tree) || !a.tree.length) return this.refuse('判定要给一棵树：tree 是几条分支，每条写 then（结果），前面的分支写 chance（占百分之几）。');
+    const own = (t: Tree): Tree => t.map(({ by: _by, who: _who, then, ...c }) => ({ ...c, then: Array.isArray(then) ? own(then) : then }));
+    const here = this.where() ?? '', name = `【判定${a.action ? `·${a.action}` : ''}】`;
+    try {
+      // the roll goes into the record before what came of it (a wound, a death)
+      this.comeOf(own(a.tree), YOU, undefined, here, (rolls, o) => {
+        this.log('判定', a.action ?? o?.text ?? '', { dice: rolls.map(r => r.roll), mods: rolls.length ? `机会 ${rolls.map(r => r.shares.join('／')).join('，')}` : undefined, result: a.action ? o?.text : undefined });
+        return `${name}${rolls.map(r => `d100 掷出 ${r.roll}（各条的机会：${r.shares.join('、')}）`).join('，')}`;
+      });
+    } catch (err) {
+      return this.refuse(`判定里有读不懂的地方：${err instanceof Error ? err.message : String(err)}`);
+    }
     this.afterDeaths();
     this.sight();
     this.reveal();
     this.checkEndings();
-  }
-
-  private pay(who: string, c: Cost) {
-    const id = c.to ? this.resolve(c.to) : who;
-    if (c.text) this.say(`代价：${c.text}`);
-    if (c.wound) this.hurt(id, c.wound);
-    if (c.pollution) this.pollute(id, c.pollution);
-    if (c.track) for (const [k, v] of Object.entries(c.track)) this.addTrack(id, k, v);
-    if (c.lose) this.drop(c.lose, 1, id);
-    if (c.flags) this.setFlags(c.flags);
-    if (c.die) this.kill(id, '死了');
   }
 
   // ———————————————————————————— the world
@@ -1640,19 +1830,39 @@ export class Engine {
   }
 
   /**
+   * What of a world's answer is the player's: their entry among the people, what is taken from them or done
+   * by them. An answer with any of it is not carried out at all (runWorld asks again): the rest of it was
+   * written around what it did to the player. An attack on the player is not of these: it is the world's to
+   * make, and the engine counts what comes of it.
+   */
+  playerParts(w: WorldChange): string[] {
+    const mine = (who: unknown) => typeof who === 'string' && !!who && this.resolve(who) === YOU;
+    return [
+      ...(w.people ?? []).filter(p => mine(p.id)).map(p => `people 里的${p.id}`),
+      ...(w.take ?? []).filter(t => !t.who || mine(t.who) || mine(t.from)).map(t => `take 里的${t.item}`),
+      ...(w.drop ?? []).filter(d => !d.who || mine(d.who)).map(d => `drop 里的${d.item}`),
+      ...(w.acts ?? []).filter(a => !a.who || mine(a.who)).map(a => `acts 里的${a.act}`),
+    ];
+  }
+
+  /**
    * Carries out what the world decided for the minutes just passed, and tells the GM only what the player
    * perceives of it: someone coming in or going out where the player is, what happens to the people there,
    * who is seen and what they do in the places in view (inView), the doors there opened or shut, the new
-   * sounds within earshot. The rest is not said and not recorded; the GM's data still comes into play as it
-   * does (someone met, a flag set). Returns what of it was not done, and why, for the world.
+   * sounds within earshot, and what came of an act done in view (an attack on someone there, on the player
+   * too). The rest is not said and not recorded; the GM's data still comes into play as it does (someone met,
+   * a flag set). Returns what of it was not done, and why, for the world; what came of its acts is in `came`.
    */
   applyWorld(w: WorldChange): string[] {
     const s = this.s, here = s.people[YOU]?.alive ? this.where() : undefined;
-    const before = new Map(Object.entries(s.people).map(([id, st]) => [id, { place: st.place, alive: st.alive, wound: st.wound, doing: st.doing }]));
+    const before = new Map(Object.entries(s.people).map(([id, st]) => [id, { place: st.place, alive: st.alive, life: this.life(id), doing: st.doing }]));
     const heard = new Set(this.heard().map(h => `${h.place}|${h.text}`));
     const viewBefore = this.inView(), doorsBefore = this.doorsInView(), flagsBefore = { ...s.flags };
     this.hush = true;
     const refused: string[] = (this.hushed = []);
+    this.came = [];
+    this.witnessed = [];
+    this.toldOf = new Set();
     try {
       for (const p of w.people ?? []) {
         const id = this.resolve(String(p.id ?? ''));
@@ -1681,14 +1891,14 @@ export class Engine {
       }
       for (const a of w.acts ?? []) {
         if (who(a) === YOU) refused.push(`${a.act}：玩家不归你动。`);
-        else this.act(a.act, a.on, who(a));
+        else this.act(a.act, a.on, who(a), a.number);
       }
     } finally {
       this.hush = false;
       this.hushed = [];
     }
     if (here) {
-      const seen: string[] = [];
+      const seen: string[] = [], told = this.toldOf;
       const view = new Set([...viewBefore, ...this.inView()]);
       const inSight = (at: string | undefined) => !!at && at !== here && view.has(at);
       for (const [id, st] of Object.entries(s.people)) {
@@ -1698,8 +1908,10 @@ export class Engine {
         const isHere = st.place === here, wasHere = was.place === here;
         if (isHere && !wasHere) seen.push(st.alive ? `${name}进了${here}${st.doing ? `：${st.doing}` : ''}` : `${name}的尸体在${here}`);
         else if (wasHere && !isHere) seen.push(`${name}离开了${here}${st.place ? `，往${st.place}去了` : ''}`);
+        // a wound or a death already told as what came of an act is not told again
+        else if (told.has(id) && (!st.alive || this.life(id) < was.life)) continue;
         else if (isHere && was.alive && !st.alive) seen.push(`${name}死了`);
-        else if (isHere && st.alive && st.wound > was.wound) seen.push(`${name}：${WOUNDS[Math.min(st.wound, 3)]}`);
+        else if (isHere && st.alive && this.life(id) < was.life) seen.push(`${name}：${this.wound(id).id}`);
         // in sight, in a place the player looks into
         else if (inSight(st.place) && was.alive && !st.alive) seen.push(`${name}在${st.place}死了`);
         else if (inSight(st.place) && st.alive && (st.place !== was.place || st.doing !== was.doing)) seen.push(`${name}在${st.place}${st.doing ? `：${st.doing}` : ''}`);
@@ -1711,6 +1923,7 @@ export class Engine {
       }
       for (const h of this.heard()) if (!heard.has(`${h.place}|${h.text}`)) seen.push(`${h.place}传来${h.text}`);
       if (seen.length) this.say(`【${this.now()}】${seen.join('；')}。`);
+      for (const line of this.witnessed) this.out.push(line);
     }
     this.sight();
     this.reveal();
@@ -1732,48 +1945,99 @@ export class Engine {
 
   // ———————————————————————————— the update tool
 
+  /**
+   * One change, whole: what the action did, the walk, the time it took, then looking and handling things.
+   * With a world (tools.ts) it is done in two parts, `before` and `after`, and the world is asked between
+   * them: it decides what the people away from the player do in the time about to pass, before the clock moves.
+   */
   apply(ch: Change) {
-    if (this.s.phase === 'creation') return this.refuse('玩家还没有建好角色。');
-    if (this.s.phase === 'dead') return this.refuse('玩家已经死了，故事结束。');
-    if (ch.enter) { this.enter(ch.enter); return this.reveal(); }
-    // What the action did comes first, then the walk, then the time it took; looking and handling things happen where the walk ends.
-    // What has come into play is handed over at each step, so a person met on the way is not missed.
-    // With the player dead, what becomes of the others is decided off the page: the time passes first, so a
-    // death is recorded when it happened, after it.
-    // The player's death, the loop starting over or the end of the story ends the call there: the rest of it
-    // was never done.
-    const offPage = this.waiting, n = this.s.loop?.n;
-    const ended = () => {
-      if (this.s.phase === 'play' && this.s.loop?.n === n && (offPage || this.s.people[YOU]?.alive)) return false;
-      this.afterDeaths();
-      if (this.s.phase === 'play') { this.sight(); this.reveal(); this.checkEndings(); }
-      return true;
-    };
-    const people = () => {
-      for (const p of ch.people ?? []) this.changePerson(p);
-      for (const x of ch.expose ?? []) this.expose(x.who, x.what, x.qty);
-      this.reveal();
-      return ended();
-    };
+    if (this.before(ch)) this.after(ch);
+  }
+
+  /** what `before` found, for `after`: the player was dead already, the loop it was in, the sounds are heard */
+  private begun?: { offPage: boolean; n?: number; heard: boolean };
+
+  /**
+   * The player's death, the loop starting over or the end of the story ends a change there: the rest of it
+   * was never done.
+   */
+  private ended(): boolean {
+    const { offPage, n } = this.begun ?? { offPage: false, n: this.s.loop?.n };
+    if (this.s.phase === 'play' && this.s.loop?.n === n && (offPage || this.s.people[YOU]?.alive)) return false;
+    this.afterDeaths();
+    if (this.s.phase === 'play') { this.sight(); this.reveal(); this.checkEndings(); }
+    return true;
+  }
+  private peopleOf(ch: Change): boolean {
+    for (const p of ch.people ?? []) this.changePerson(p);
+    for (const x of ch.expose ?? []) this.expose(x.who, x.what, x.qty);
+    this.reveal();
+    return this.ended();
+  }
+
+  /**
+   * The first part of a change, before any time passes: what the action did (flags, people, what was taken
+   * in). `ahead`: a world is about to decide the time to come, so the sounds of the step are heard now, for it
+   * to know of them. False when the change ends there (refused, an elevator taken, a death).
+   * With the player dead, what becomes of the others is decided off the page: the time passes first (`after`),
+   * so a death is recorded when it happened.
+   */
+  before(ch: Change, ahead = false): boolean {
+    if (this.s.phase === 'creation') { this.refuse('玩家还没有建好角色。'); return false; }
+    if (this.s.phase === 'dead') { this.refuse('玩家已经死了，故事结束。'); return false; }
+    if (ch.enter) { this.enter(ch.enter); this.reveal(); return false; }
+    this.begun = { offPage: this.waiting, n: this.s.loop?.n, heard: false };
     if (ch.flags) this.setFlags(ch.flags);
-    if (!offPage && people()) return;
+    if (!this.begun.offPage && this.peopleOf(ch)) return false;
+    if (ahead && ch.sounds?.length) { this.hear(ch.sounds); this.begun.heard = true; }
+    return true;
+  }
+
+  /**
+   * The time the rest of a change is to take: the walk, when it can be made, and the minutes. `walk` alone is
+   * what cannot be cut short. Nothing when the walk cannot be made: then no time passes at all.
+   */
+  timeAhead(ch: Change): { walk: number; total: number } {
+    let walk = 0;
+    if (ch.move) {
+      const m = this.mod, cur = this.where(), from = cur ? place(m, cur) : undefined;
+      if (!this.s.people[YOU]?.alive) return { walk: 0, total: 0 };
+      if (m.id !== IMPROVISED) {
+        const to = this.findPlace(ch.move), r = from && to && from.id !== to.id ? this.route(from, to) : null;
+        if (!r || !('path' in r)) return { walk: 0, total: 0 };
+        walk = r.minutes;
+      }
+    }
+    return { walk, total: walk + Math.max(0, Number(ch.minutes) || 0) };
+  }
+
+  /**
+   * The rest of a change: the walk, then the time, then looking and handling things where the walk ends. What
+   * has come into play is handed over at each step, so a person met on the way is not missed.
+   * `minutes`: how long the time after the walk is, when the world gave its own in place of the GM's;
+   * `world`: carries out what the world decided for this time, as it has passed.
+   */
+  after(ch: Change, o: { minutes?: number; world?: () => void } = {}) {
+    const offPage = this.begun?.offPage ?? false;
     const stopped = ch.move ? (() => { const before = this.refusals; this.move(ch.move!, ch.with); this.reveal(); return this.refusals > before; })() : false;
-    if (ended()) return;
+    if (this.ended()) return;
+    const minutes = o.minutes ?? ch.minutes;
     if (ch.minutes && stopped) this.say(`（没有走成，${ch.minutes}分钟没有算进去。）`);
-    else if (ch.minutes) {
-      this.advance(ch.minutes);
-      this.say(`过了${ch.minutes}分钟，现在${this.now()}。`);
+    else if (minutes) {
+      this.advance(minutes);
+      this.say(`过了${minutes}分钟${ch.minutes && minutes !== ch.minutes ? `（原本要过${ch.minutes}分钟）` : ''}，现在${this.now()}。`);
       this.reveal();
     }
-    if (ended()) return;
-    if (offPage && people()) return;
-    if (ch.sounds?.length) this.hear(ch.sounds);
+    if (this.ended()) return;
+    if (!stopped && o.world) { o.world(); if (this.ended()) return; }
+    if (offPage && this.peopleOf(ch)) return;
+    if (ch.sounds?.length && !this.begun?.heard) this.hear(ch.sounds);
     if (ch.open) this.open(ch.open);
     if (ch.look) this.look(ch.look);
     for (const t of ch.take ?? []) this.pick(t);
     for (const d of ch.drop ?? []) this.drop(d.item, d.qty ?? 1, d.who ? this.resolve(d.who) : YOU);
-    for (const a of ch.acts ?? []) this.act(a.act, a.on, a.who);
-    if (ch.acts?.length && ended()) return;
+    for (const a of ch.acts ?? []) this.act(a.act, a.on, a.who, a.number);
+    if (ch.acts?.length && this.ended()) return;
     for (const b of ch.buy ?? []) this.buy(b.item, b.qty ?? 1);
     for (const w of ch.eat ?? []) this.eat(w);
     for (const c of ch.clues ?? []) this.addClue(c);

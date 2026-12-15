@@ -21,7 +21,7 @@ import type { WorldReply } from './world';
 /** SillyTavern's ToolManager.RECURSE_LIMIT: the rounds of tool calls it carries out in one reply */
 export const ROUNDS = 5;
 /** added to the results of the last round a reply can have */
-export const LAST_ROUND = '【这次回复的工具调用到此为止：照以上结果写正文，不再调用工具】';
+export const LAST_ROUND = '【这一次的工具调用到此为止：照以上结果写正文，不再调用工具】';
 
 /** every change seen on a message, by id: undoing needs the changes of messages that are gone */
 const known = new Map<string, Change>();

@@ -11,6 +11,7 @@ import { diff, plan, redo, undo, type Change } from '../examples/haiye/src/histo
 import { worldReply, worldToolChoice } from '../examples/haiye/src/st';
 import { directorMacro, rolesMacro, stateMacro } from '../examples/haiye/src/text';
 import { lookup, makeTools } from '../examples/haiye/src/tools';
+import { calc, exprsOf, treeOf } from '../examples/haiye/src/tree';
 import { applySummary, newLog, presetMessages, presetParams, turnInput, worldChat, type PresetData, type WireMessage, type WorldAsk, type WorldLog } from '../examples/haiye/src/world';
 
 const dir = path.resolve(__dirname, '../examples/haiye/worldbooks/骇夜/资料');
@@ -87,7 +88,7 @@ describe('食人魔之夜', () => {
     expect(s.loop!.n).toBe(1);
     // the others live: decide what becomes of them first, then write the death and what the tools report
     expect(e.result()).toContain('【等待】邵澜死了，还活着的玩家：蒋明燃、饼叔。玩家看不到死后的事');
-    expect(e.result()).toContain('然后再写这段回复：玩家死去的那一刻还没写的话，先写它');
+    expect(e.result()).toContain('直到工具不再提醒你推进。');
     expect(e.result()).not.toMatch(/又醒|重新醒|醒过来|会醒|重来/); // nothing said before tells the GM the player will wake
     expect(s.phase).toBe('play');
     expect(e.waiting).toBe(true);
@@ -95,7 +96,7 @@ describe('食人魔之夜', () => {
     expect(run(s, x => x.apply({ move: '次卧' })).refused).toBe(true); // the dead cannot move
     // an off-page step that settles nothing is answered with a reminder to go on
     e = run(s, x => x.apply({ minutes: 10, people: [{ id: '蒋明燃', alive: false }] }));
-    expect(e.result()).toContain('（主持：邵澜已经死了，还活着的玩家：饼叔。接着用变动推进');
+    expect(e.result()).toContain('（提示：邵澜已经死了，还活着的玩家：饼叔。接着用变动推进');
     expect(e.result()).not.toMatch(/又醒|重新醒|醒过来|会醒|重来/);
     expect(e.result()).not.toContain('【等待】');
     e = run(s, x => x.apply({ minutes: 5, people: [{ id: '饼叔', alive: false }] }));
@@ -146,6 +147,17 @@ describe('食人魔之夜', () => {
     expect(run(s, x => x.apply({ minutes: 1 })).result()).toContain('故事结束');
   });
 
+  it('on the last waking the player\'s death ends the game at once: nobody waits for what becomes of the others', () => {
+    const s = start();
+    s.loop = { n: 4, lives: 1 };
+    const e = run(s, x => x.apply({ people: [{ id: '你', alive: false }] }));
+    expect(s.phase).toBe('dead');
+    expect(e.waiting).toBe(false); // the world is not asked to run the rest
+    expect(s.people['饼叔'].alive).toBe(true);
+    expect(e.result()).toContain('写下他死去的那一刻，最后一句写「这一次，再也没有醒来。」');
+    expect(e.result()).not.toContain('【等待】');
+  });
+
   it('with the player dead, the others keep to the map: no way out but an ending, the stairwell kills, the dead stay dead', () => {
     const s = start();
     run(s, x => x.apply({ move: '楼梯间' }));
@@ -163,10 +175,29 @@ describe('食人魔之夜', () => {
     expect(e.result()).toContain('你猛地吸进一口气'); // the last of them: the module starts over
   });
 
+  it('the stairwell kills only the players: 李诚远 coming home through it lives', () => {
+    const s = start();
+    gm(s, e => e.applyWorld({ people: [{ id: '李诚远', place: '楼梯间' }, { id: '蒋明燃', place: '楼梯间' }] }));
+    expect(s.people['李诚远'].alive).toBe(true);
+    expect(s.people['李诚远'].place).toBe('楼梯间');
+    expect(s.people['蒋明燃'].alive).toBe(false);
+  });
+
+  it('dead, the player perceives nothing more: what happens meanwhile is not in their record', () => {
+    const s = start();
+    run(s, x => x.apply({ people: [{ id: '你', alive: false }] }));
+    expect(s.log[0]).toMatchObject({ kind: '死亡' });
+    const lines = s.log.length;
+    // the owl calls at 04:00 while the others are played on, someone is hurt, a clue turns up: none of it recorded
+    const e = run(s, x => x.apply({ minutes: 3, people: [{ id: '蒋明燃', damage: 30 }] }));
+    expect(e.result()).toContain('游戏开始！游戏开始！');
+    expect(s.log).toHaveLength(lines);
+  });
+
   it('a death in a check while others live waits for them too', () => {
     const s = start();
-    vi.spyOn(Math, 'random').mockReturnValue(0.99); // a 100: always a failure
-    const e = run(s, x => x.check({ action: '扑向素霞', attribute: '身手', difficulty: '极难', cost: { die: true } }));
+    vi.spyOn(Math, 'random').mockReturnValue(0.99); // a 100
+    const e = run(s, x => x.check({ action: '翻出窗外', tree: [{ chance: '你.身手 - 40', then: { text: '翻过去了' } }, { then: { text: '摔了下去', die: true } }] }));
     expect(e.result()).toContain('【等待】');
     expect(s.loop!.n).toBe(1);
   });
@@ -247,24 +278,73 @@ describe('食人魔之夜', () => {
 });
 
 describe('acts', () => {
-  it('dialling brings 素霞 from the kitchen to the phone: the caller dies there, and the call still went through', () => {
+  it('dialling brings 素霞 from the kitchen to the phone: she attacks the caller there, and the call still went through', () => {
     const s = start();
     run(s, x => x.apply({ minutes: 3 }));
     expect(s.people['素霞'].place).toBe('厨房');
-    const e = gm(s, x => x.apply({ flags: { 已报警: true, 报了门牌: true }, acts: [{ act: '拨号', on: '红色座机' }] }));
+    vi.spyOn(Math, 'random').mockReturnValue(0.5); // a 51: he is not the one in ten who gets away
+    const e = gm(s, x => x.apply({ acts: [{ act: '拨号', on: '红色座机', number: '8526 0110' }] }));
     expect(e.refused).toBe(false);
     expect(e.result()).toContain('【客厅】拨号的人还没离开电话');
-    expect(e.result()).toContain('【死亡】邵澜死在客厅。');
+    // what she does to the caller is her attack, counted as any other: the text does not tell it beforehand
+    expect(e.result()).not.toContain('穿透');
+    expect(e.result()).toContain('【客厅】素霞攻击邵澜：没有躲开。');
+    expect(e.result()).toContain('【死亡】邵澜伤重死去。');
     expect(s.people[YOU].alive).toBe(false);
     expect(s.people['素霞'].place).toBe('客厅');
+    // the task force was dialled: the call counts, though the caller died with no door number said
     expect(s.flags['已报警']).toBe(true);
+    expect(s.flags['报了门牌']).toBe(false);
+    expect(e.result()).toContain('已报警：false→true');
   });
 
-  it('whoever dials is the one who dies: 饼叔 at the phone, the player away', () => {
+  it('another number gets nobody on the line, and still brings her', () => {
+    const s = start();
+    run(s, x => x.apply({ minutes: 3 }));
+    const e = gm(s, x => x.apply({ acts: [{ act: '拨号', number: '110' }] }));
+    expect(e.result()).toContain('【客厅】素霞攻击邵澜');
+    expect(s.flags['已报警']).toBe(false);
+    // nor does a dial with no number written
+    const t = start();
+    run(t, x => x.apply({ minutes: 3 }));
+    gm(t, x => x.apply({ acts: [{ act: '拨号' }] }));
+    expect(t.flags['已报警']).toBe(false);
+  });
+
+  it('the world\'s caller gets the task force on the line too, though she attacks him', () => {
+    const s = start();
+    run(s, x => x.apply({ move: '次卧', people: [{ id: '蒋明燃', place: '客厅' }], minutes: 3 }));
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const e = gm(s, () => {});
+    e.applyWorld({ acts: [{ act: '拨号', who: '蒋明燃', number: '85260110' }] } as WorldChange);
+    expect(s.flags['已报警']).toBe(true);
+    expect(e.came.join('\n')).toContain('已报警：false→true');
+    expect(e.came.join('\n')).toContain('【客厅】素霞攻击蒋明燃');
+  });
+
+  it('a caller strong and quick enough may live through it: 蒋明燃 at the phone', () => {
+    const s = start();
+    run(s, x => x.apply({ people: [{ id: '蒋明燃', place: '客厅' }], minutes: 3 }));
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    let e = gm(s, x => x.apply({ acts: [{ act: '拨号', who: '蒋明燃' }] }));
+    expect(e.result()).toContain('【客厅】素霞攻击蒋明燃：没有躲开。');
+    expect(e.result()).toContain('蒋明燃：生命 100→20（重伤）。');
+    expect(s.people['蒋明燃'].alive).toBe(true);
+    expect(s.people['素霞'].place).toBe('客厅');
+    // 15 in a hundred he gets out of her way
+    s.people['蒋明燃'].life = undefined;
+    vi.spyOn(Math, 'random').mockReturnValue(0.1);
+    e = gm(s, x => x.apply({ acts: [{ act: '拨号', who: '蒋明燃' }] }));
+    expect(e.result()).toContain('【客厅】素霞攻击蒋明燃：被躲开了。');
+    expect(s.people['蒋明燃'].life).toBeUndefined();
+  });
+
+  it('whoever dials is the one she attacks: 饼叔 at the phone, the player away', () => {
     const s = start();
     run(s, x => x.apply({ move: '次卧', people: [{ id: '饼叔', place: '客厅' }], minutes: 3 }));
     const e = gm(s, x => x.apply({ acts: [{ act: '拨号', who: '饼叔' }] }));
-    expect(e.result()).toContain('【死亡】饼叔死在客厅。');
+    expect(e.result()).toContain('【客厅】素霞攻击饼叔：没有躲开。');
+    expect(e.result()).toContain('【死亡】饼叔伤重死去。');
     expect(s.people['饼叔'].alive).toBe(false);
     expect(s.people[YOU].alive).toBe(true);
   });
@@ -272,11 +352,12 @@ describe('acts', () => {
   it('with 李诚远 held the engine kills no one: the GM is told what she does then, and plays it', () => {
     const s = start();
     run(s, x => x.apply({ flags: { 李诚远被制住: true }, minutes: 3 }));
-    const e = gm(s, x => x.apply({ acts: [{ act: '拨号' }] }));
+    const e = gm(s, x => x.apply({ acts: [{ act: '拨号', number: '85260110' }] }));
     expect(e.refused).toBe(false);
     expect(e.result()).not.toContain('【死亡】');
-    expect(e.result()).toContain('（主持：按键声和说话声素霞都听得到');
-    expect(e.result()).toContain('没见到，就照常杀了打电话的人');
+    expect(s.flags['已报警']).toBe(true);
+    expect(e.result()).toContain('（提示：按键声和说话声素霞都听得到');
+    expect(e.result()).toContain('没见到，就照常对打电话的人下手');
     expect(s.people[YOU].alive).toBe(true);
     expect(s.people['素霞'].place).toBe('厨房');
   });
@@ -292,7 +373,7 @@ describe('acts', () => {
     expect(s.people['素霞'].place).toBe('门外');
     // let in, she comes
     run(s, x => x.apply({ flags: { 防盗门: '关' } }));
-    expect(gm(s, x => x.apply({ acts: [{ act: '拨号' }] })).result()).toContain('【死亡】邵澜死在客厅。');
+    expect(gm(s, x => x.apply({ acts: [{ act: '拨号' }] })).result()).toContain('【死亡】邵澜伤重死去。');
   });
 
   it('looking tells what can be done there, never what comes of it; an act not there is refused', () => {
@@ -320,6 +401,10 @@ describe('acts', () => {
     expect(s.people['饼叔'].alive).toBe(false);
     expect(s.people['素霞'].place).toBe('客厅');
     expect(e.result()).not.toContain('拨号的人');
+    // the world is told what came of it
+    expect(e.came.join('\n')).toContain('【客厅】拨号的人还没离开电话');
+    expect(e.came.join('\n')).toContain('【客厅】素霞攻击饼叔：没有躲开。');
+    expect(e.came.join('\n')).toContain('【死亡】饼叔伤重死去。');
   });
 
   it('jumping into the whirlpool ends 溟神祭 for the player; a companion who jumps does not end it', () => {
@@ -337,6 +422,139 @@ describe('acts', () => {
     e = gm(s, x => x.apply({ acts: [{ act: '跳进漩涡' }] }));
     expect(e.result()).toContain('【结局·');
     expect(s.module).toBe('大楼');
+  });
+});
+
+describe('behaviors: the trees and the life', () => {
+  /** 素霞 in the living room with the player */
+  const withHer = () => { const s = start(); run(s, x => x.apply({ people: [{ id: '素霞', place: '客厅' }] })); return s; };
+
+  it('an expression counts with both sides: brackets, max and min, comparisons, the wide marks of a Chinese keyboard', () => {
+    const num = (side: string, name: string) => ({ 自己: { 体魄: 90, 身手: 50 }, 目标: { 体魄: 30, 身手: 45, 生命: 100 } } as Record<string, Record<string, number>>)[side]?.[name];
+    expect(calc('(目标.身手 - 自己.身手) * 2', num)).toBe(-10);
+    expect(calc('(自己.体魄 - 目标.体魄) * 5', num)).toBe(300);
+    expect(calc('max(80 - 目标.体魄, 0) + min(1, 2) / 2', num)).toBe(50.5);
+    expect(calc('（自己.体魄－目标.体魄）×5', num)).toBe(300);
+    expect(calc('-目标.生命 + 2 * 3', num)).toBe(-94);
+    expect(calc('目标.生命 >= 100', num)).toBe(1);
+    expect(calc('目标.身手 > 自己.身手', num)).toBe(0);
+    expect(calc(42, num)).toBe(42);
+    expect(() => calc('目标.运气 * 2', num)).toThrow('没有这个数');
+    expect(() => calc('(1 + 2', num)).toThrow();
+    expect(() => calc('1 + ; 2', num)).toThrow();
+    expect(() => calc('1 / 0', num)).toThrow('算不出数');
+  });
+
+  it('every tree of the data can be counted', () => {
+    const num = () => 50;
+    const trees = [
+      ...Object.values(data.roles.actions ?? {}),
+      ...Object.values(data.modules).flatMap(m => [
+        ...m.cast.flatMap(c => Object.values(c.actions ?? {})),
+        ...m.map.areas.flatMap(a => a.places).flatMap(p => p.things ?? []).flatMap(t => (t.acts ?? []).map(a => treeOf(typeof a === 'string' ? undefined : a.does))),
+        ...(m.items ?? []).flatMap(i => (i.acts ?? []).map(a => treeOf(typeof a === 'string' ? undefined : a.does))),
+      ]),
+    ];
+    expect(trees.length).toBeGreaterThan(3);
+    for (const x of trees.flatMap(exprsOf)) expect(Number.isFinite(calc(x, num))).toBe(true);
+    expect(data.roles.actions?.['攻击']).toBeDefined();
+  });
+
+  it('素霞 attacks the player: he gets away by how much quicker he is, and what he loses is by how much stronger she is', () => {
+    const s = withHer();
+    vi.spyOn(Math, 'random').mockReturnValue(0.1); // an 11
+    const e = gm(s, x => x.apply({ acts: [{ act: '攻击', who: '素霞', on: '你' }] }));
+    expect(e.refused).toBe(false);
+    // 身手 25 against her 20: five in a hundred; (80 − 20) × 2 is more than all his life
+    expect(e.result()).toContain('【客厅】素霞攻击邵澜：没有躲开。');
+    expect(e.result()).toContain('邵澜：生命 100→0。');
+    expect(e.result()).toContain('【死亡】邵澜伤重死去。');
+    expect(s.people[YOU].alive).toBe(false);
+    expect(s.log.some(l => l.kind === '死亡')).toBe(true);
+  });
+
+  it('someone quicker may get away; someone stronger lives, hurt, and is the weaker for it', () => {
+    const s = withHer();
+    run(s, x => x.apply({ people: [{ id: '蒋明燃', place: '客厅' }] }));
+    // 身手 35 against 20: 15 in a hundred
+    vi.spyOn(Math, 'random').mockReturnValue(0.14); // a 15
+    let e = gm(s, x => x.apply({ acts: [{ act: '攻击', who: '素霞', on: '蒋明燃' }] }));
+    expect(e.result()).toContain('【客厅】素霞攻击蒋明燃：被躲开了。');
+    expect(s.people['蒋明燃'].life).toBeUndefined();
+    vi.spyOn(Math, 'random').mockReturnValue(0.15); // a 16
+    e = gm(s, x => x.apply({ acts: [{ act: '攻击', who: '素霞', on: '蒋明燃' }] }));
+    // (80 − 40) × 2
+    expect(e.result()).toContain('【客厅】素霞攻击蒋明燃：没有躲开。');
+    expect(e.result()).toContain('蒋明燃：生命 100→20（重伤）。');
+    expect(s.people['蒋明燃'].alive).toBe(true);
+    expect(e.wound('蒋明燃')).toMatchObject({ id: '重伤', factor: 0.6 });
+    expect(e.attr('蒋明燃', '体魄')).toBe(24);
+    expect(e.attr('蒋明燃', '身手')).toBe(21);
+    expect(e.attr('蒋明燃', '感知')).toBe(25);
+    // in the player's record, by what the player calls him
+    expect(s.log[0]).toMatchObject({ kind: '受伤', text: '大个子：生命 100→20（重伤）' });
+    // hurt, he is hardly quicker than she is, and weaker: one in a hundred he gets away, and the next one he does not live through
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    e = gm(s, x => x.apply({ acts: [{ act: '攻击', who: '素霞', on: '蒋明燃' }] }));
+    expect(e.result()).toContain('蒋明燃：生命 20→0。');
+    expect(s.people['蒋明燃'].alive).toBe(false);
+  });
+
+  it('anyone can attack, by the tree everyone has: an ordinary man does not hurt her', () => {
+    const s = withHer();
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const e = gm(s, x => x.apply({ acts: [{ act: '攻击', on: '素霞' }] }));
+    expect(e.refused).toBe(false);
+    expect(e.result()).toContain('【客厅】邵澜攻击素霞：打中了。');
+    expect(e.result()).toContain('素霞没有受伤。');
+    expect(s.people['素霞'].life).toBeUndefined();
+    expect(s.log[0]).toMatchObject({ kind: '攻击', text: '邵澜 → 穿红鞋的女人：打中了，没有受伤' });
+    // 30 + (20 − 25) × 2: she gets out of the way of two in ten
+    vi.spyOn(Math, 'random').mockReturnValue(0.19);
+    expect(gm(s, x => x.apply({ acts: [{ act: '攻击', on: '素霞' }] })).result()).toContain('【客厅】邵澜攻击素霞：被躲开了。');
+  });
+
+  it('an action is on someone in the same place, alive, and not oneself', () => {
+    const s = start();
+    let e = gm(s, x => x.apply({ acts: [{ act: '攻击', who: '素霞', on: '你' }] }));
+    expect(e.refused).toBe(true);
+    expect(e.result()).toContain('素霞在卫生间，邵澜在客厅：不在同一个地方，攻击不到。');
+    expect(s.people[YOU].alive).toBe(true);
+    e = gm(s, x => x.apply({ acts: [{ act: '攻击', who: '素霞' }] }));
+    expect(e.result()).toContain('素霞的「攻击」要写对谁做（on）。');
+    e = gm(s, x => x.apply({ acts: [{ act: '攻击', on: '你' }] }));
+    expect(e.result()).toContain('「攻击」是对别人做的。');
+    e = gm(s, x => x.apply({ acts: [{ act: '攻击', on: '王五' }] }));
+    expect(e.result()).toContain('没有「王五」这个人。');
+  });
+
+  it('life: lost and got back by the number, never above whole; how badly one is hurt comes of the share left', () => {
+    const s = start();
+    let e = gm(s, x => x.apply({ people: [{ id: '你', damage: 30 }] }));
+    expect(e.result()).toContain('邵澜：生命 100→70（轻伤）。');
+    expect(e.attr(YOU, '身手')).toBe(23); // 25 × 0.9
+    e = gm(s, x => x.apply({ people: [{ id: '你', damage: 55 }] }));
+    expect(e.result()).toContain('邵澜：生命 70→15（濒死）。');
+    expect(e.attr(YOU, '身手')).toBe(3); // 25 × 0.1
+    expect(stateMacro(data, s)).toContain('玩家（邵澜）：生命15/100（濒死）');
+    e = gm(s, x => x.apply({ people: [{ id: '你', heal: 30 }] }));
+    expect(e.result()).toContain('邵澜：生命 15→45（重伤）。');
+    e = gm(s, x => x.apply({ people: [{ id: '你', heal: 500 }] }));
+    expect(s.people[YOU].life).toBe(100);
+    expect(e.wound(YOU)).toMatchObject({ n: 0, id: '无伤', factor: 1 });
+    e = gm(s, x => x.apply({ people: [{ id: '你', damage: 100 }] }));
+    expect(e.result()).toContain('【死亡】邵澜伤重死去。');
+  });
+
+  it('the GM is told a person can attack, never the numbers or the tree', () => {
+    const s = withHer();
+    const card = lookup(data, s, '素霞');
+    expect(card).toContain('能对人做：攻击');
+    expect(card).not.toContain('chance');
+    expect(card).not.toContain('目标.');
+    expect(card).not.toContain('90');
+    expect(rolesMacro(data, s)).toContain('生命：满 100，归零就死。伤势看剩下的生命：无伤（全满） → 轻伤（剩 60% 以上，体魄和身手×0.9，疼，不大影响行动） → 重伤（剩 20% 以上，体魄和身手×0.6');
+    expect(rolesMacro(data, s)).toContain('濒死（不到 20%，体魄和身手×0.1');
   });
 });
 
@@ -385,8 +603,8 @@ describe('entities', () => {
     s.player!.specialties = ['认得中药'];
     e = run(s, x => x.apply({ look: '中药纸袋' }));
     expect(e.result()).toContain('纸袋上的药材，认得中药');
-    expect(e.ok({ attr: { 智力: 75 } })).toBe(true);
-    expect(e.ok({ attr: { 体魄: 45 } })).toBe(false);
+    expect(e.ok({ attr: { 智力: 40 } })).toBe(true);
+    expect(e.ok({ attr: { 体魄: 35 } })).toBe(false);
     expect(e.ok({ flags: ['!已报警'] })).toBe(true);
     expect(e.ok({ carry: ['尖刀'] })).toBe(false);
   });
@@ -646,7 +864,7 @@ describe('大楼 and 溟神祭', () => {
   it('the player dying outside a loop ends the game', () => {
     const s = inHub();
     run(s, x => x.apply({ enter: 'next' }));
-    run(s, x => x.apply({ people: [{ id: '你', wound: 4 }] }));
+    run(s, x => x.apply({ people: [{ id: '你', damage: 100 }] }));
     expect(s.phase).toBe('dead');
   });
 });
@@ -697,7 +915,7 @@ describe('溟神祭 seats', () => {
     expect(s.clues).toContain('敲门暗号');
     expect(e.fill('{搭档}')).toBe('宋丽茹');
     expect(directorMacro(data, s)).toContain('带女朋友宋丽茹回老家');
-    expect(e.result() + gm(s, x => x.apply({ minutes: 1 })).result()).not.toContain('【主持资料·结局');
+    expect(e.result() + gm(s, x => x.apply({ minutes: 1 })).result()).not.toContain('【资料·结局');
     expect(gm(s, x => x.apply({ flags: { 玩家献上祭品: true } })).result()).toContain('【结局·献上祭品】');
     expect(s.module).toBe('大楼');
   });
@@ -865,7 +1083,7 @@ describe('what the panels show', () => {
   it('who runs the people away is said in 此刻: the world, or with it off the GM, who then sees next door', () => {
     const s = start();
     const on = stateMacro(data, s), off = stateMacro(data, s, false);
-    expect(on).toContain('不在玩家眼前的人由世界推进');
+    expect(on).toContain('不在玩家眼前的人由世界引擎推进');
     expect(on).not.toContain('隔壁');
     expect(off).toContain('不在玩家眼前的人由你推进');
     expect(off).toMatch(/隔壁（玩家不一定知道）：.*【卫生间】素霞/);
@@ -920,50 +1138,138 @@ describe('what the panels show', () => {
 });
 
 describe('checks', () => {
-  it('rolls d100 under attribute + modifiers and pays the declared cost on a failure', () => {
-    const s = start();
-    vi.spyOn(Math, 'random').mockReturnValue(0.6); // a 61
-    const e = run(s, x => x.check({ action: '冲过客厅', attribute: '身手', difficulty: '困难', cost: { wound: 2, text: '被她抓住' } }));
-    expect(e.result()).toContain('d100 掷出 61，目标 25（身手45 困难-20）：失败');
-    expect(s.people[YOU].wound).toBe(2);
-    expect(s.log.slice(0, 2).map(l => l.kind)).toEqual(['受伤', '判定']);
-    expect(s.log[1]).toMatchObject({ text: '邵澜·冲过客厅（身手）', dice: [61], result: '失败', total: 25 });
-  });
+  /** the old check as a tree: done, done in part, not done; the first two by chance */
+  const three = (chance: string, part: object, failed: object) => [
+    { chance, then: { text: '做成了' } },
+    { chance: '20', then: { text: '做成了一部分', ...part } },
+    { then: { text: '没做成', ...failed } },
+  ];
 
-  it('a success costs nothing', () => {
-    const s = start();
-    vi.spyOn(Math, 'random').mockReturnValue(0.74); // a 75, the target
-    run(s, x => x.check({ action: '翻窗', attribute: '智力', cost: { die: true } }));
-    expect(s.people[YOU].alive).toBe(true);
-    expect(s.log[0].result).toBe('成功');
-  });
-
-  it('up to 20 over the target succeeds at a cost: the partial cost is paid, not the full one', () => {
-    const s = start();
-    vi.spyOn(Math, 'random').mockReturnValue(0.94); // a 95: 20 over 智力75
-    const e = run(s, x => x.check({ action: '翻窗', attribute: '智力', cost: { die: true }, partial: { wound: 1 } }));
-    expect(e.result()).toContain('有代价的成功');
-    expect(s.people[YOU].alive).toBe(true);
-    expect(s.people[YOU].wound).toBe(1);
-  });
-
-  it('01–05 always succeed and 96–100 always fail, whatever the target', () => {
+  it('a check is a tree the GM writes: one d100, each branch by chance takes its share, the last takes the rest', () => {
+    const tree = three('你.身手', { lose: '手电筒' }, { damage: '50' });
+    // 身手 25: 1–25 done, 26–45 in part, the rest not
     let s = start();
-    vi.spyOn(Math, 'random').mockReturnValue(0.04); // a 05
-    run(s, x => x.check({ action: '扑上去', attribute: '体魄', difficulty: '极难', bonus: -30, cost: { die: true } }));
-    expect(s.log[0]).toMatchObject({ result: '成功', total: -40 });
+    vi.spyOn(Math, 'random').mockReturnValue(0.24); // a 25
+    let e = run(s, x => x.check({ action: '冲过客厅', tree }));
+    expect(e.refused).toBe(false);
+    // every chance it was rolled against is told, the ones after the branch taken too
+    expect(e.result()).toBe('【判定·冲过客厅】d100 掷出 25（各条的机会：25、20）：做成了');
+    expect(s.people[YOU].life).toBeUndefined();
+    expect(s.log[0]).toMatchObject({ kind: '判定', text: '冲过客厅', dice: [25], mods: '机会 25／20', result: '做成了' });
+
     s = start();
-    vi.spyOn(Math, 'random').mockReturnValue(0.95); // a 96
-    run(s, x => x.check({ action: '想起来', attribute: '智力', specialty: true, bonus: 30, cost: { wound: 1 } }));
-    expect(s.log[1]).toMatchObject({ result: '失败', total: 120 });
+    run(s, x => x.apply({ take: [{ item: '手电筒' }] }));
+    vi.spyOn(Math, 'random').mockReturnValue(0.44); // a 45
+    e = run(s, x => x.check({ action: '冲过客厅', tree }));
+    expect(e.result()).toContain('【判定·冲过客厅】d100 掷出 45（各条的机会：25、20）：做成了一部分');
+    expect(s.people[YOU].life).toBeUndefined();
+
+    s = start();
+    vi.spyOn(Math, 'random').mockReturnValue(0.45); // a 46
+    e = run(s, x => x.check({ action: '冲过客厅', tree }));
+    expect(e.result()).toContain('【判定·冲过客厅】d100 掷出 46（各条的机会：25、20）：没做成');
+    expect(e.result()).toContain('邵澜：生命 100→50（重伤）。');
+    expect(s.people[YOU].life).toBe(50);
+    // the roll first in the record, then what came of it
+    expect(s.log.slice(0, 2).map(l => l.kind)).toEqual(['受伤', '判定']);
+    expect(s.log[1]).toMatchObject({ text: '冲过客厅', dice: [46], mods: '机会 25／20', result: '没做成' });
   });
 
-  it('modifiers: a specialty +15, the circumstance at most ±30, a bad wound −15', () => {
+  it('what comes of not making it may be someone\'s attack, counted there and then by their own tree', () => {
     const s = start();
-    s.people[YOU].wound = 2;
+    run(s, x => x.apply({ people: [{ id: '素霞', place: '客厅' }] }));
+    const tree = [
+      { chance: '50 + 你.身手 - 素霞.身手 - 10', then: { text: '钻过去了' } },
+      { then: { text: '被她抓住', next: { who: '素霞', act: '攻击' } } },
+    ];
+    vi.spyOn(Math, 'random').mockReturnValue(0.5); // a 51: 50 + 25 − 20 − 10 is 45, and her five in a hundred is missed too
+    const e = gm(s, x => x.check({ action: '从她身边钻过去', tree }));
+    expect(e.refused).toBe(false);
+    expect(e.result()).toContain('【判定·从她身边钻过去】d100 掷出 51（各条的机会：45）：被她抓住');
+    expect(e.result()).toContain('【客厅】素霞攻击邵澜：没有躲开。');
+    expect(e.result()).toContain('【死亡】邵澜伤重死去。');
+    expect(s.people[YOU].alive).toBe(false);
+    // the record: the roll, her attack by the name the player knows her by, the death
+    expect(s.log.map(l => l.kind).slice(0, 3)).toEqual(['死亡', '攻击', '判定']);
+    expect(s.log[1].text).toBe('穿红鞋的女人 → 邵澜：没有躲开');
+  });
+
+  it('an outcome falls on the player unless it says on whom; an attack by someone not there does not happen', () => {
+    const s = start();
+    run(s, x => x.apply({ people: [{ id: '蒋明燃', place: '客厅' }] }));
+    let e = gm(s, x => x.check({ action: '拉他一把', tree: [{ then: { text: '没拉住，他摔下去了', damage: '30', to: '蒋明燃' } }] }));
+    expect(e.result()).toContain('【判定·拉他一把】：没拉住，他摔下去了');
+    expect(e.result()).toContain('蒋明燃：生命 100→70（轻伤）。');
+    expect(s.people[YOU].life).toBeUndefined();
+    expect(s.log.find(l => l.kind === '判定')).toMatchObject({ text: '拉他一把', dice: [], result: '没拉住，他摔下去了' });
+    // 素霞 is in the bathroom
+    e = gm(s, x => x.check({ tree: [{ then: { text: '弄出了响动', next: { who: '素霞', act: '攻击' } } }] }));
+    expect(e.result()).toContain('【判定】：弄出了响动');
+    expect(e.result()).toContain('素霞不在邵澜身边，没有攻击（攻击的人要和对方在同一个地点）。');
+    expect(s.people[YOU].alive).toBe(true);
+  });
+
+  it('the attributes a tree counts with are as wounds, hunger and pollution leave them', () => {
+    const s = start();
+    const tree = [{ chance: '你.身手', then: { text: '成' } }, { then: { text: '不成' } }];
+    const mind = [{ chance: '你.心志', then: { text: '成' } }, { then: { text: '不成' } }];
     vi.spyOn(Math, 'random').mockReturnValue(0);
-    run(s, x => x.check({ action: '翻过栏杆', attribute: '身手', specialty: true, bonus: 50 }));
-    expect(s.log[0]).toMatchObject({ mods: '身手45 专长+15 情境+30 重伤−15', total: 75 });
+    run(s, x => x.check({ tree }));
+    expect(s.log[0]).toMatchObject({ mods: '机会 25', text: '成' });
+    s.people[YOU].life = 70; // 轻伤: ×0.9
+    run(s, x => x.check({ tree }));
+    expect(s.log[0].mods).toBe('机会 23');
+    s.carry[YOU].fedAt = s.clock - 4 * 12 * 60; // weak from hunger: −15
+    run(s, x => x.check({ tree }));
+    expect(s.log[0].mods).toBe('机会 8');
+    // the mind is as it was, until polluted
+    run(s, x => x.check({ tree: mind }));
+    expect(s.log[0].mods).toBe('机会 30');
+    s.carry[YOU].pollution = 50;
+    run(s, x => x.check({ tree: mind }));
+    expect(s.log[0].mods).toBe('机会 15');
+    // someone the data gives no attributes is an ordinary person; what it gives is used
+    run(s, x => x.check({ tree: [{ chance: '李诚远.体魄 + 素霞.体魄', then: { text: '成' } }] }));
+    expect(s.log[0].mods).toBe('机会 110');
+  });
+
+  it('a branch may hold by a formula or by flags as well as by chance, or by several of them together', () => {
+    const s = start();
+    // no dice: what is sure is not rolled for
+    let e = gm(s, x => x.check({ action: '认药材', tree: [{ test: '你.智力 >= 40', then: { text: '认出来了' } }, { then: { text: '认不出' } }] }));
+    expect(e.result()).toBe('【判定·认药材】：认出来了');
+    expect(s.log[0]).toMatchObject({ text: '认药材', dice: [], result: '认出来了' });
+    e = gm(s, x => x.check({ tree: [{ test: '你.体魄 >= 素霞.体魄', then: { text: '顶住了' } }, { then: { text: '顶不住' } }] }));
+    expect(e.result()).toContain('【判定】：顶不住');
+    // a flag, and a chance only when it holds: a branch not come to takes no share of the hundred
+    const tree = [
+      { if: ['厨房门=锁'], then: { text: '门锁着，推不开' } },
+      { unless: ['厨房灯'], chance: '50', then: { text: '摸黑进去了' } },
+      { chance: '80', then: { text: '进去了' } },
+      { then: { text: '绊了一下' } },
+    ];
+    vi.spyOn(Math, 'random').mockReturnValue(0.6); // a 61
+    expect(gm(s, x => x.check({ tree })).result()).toContain('d100 掷出 61（各条的机会：50、80）：进去了');
+    run(s, x => x.apply({ flags: { 厨房灯: '开' } }));
+    expect(gm(s, x => x.check({ tree })).result()).toContain('d100 掷出 61（各条的机会：80）：进去了');
+    run(s, x => x.apply({ flags: { 厨房门: '锁' } }));
+    expect(gm(s, x => x.check({ tree })).result()).toContain('【判定】：门锁着，推不开');
+  });
+
+  it('a tree of the GM\'s moves no one, and one that cannot be read is refused with the reason', () => {
+    const s = start();
+    run(s, x => x.apply({ minutes: 3 }));
+    // `by` is the data's: 素霞 stays in the kitchen
+    let e = gm(s, x => x.check({ tree: [{ by: '素霞', then: { text: '有动静' } }] as never }));
+    expect(e.result()).toContain('【判定】：有动静');
+    expect(s.people['素霞'].place).toBe('厨房');
+    e = gm(s, x => x.check({ tree: [{ chance: '你.运气', then: { text: '成' } }] }));
+    expect(e.refused).toBe(true);
+    expect(e.result()).toContain('判定里有读不懂的地方：「你.运气」里的「你.运气」没有这个数');
+    e = gm(s, x => x.check({ tree: [{ then: { text: '摔了', damage: '10', to: '王五' } }] }));
+    expect(e.result()).toContain('判定里有读不懂的地方：没有「王五」这个人');
+    e = gm(s, x => x.check({ tree: [] }));
+    expect(e.result()).toContain('【未执行】判定要给一棵树');
   });
 
   it('a game saved before the percentile dice has its 0–3 attributes brought to the new scale', () => {
@@ -990,7 +1296,7 @@ describe('what the model reads', () => {
     // where the player wakes and who is in play: the room as it is, the people's data
     expect(d).toContain('## 开局');
     expect(d).toContain('【客厅】老房子');
-    expect(d).toContain('【主持资料·人物·素霞】');
+    expect(d).toContain('【资料·人物·素霞】');
     for (const secret of ['李诚远', '棉花', '再见素霞', '怀表', '猫头鹰', '真相', '迷雾']) expect(d).not.toContain(secret);
   });
 
@@ -1005,7 +1311,7 @@ describe('what the model reads', () => {
     expect(now).not.toMatch(/隔壁|这一带|李诚远/);
     expect(now).not.toMatch(/素霞在|素霞（/);
     expect(now).toContain('开场：玩家醒来以后还没有行动过时'); // the module's first moment
-    expect(now).not.toContain('有新的主持资料还没交给你');
+    expect(now).not.toContain('有新的资料还没交给你');
   });
 
   it('the start hands over where the player is and who is in play, in the opening, with no call', () => {
@@ -1013,36 +1319,36 @@ describe('what the model reads', () => {
     const out = s.opening!.text;
     expect(s.opening!.module).toBe('食人魔之夜');
     expect(out).toContain('【客厅】老房子');
-    expect(out).toContain('【主持资料·人物·素霞】');
-    expect(out).toContain('【主持资料·人物·饼叔】');
+    expect(out).toContain('【资料·人物·素霞】');
+    expect(out).toContain('【资料·人物·饼叔】');
     expect(out).toContain('药方口诀「'); // what 饼叔 knows comes with him
     expect(out).not.toContain('李诚远');
     expect(out).not.toContain('棉花');
     expect(s.known).toEqual(expect.arrayContaining(['地:客厅', '人:素霞', '人:饼叔', '人:蒋明燃']));
     // each piece once: not again in the first call
-    expect(gm(s, x => x.apply({ minutes: 0 })).result()).not.toMatch(/【主持资料|【客厅】/);
+    expect(gm(s, x => x.apply({ minutes: 0 })).result()).not.toMatch(/【资料|【客厅】/);
   });
 
   it('a person comes into play where the player meets them, their later parts when the time comes; never an ending', () => {
     const s = start();
     gm(s, x => x.apply({ minutes: 0 }));
     let e = gm(s, x => x.apply({ move: '玄关' }));
-    expect(e.result()).toContain('【主持资料·人物·李诚远】');
+    expect(e.result()).toContain('【资料·人物·李诚远】');
     expect(e.result()).toContain('「李诚远被制住」：');
     // nothing yet of what holding him and calling the police lead to
     expect(e.result()).not.toMatch(/素霞·补充|告别|抱抱她|她也不阻止/);
     expect(e.result()).not.toContain('棉花');
-    expect(e.result()).not.toContain('【主持资料·结局');
+    expect(e.result()).not.toContain('【资料·结局');
     e = gm(s, x => x.apply({ flags: { 李诚远被制住: true } }));
-    expect(e.result()).toContain('【主持资料·真相·素霞和李诚远】');
-    expect(e.result()).toContain('【主持资料·人物·素霞·补充】'); // she stops while he is held
+    expect(e.result()).toContain('【资料·真相·素霞和李诚远】');
+    expect(e.result()).toContain('【资料·人物·素霞·补充】'); // she stops while he is held
     expect(e.result()).toContain('她也不阻止');
     expect(e.result()).not.toMatch(/结局|再见素霞|活到警察上门|告别|抱抱她/);
     expect(stateMacro(data, s)).toContain('李诚远被制住=true');
     expect(stateMacro(data, s)).not.toContain('李诚远告别');
     // held, and the police called: his wish to say goodbye, and what it takes
     e = gm(s, x => x.apply({ flags: { 已报警: true } }));
-    expect(e.result()).toContain('【主持资料·人物·李诚远·补充】');
+    expect(e.result()).toContain('【资料·人物·李诚远·补充】');
     expect(e.result()).toContain('可以让我抱抱她吗');
     expect(e.result()).toContain('「李诚远告别」：');
     expect(e.result()).toContain('不躲，也不伤他');
@@ -1059,10 +1365,13 @@ describe('what the model reads', () => {
     expect(e.result()).toContain('【线索·红色座机】');
     expect(e.result()).toContain('拿不走');
     expect(e.result()).not.toContain('报纸');
-    expect(e.result()).not.toContain('【主持资料·人物·警察】');
+    expect(e.result()).not.toContain('【资料·人物·警察】');
     e = gm(s, x => x.apply({ move: '次卧', open: '书桌抽屉', look: '剪报' }));
-    expect(e.result()).toContain('【主持资料·人物·警察】');
-    expect(e.result()).toContain('「已报警」：');
+    expect(e.result()).toContain('【资料·人物·警察】');
+    // the call counts as dialled (the phone's tree sets it): the GM sets only whether the door number was said
+    expect(e.result()).toContain('「报了门牌」：');
+    expect(e.result()).not.toContain('「已报警」');
+    expect(e.result()).toContain('打电话的人没说完话也一样');
   });
 
   it('an event brings in whom it moves', () => {
@@ -1070,8 +1379,8 @@ describe('what the model reads', () => {
     gm(s, x => x.apply({ minutes: 3 })); // past 04:00: he has left
     const e = gm(s, x => x.apply({ flags: { 已报警: true }, minutes: 11 }));
     expect(e.result()).toContain('警察，开门！');
-    expect(e.result()).toContain('【主持资料·人物·李诚远】');
-    expect(e.result()).not.toContain('【主持资料·结局');
+    expect(e.result()).toContain('【资料·人物·李诚远】');
+    expect(e.result()).not.toContain('【资料·结局');
     expect(s.people['李诚远'].place).toBe('门外');
   });
 
@@ -1103,7 +1412,7 @@ describe('what the model reads', () => {
     expect(lookup(data, s)).toContain('能查');
     expect(lookup(data, s, '地图')).toContain('客厅');
     expect(lookup(data, s, '厨房')).toContain('还没去过');
-    expect(lookup(data, s, '素霞')).toContain('【主持资料·人物·素霞】'); // handed over at the start
+    expect(lookup(data, s, '素霞')).toContain('【资料·人物·素霞】'); // handed over at the start
     expect(lookup(data, s, '素霞')).toContain('不在玩家眼前');
     expect(lookup(data, s, '素霞')).not.toContain('此刻：');
     expect(lookup(data, s, '李诚远')).toContain('没有查到');
@@ -1127,7 +1436,7 @@ describe('what the model reads', () => {
     const update = tools.find(t => t.name === 'update')!;
     const text = String(await update.action({ minutes: 2 }));
     expect(text).toContain('游戏开始！游戏开始！');
-    expect(text).not.toContain('【主持资料·人物·素霞】'); // handed over at the start
+    expect(text).not.toContain('【资料·人物·素霞】'); // handed over at the start
     expect(saved!.time).toBe(240);
     expect(saved!.known).toContain('人:素霞');
     const ask = tools.find(t => t.name === 'ask')!;
@@ -1168,10 +1477,11 @@ describe('fixed after the play-tests', () => {
     expect(gm(s, e => e.apply({ move: '次卧', look: '墙边地板' })).result()).toContain('刻痕很乱，认不出写了什么。');
   });
 
-  it('a roll in the record keeps what was added to the dice', () => {
+  it('a roll in the record keeps the chances it was rolled against', () => {
     const s = start();
-    gm(s, e => e.check({ action: '撬开抽屉', attribute: '身手', difficulty: '困难' }));
-    expect(s.log[0].mods).toMatch(/^身手\d+ 困难-20$/);
+    gm(s, e => e.check({ action: '撬开抽屉', tree: [{ chance: '你.身手 - 20', then: { text: '撬开了' } }, { then: { text: '没撬开' } }] }));
+    expect(s.log[0]).toMatchObject({ text: '撬开抽屉', mods: '机会 5' });
+    expect(s.log[0].dice).toHaveLength(1);
   });
 
   it('the world is told who the player is', () => {
@@ -1255,8 +1565,7 @@ describe('routine steps cancelled before their time', () => {
   it('the opening tells the GM where the player wakes, and to write it without a call', () => {
     const s = start();
     expect(directorMacro(data, s)).toContain('玩家开局：醒在客厅那张肮脏的皮沙发上。');
-    expect(stateMacro(data, s)).toContain('开场：玩家醒来以后还没有行动过时，直接写他醒来的那一刻，不调用变动');
-    expect(stateMacro(data, s)).toContain('这一步：');
+    expect(stateMacro(data, s)).toContain('开场：玩家醒来以后还没有行动过时，不调用变动');
     gm(s, e => e.apply({ minutes: 1 }));
     expect(stateMacro(data, s)).not.toContain('开场：');
   });
@@ -1317,14 +1626,14 @@ describe('dark rooms and what is seen', () => {
 describe("the GM's changes to the player", () => {
   it('cannot take the player off the map, pay them outside an ending, or heal past whole', () => {
     const s = start();
-    s.people[YOU].wound = 2;
+    s.people[YOU].life = 40;
     const money = s.carry[YOU].money;
-    const text = gm(s, e => e.apply({ people: [{ id: '你', place: '不在场', wound: -3, money: 500, doing: '在雾里落地' }] })).result();
+    const text = gm(s, e => e.apply({ people: [{ id: '你', place: '不在场', damage: -300, money: 500, doing: '在雾里落地' }] })).result();
     expect(text).toContain('【未执行】邵澜是玩家，离不开这里：只有结局能让人出去');
     expect(text).toContain('【未执行】邵澜的余额只在副本结局结算时增加');
     expect(text).not.toContain('undefined');
     expect(s.people[YOU].place).toBe('客厅');
-    expect(s.people[YOU].wound).toBe(0); // a wound below zero heals
+    expect(s.people[YOU].life).toBe(100); // a damage below zero heals, up to whole
     expect(s.carry[YOU].money).toBe(money);
     // a balance can still go down
     expect(gm(s, e => e.apply({ people: [{ id: '你', money: -1 }] })).result()).not.toContain('未执行');
@@ -1366,7 +1675,6 @@ describe('the world', () => {
       people: [
         { id: '饼叔', place: '客厅', doing: '扶着墙探头张望', lived: '在主卧床上醒来，听见客厅有人说话，出来看看', plan: '找人问问这是哪儿' },
         { id: '蒋明燃', place: '主卧', doing: '摸黑找门' },
-        { id: '你', place: '厨房' },
       ],
       sounds: [{ at: '次卧', text: '椅子倒地', loud: '响' }],
     }));
@@ -1377,7 +1685,7 @@ describe('the world', () => {
     expect(w.asked[0].history[0].content).toContain('棉花'); // it knows the whole module
     const req = asking(w.asked[0]);
     // the call that moved no clock goes with the one that did
-    expect(req).toContain('# 叙述者这一步记下的\n变动：{"minutes":0}\n变动：{"minutes":1,"sounds":[{"at":"客厅","text":"有人在说话"}]}');
+    expect(req).toContain('# 叙事引擎这一步记下的\n变动：{"minutes":0}\n变动：{"minutes":1,"sounds":[{"at":"客厅","text":"有人在说话"}]}');
     expect(w.state().worldSteps).toBeUndefined();
     expect(req).toContain('我在沙发底下屏住呼吸');
     expect(req).toMatch(/- 蒋明燃（另一名玩家）：在次卧.*听得到：客厅传来有人在说话/);
@@ -1386,12 +1694,148 @@ describe('the world', () => {
     expect(text).toContain('次卧传来椅子倒地');
     expect(text).not.toContain('蒋明燃'); // away, and nothing the player perceives
     const s = w.state();
-    expect(s.people[YOU].place).toBe('客厅'); // the player is not the world's
     expect(s.people['蒋明燃'].place).toBe('主卧');
     expect(s.plans).toEqual({ 饼叔: '找人问问这是哪儿' });
     expect(stateMacro(data, s)).toContain('不在一起时：03:59 在主卧床上醒来，听见客厅有人说话，出来看看');
     expect(stateMacro(data, s)).not.toContain('找人问问');
     expect(s.log.some(l => l.text.includes('蒋明燃'))).toBe(false);
+  });
+
+  it('an answer with the player in it is not carried out at all; the world is asked once more for the same minutes', async () => {
+    const w = setup((ask, n) => (n === 1
+      ? { people: [{ id: '饼叔', place: '客厅', lived: '听见厨房里那人不再有心跳' }, { id: '邵澜', alive: false }], sounds: [{ at: '次卧', text: '骨头碎了', loud: '响' }] }
+      : { people: [{ id: '饼叔', place: '客厅', doing: '扶着墙探头张望' }] }));
+    const text = await w.update({ minutes: 1 });
+    expect(w.asked).toHaveLength(2);
+    const again = w.asked[1].history;
+    expect(again.filter(m => m.role === 'tool').at(-1)!.content).toContain('里面写了玩家（people 里的邵澜），一样都没有照办');
+    expect(asking(w.asked[1])).toContain('重新交回这一段');
+    expect(asking(w.asked[1])).toContain('# 此刻'); // the state goes with the run asked again
+    expect(again.filter(m => m.role === 'user').slice(0, -1).some(m => m.content.includes('# 此刻'))).toBe(false);
+    const s = w.state();
+    expect(s.people[YOU].alive).toBe(true);
+    expect(s.people['饼叔'].doing).toBe('扶着墙探头张望');
+    expect(s.people['饼叔'].lived).toBeUndefined(); // nothing of the first answer
+    expect(text).not.toContain('骨头碎了');
+    expect(w.log().turns).toHaveLength(2);
+  });
+
+  it('the world has someone attack the player: the engine counts it, the GM is told what came of it, and so is the world', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const w = setup((ask, n) => (n === 1 ? {
+      people: [{ id: '素霞', place: '客厅', doing: '循着声音扑向沙发', lived: '听见沙发那边有人喘气，扑了过去' }],
+      acts: [{ act: '攻击', who: '素霞', on: '邵澜' }],
+    } : { minutes: 120 }));
+    const text = await w.update({ minutes: 1 });
+    // an attack on the player is the world's to make: the answer is carried out, not asked again. The player
+    // dead and others alive, what is left is run on in the same call, so the GM is told how it ends
+    expect(w.asked.length).toBeGreaterThan(1);
+    expect(w.asked[1].history.filter(m => m.role === 'user').at(-1)!.content).not.toContain('# 叙事引擎这一步记下的');
+    expect(w.state().loop!.n).toBe(2);
+    expect(text).toContain('醒');
+    expect(text).toContain('素霞（玩家还不知道名字，称呼「穿红鞋的女人」）进了客厅：循着声音扑向沙发');
+    expect(text).toContain('【客厅】素霞攻击邵澜：没有躲开。');
+    expect(text).toContain('邵澜：生命 100→0。');
+    expect(text).toContain('【死亡】邵澜伤重死去。');
+    // what happened before comes first: she came in, then she struck
+    expect(text.indexOf('进了客厅')).toBeLessThan(text.indexOf('素霞攻击邵澜'));
+    const s = w.state();
+    expect(s.log.some(l => l.kind === '死亡' && l.text.includes('邵澜'))).toBe(true);
+    const reply = w.log().turns[0].result;
+    expect(reply).toContain('已照办。\nacts 的结果：\n- 【客厅】素霞攻击邵澜：没有躲开。');
+    expect(reply).toContain('- 【死亡】邵澜伤重死去。');
+  });
+
+  it('an attack away from the player is counted the same and told only the world; one in view is told the GM once', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    // the player in the living room, the doors shut: 素霞 on 蒋明燃 in the next room
+    let w = setup(() => ({ people: [{ id: '素霞', place: '次卧' }], acts: [{ act: '攻击', who: '素霞', on: '蒋明燃' }] }));
+    let text = await w.update({ minutes: 1 });
+    expect(text).not.toContain('攻击');
+    expect(text).not.toContain('蒋明燃');
+    expect(w.state().people['蒋明燃'].life).toBe(20);
+    expect(w.log().turns[0].result).toContain('- 蒋明燃：生命 100→20（重伤）。');
+    expect(w.state().log.some(l => l.kind === '受伤')).toBe(false); // nothing the player knows of
+    // in front of the player
+    w = setup(() => ({ people: [{ id: '素霞', place: '客厅' }, { id: '蒋明燃', place: '客厅' }], acts: [{ act: '攻击', who: '素霞', on: '蒋明燃' }] }));
+    text = await w.update({ minutes: 1 });
+    expect(text).toContain('【客厅】素霞攻击蒋明燃：没有躲开。');
+    expect(text.match(/重伤/g)).toHaveLength(1); // not again from how he changed
+    expect(w.state().log.find(l => l.kind === '受伤')).toMatchObject({ text: '大个子：生命 100→20（重伤）' }); // seen: in the player's record
+  });
+
+  it('runs with the clock: asked before it moves how the time to come goes, its answer carried out as the time has passed', async () => {
+    let seen: GameState | undefined;
+    const w = setup(() => { seen = structuredClone(w.state()); return { people: [{ id: '饼叔', place: '客厅', doing: '扶着墙探头张望' }] }; });
+    const text = await w.update({ minutes: 5, sounds: [{ at: '客厅', text: '椅子倒地', loud: '响' }] });
+    const req = asking(w.asked[0]);
+    expect(req).toContain('【03:58 起，接下来 5 分钟（到 04:03）】');
+    expect(req).toContain('时间：03:58（接下来这一段：03:58 → 04:03，钟还没走）');
+    expect(req).toContain('叙事引擎要推进 5 分钟，钟还没走。');
+    // what the step did before the time is there for it to decide by: the noise the player made
+    expect(req).toMatch(/- 蒋明燃（另一名玩家）：在次卧.*听得到：客厅传来椅子倒地/);
+    // then the time passed, with what the data times in it, and its answer was carried out
+    expect(w.state().time).toBe(4 * 60 + 3);
+    expect(text).toContain('游戏开始！游戏开始！');
+    expect(text).toContain('过了5分钟，现在04:03。');
+    expect(text).toContain('进了客厅：扶着墙探头张望');
+    expect(text.indexOf('过了5分钟')).toBeLessThan(text.indexOf('进了客厅'));
+    expect(w.log().turns[0].result).toBe('已照办。');
+  });
+
+  it('minutes of the world\'s own take the place of the GM\'s, never more than was meant', async () => {
+    let w = setup(() => ({ minutes: 3, people: [{ id: '饼叔', place: '客厅', doing: '探头张望' }] }));
+    let text = await w.update({ minutes: 10 });
+    expect(w.state().time).toBe(4 * 60 + 1);
+    expect(text).toContain('过了3分钟（原本要过10分钟），现在04:01。');
+    expect(text).toContain('进了客厅');
+    // more than the GM meant: as much as was meant
+    w = setup(() => ({ minutes: 30 }));
+    text = await w.update({ minutes: 2 });
+    expect(w.state().time).toBe(4 * 60);
+    expect(text).toContain('过了2分钟，现在04:00。');
+    expect(text).not.toContain('原本');
+  });
+
+  it('a long wait to the module\'s last minute: the world is asked first all the same, and what it answered for a loop that started over is not done', async () => {
+    const w = setup(() => ({ people: [{ id: '饼叔', place: '客厅', lived: '在客厅坐到了天亮' }] }));
+    await w.update({ minutes: 62 });
+    expect(w.asked).toHaveLength(1);
+    expect(asking(w.asked[0])).toContain('【03:58 起，接下来 62 分钟（到 05:00）】');
+    const s = w.state();
+    expect(s.loop!.n).toBe(2);
+    expect(s.people['饼叔'].place).not.toBe('客厅');
+    expect(s.people['饼叔'].lived).toBeUndefined();
+    expect(w.log().turns[0].result).toContain('这一段没有照办：时间走到一半，循环重新开始了');
+  });
+
+  it('when the world does not answer, the time passes as the GM meant it', async () => {
+    const w = setup(() => null);
+    const text = await w.update({ minutes: 4 });
+    expect(w.asked).toHaveLength(1);
+    expect(w.state().time).toBe(4 * 60 + 2);
+    expect(text).toContain('过了4分钟，现在04:02。');
+  });
+
+  it('the world is told what came of the GM\'s steps: which branch a check took, what an attack did', async () => {
+    const w = setup(() => ({}));
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    await w.update({ people: [{ id: '素霞', place: '客厅' }], acts: [{ act: '攻击', on: '素霞' }] });
+    await w.update({ minutes: 1 });
+    const req = asking(w.asked[0]);
+    expect(req).toContain('"acts":[{"act":"攻击","on":"素霞"}]}\n→ 【客厅】邵澜攻击素霞：打中了。 素霞没有受伤。');
+    // the step that takes the time is told as what is about to pass: the clock has not moved
+    expect(req).toContain('变动：{"minutes":1}');
+    expect(req).not.toContain('过了1分钟');
+    expect(req).not.toContain('【资料'); // the GM's data is not what happened
+  });
+
+  it('asked again, an answer with the player in it still does nothing, and the world is not asked a third time', async () => {
+    const w = setup(() => ({ people: [{ id: '饼叔', place: '客厅' }], take: [{ item: '校园卡', who: '饼叔', from: '你' }] }));
+    await w.update({ minutes: 1 });
+    expect(w.asked).toHaveLength(2);
+    expect(w.state().people['饼叔'].place).toBe('主卧');
+    expect(w.log().turns.at(-1)!.result).toContain('take 里的校园卡');
   });
 
   it('while the world runs, the call\'s line says so, and nothing of what the call did', async () => {
@@ -1402,7 +1846,7 @@ describe('the world', () => {
     expect(said).toEqual([]);
     await w.update({ minutes: 2 }, host);
     expect(said).toHaveLength(1);
-    expect(said[0]).toBe('世界代理在推进……｜问过0次'); // said before the world is asked, without the result
+    expect(said[0]).toBe('世界引擎在推进……｜问过0次'); // said before the world is asked, without the result
     // after a death, the same words: nothing of how long it runs
     said.length = 0;
     await w.update({ people: [{ id: '你', alive: false }] }, host);
@@ -1440,7 +1884,7 @@ describe('the world', () => {
   });
 
   it('is told what the worldbook entry 世界 says, after a death what follows its heading, and how to summarize', () => {
-    expect(data.world?.system).toMatch(/^你是跑团游戏《骇夜》的“世界”/);
+    expect(data.world?.system).toMatch(/^你是恐怖游戏《骇夜》的世界引擎/);
     expect(data.world?.after).toMatch(/^玩家已经死了/);
     expect(data.world?.summary).toMatch(/^这段对话已经很长了/);
     expect(data.world?.after).not.toContain('总结');
@@ -1450,7 +1894,7 @@ describe('the world', () => {
   });
 
   it('keeps its conversation: each run its call with its thinking, the tool saying what was not done; the state on the latest run only', async () => {
-    const w = setup((_, n) => (n === 1 ? { people: [{ id: '饼叔', doing: '坐在床边' }, { id: '你', place: '厨房' }, { id: '王五', place: '客厅' }] } : {}));
+    const w = setup((_, n) => (n === 1 ? { people: [{ id: '饼叔', doing: '坐在床边' }, { id: '王五', place: '客厅' }] } : {}));
     await w.update({ minutes: 1 });
     await w.update({ minutes: 2 });
     const [first, second] = w.asked;
@@ -1459,13 +1903,13 @@ describe('the world', () => {
     const [, told, call, result, now] = second.history as WireMessage[];
     expect(call.reasoning_content).toBe('想法1');
     expect(call.tool_calls).toEqual([{ id: 'c1', type: 'function', function: { name: 'world', arguments: expect.stringContaining('坐在床边') } }]);
-    expect(result).toEqual({ role: 'tool', tool_call_id: 'c1', content: '没有照办：\n- 玩家不归你动。\n- 没有「王五」这个人。' });
+    expect(result).toEqual({ role: 'tool', tool_call_id: 'c1', content: '没有照办：\n- 没有「王五」这个人。' });
     // the earlier run as it was told, without the state of its time: the latest run shows the state of now
-    expect(told.content).toContain('【03:58 → 03:59】');
+    expect(told.content).toContain('【03:58 起，接下来 1 分钟（到 03:59）】');
     expect(told.content).not.toContain('# 此刻');
     expect(asking(first)).toContain('# 此刻');
     expect(now.content).toContain('# 此刻');
-    expect(now.content).toContain('【03:59 → 04:01】');
+    expect(now.content).toContain('【03:59 起，接下来 2 分钟（到 04:01）】');
     // it reads the chat on from where the run before had read to
     expect(w.reads).toEqual([undefined, { i: 1, len: 0 }]);
     expect(w.state().people['饼叔'].doing).toBe('坐在床边');
@@ -1688,6 +2132,8 @@ describe('the line a tool call shows (calls.ts)', () => {
       take: [{ item: '钥匙' }, { item: '纸条', from: '邵澜' }, { item: '刀', who: '邵澜' }],
     })).toBe('变动 · 拨号红色座机 · 拿起钥匙 · 2分钟');
     expect(callLine('update', { people: [{ id: '邵澜', place: '厨房' }] })).toBe('变动 · 记录');
+    // an attack: not on whom (a name the player may not know), and not another's on the player
+    expect(callLine('update', { acts: [{ act: '攻击', on: '素霞' }, { act: '攻击', who: '素霞', on: '你' }] })).toBe('变动 · 攻击');
     expect(callMessage('update', { move: '厨房', minutes: 2 })).toBe('变动：去厨房，2分钟');
   });
 

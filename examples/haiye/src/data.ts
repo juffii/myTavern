@@ -5,6 +5,7 @@
  * appear, the rest when its `reveal` condition holds (see Reveal). What the engine carries out (the loop's
  * lives, the meters) the model never reads at all: it sees what anyone could see.
  */
+import type { Outcome, Tree } from './tree';
 
 /**
  * A condition: when a piece of the GM's data is handed to the model, when a detail or an action of an entity
@@ -50,29 +51,13 @@ export interface Doc { kind: string; text: string; if?: Reveal }
 /** A detail of an entity, shown when `if` holds; its `clues` are found with it (a thing as it is only at times). */
 export interface Detail { text: string; if?: Reveal; clues?: string[] }
 /**
- * What doing an act brings about, carried out by the engine as a place's `enter` is: the GM reports who did
- * the act (the update tool's acts) and is told what happens, never beforehand what it will do. It happens
- * only when `who` (if given) names the one who did it, the flags of `if` are set and none of `unless`, and
- * `by` (if given) is alive and can get to where it was done the way anyone could: no locked door between, a
- * climb of their own does not count. Then `by` is there, the flags are set, `text` is told, and with `kill`
- * the one who did it dies. When a condition keeps it from happening, `otherwise` is told the GM instead: what
- * comes of it then is the model's, as the people of the data would do it.
- */
-export interface ActEffect {
-  who?: string[]; if?: string[]; unless?: string[];
-  by?: string;
-  flags?: Record<string, string | boolean>;
-  text?: string;
-  kill?: boolean;
-  otherwise?: string;
-}
-/**
  * An action of an entity, as the card's button says it ("躲到沙发底下"); shown only when `if` holds. `does`:
- * what doing it brings about, which the engine carries out.
+ * what doing it brings about, a behavior's tree (tree.ts) or one outcome that always happens. The GM reports
+ * who did the act (the update tool's acts) and is told what came of it, never beforehand what it will do.
  */
-export type Act = string | { text: string; if?: Reveal; does?: ActEffect };
+export type Act = string | { text: string; if?: Reveal; does?: Tree | Outcome };
 /** An entity's acts as objects; a phone has 拨号 (its keypad) whether its data lists it or not. */
-export function actList(acts: Act[] | undefined, phone?: boolean): Array<{ text: string; if?: Reveal; does?: ActEffect }> {
+export function actList(acts: Act[] | undefined, phone?: boolean): Array<{ text: string; if?: Reveal; does?: Tree | Outcome }> {
   const list = (acts ?? []).map(a => (typeof a === 'string' ? { text: a } : a));
   return phone && !list.some(a => a.text === DIAL) ? [{ text: DIAL }, ...list] : list;
 }
@@ -125,7 +110,8 @@ export interface Place {
   exits?: Exit[]; things?: Thing[]; hide?: string; gm?: string;
   /** items lying in it, not on or in anything (a mop in a corner) */
   items?: string[];
-  enter?: { text: string; kill?: boolean; unless?: string[] };
+  /** what happens to those who enter it; `who: players`: only to the player and the teammates (the others of the module pass) */
+  enter?: { text: string; kill?: boolean; unless?: string[]; who?: 'players' };
   floor?: number; stairs?: boolean; gate?: { total_income: number; guessed?: boolean }; room?: boolean; home?: string;
 }
 /** A shape on a region map, in its area's pos units: the sea, hills, woods, water. */
@@ -168,8 +154,15 @@ export interface Character {
   called?: string;
   role?: 'player' | 'npc' | 'monster' | 'group' | 'companion';
   gender?: string; age?: string; look?: string; voice?: string; job?: string;
-  /** players and companions: what checks add */
+  /** what checks and the behaviors' trees count with; an attribute not written is an ordinary person's (Roles.ordinary) */
   attributes?: Record<string, number>; specialties?: string[];
+  /** the most life they have, 100 when not written; at none they die */
+  life?: number;
+  /**
+   * What they can do to someone where they are, by name (攻击), each a behavior's tree (tree.ts): theirs come
+   * before the ones anyone has (Roles.actions). The engine's, never handed to the GM.
+   */
+  actions?: Record<string, Tree>;
   /**
    * What they carry when they come into play, the player's and everyone else's alike: an item's id (its
    * description in the `items` of the same file), or one with a number and a note. A companion's or a
@@ -243,7 +236,7 @@ export interface Truth { id: string; text: string; reveal: Reveal }
  * An item: an entity that lies on or in a thing (or on the floor, once put down) or is carried. `take`
  * false: it cannot be picked up (a phone on its wire). `clue` comes with looking at it or taking it;
  * `phone`: the card offers 拨号, a keypad whose number goes to the action list; what dialling does is the act
- * 拨号's, when `acts` lists it.
+ * 拨号's, when `acts` lists it, and the number goes with the act (a case's `dialed`).
  */
 export interface ItemDef {
   id: string; desc: string; kind?: string; weapon?: boolean; meal?: boolean; clue?: string;
@@ -311,23 +304,27 @@ export interface Module {
 export interface Attribute { id: string; desc: string }
 export interface Roles {
   attributes: Attribute[]; scale: string;
+  /** each attribute of someone the data gives none: an ordinary person's */
+  ordinary: number;
   /**
-   * A d100 roll under a target: attribute + specialty + difficulty + circumstance (± bonus at most) − penalty for each
-   * hindrance (a bad wound, weakness from hunger, pollution). `results` in order: success, success at a cost,
-   * failure; each holds rolls up to `over` above the target, the last the rest. `always`: a roll at or under
-   * `success` succeeds, at or over `failure` fails, whatever the target.
+   * A check is a tree the GM writes for something whose outcome is not sure (tree.ts), walked by the engine.
+   * `how`, `when`: how to write one and when, as the GM reads them. `penalty`: how much weakness from hunger
+   * takes off 体魄 and 身手, and pollution off 心志.
    */
-  check: {
-    formula: string; difficulty: Record<string, number>; specialty: number; bonus: number; penalty: number;
-    results: Array<{ over?: number; name: string; effect: string }>; always: { success: number; failure: number }; when: string;
-  };
+  check: { how: string; when: string; penalty: number };
+  /** what anyone can do to someone where they are (see Character.actions) */
+  actions?: Record<string, Tree>;
   condition: {
-    wounds: Array<{ id: string; effect: string }>; heal: string;
+    /**
+     * How badly someone is hurt, by the life they have left: the first of these with at least `from` percent
+     * of their life left. 体魄 and 身手 are multiplied by its `factor`, in checks and in the behaviors' trees.
+     */
+    wounds: Array<{ id: string; from: number; factor: number; effect: string }>; heal: string;
     pollution: { desc: string; steps: Array<{ at: number; effect: string }> };
     hunger: { desc: string; steps: Array<{ at: number; effect: string }> };
   };
-  /** each attribute starts at `base`; `points` more are spread `step` at a time, `max` at most on one */
-  creation: { base: number; points: number; step: number; max: number; specialties: string; number: string; occupations: string[]; before: string; start: string };
+  /** each attribute starts at `base`; `points` more are spread `step` at a time, `max` at most on one if given */
+  creation: { base: number; points: number; step: number; max?: number; specialties: string; number: string; occupations: string[]; before: string; start: string };
   presets: Profile[];
   companions: Profile[];
   /** the things the presets and the companions bring along (see Character.items) */

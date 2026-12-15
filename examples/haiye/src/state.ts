@@ -16,8 +16,8 @@ export interface PersonState {
   /** what can be heard of them now (from their routine, or the GM): goes when they move or change what they do */
   sound?: { text: string; loud?: Loudness };
   alive: boolean;
-  /** 0 无伤, 1 轻伤, 2 重伤, 3 濒死; one more and the person dies */
-  wound: number;
+  /** the life they have left; full when not set (Engine.maxLife). How badly they are hurt comes of it (Engine.wound) */
+  life?: number;
   /** per-person meters of the module (溟神祭's 鱼苗, 祭歌) */
   tracks?: Record<string, number>;
   /** a short note the GM keeps on the person ("被绑在望月阁", "信任你") */
@@ -132,13 +132,13 @@ export interface Scene {
 /** One line of the record: what happened to the player's side, by kind. */
 export interface LogEntry {
   t: string;
-  /** 进入 到达 见到 事件 判定 受伤 死亡 醒来 获得 失去 线索 规则 购买 结局 */
+  /** 进入 到达 见到 事件 判定 攻击 (an action on a person, by its name) 受伤 死亡 醒来 获得 失去 线索 规则 购买 结局 */
   kind: string;
   text: string;
   /** the module's title */
   m?: string;
-  /** a check: the d100 roll, what made the target, the target and the result (before v2: two d6, the total) */
-  dice?: number[]; mods?: string; total?: number; result?: string;
+  /** a check: the d100 rolled, the chances of its branches, and what came of it when the line is what was tried */
+  dice?: number[]; mods?: string; result?: string;
 }
 
 /** An action the player put on the list from the interface; `done` ones the engine already carried out (a purchase). */

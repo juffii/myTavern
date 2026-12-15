@@ -32,7 +32,7 @@ export function settingsBody(): string {
     <div class="hy-lead">别处的人由另一个模型推进，叙述只写你感知得到的。</div>
     <div class="hy-opts">
       <div class="hy-opt">
-        <div class="hy-ol"><b>世界代理</b>
+        <div class="hy-ol"><b>世界引擎</b>
           <label class="hy-sw" title="${set.on ? '关掉' : '打开'}"><input type="checkbox" data-set="on"${set.on ? ' checked' : ''}><i></i></label></div>
         ${set.on ? '' : note('关着：别处的人照作息走动，由叙述照资料里的反应推进。')}
       </div>
@@ -50,12 +50,12 @@ export function settingsBody(): string {
           ${option('', '不用预设', !set.preset || !!presetGone)}
           ${presets.map(p => option(p, p, p === set.preset)).join('')}
         </select>
-        ${presetGone ? note(`选的「${set.preset}」已经不在了，现在不用预设。`, true) : note('用它的参数和启用的提示词，世界的对话放在聊天历史的位置。')}
+        ${presetGone ? note(`选的「${set.preset}」已经不在了，现在不用预设。`, true) : note('用它的参数和启用的提示词，世界引擎的对话放在聊天历史的位置。')}
       </div>
       <div class="hy-opt${off ? ' off' : ''}">
         <div class="hy-ol"><b>生成摘要</b>
           <span class="hy-num"><input type="number" data-set="summarizeAt" min="0" step="8" value="${set.summarizeAt}"${off}><em>千 token</em></span></div>
-        ${note(set.summarizeAt > 0 ? '世界代理的对话长到这么多时，它给前面的经过写一份摘要。' : '0：不压缩，对话一直留着。')}
+        ${note(set.summarizeAt > 0 ? '世界引擎的对话长到这么多时，它给前面的经过写一份摘要。' : '0：不压缩，对话一直留着。')}
       </div>
       <div class="hy-opt${off || !(set.summarizeAt > 0) ? ' off' : ''}">
         <div class="hy-ol"><b>替换</b>

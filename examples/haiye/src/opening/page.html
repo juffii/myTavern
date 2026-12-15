@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <!--
   The opening page of 骇夜, shown in the first message: the card's regex 骇夜·开局 puts it in place of the
-  greeting's placeholder, and Tavern Helper draws it. A cold open, the title over a corridor of the building,
-  then the choice of who is asleep. It makes the character through what the 骇夜·界面 script lends it (the
-  global 骇夜开局), sends the first message and deletes itself.
+  greeting's placeholder, and Tavern Helper draws it. The title, then the choice of character. It makes the
+  character through what the 骇夜·界面 script lends it (the global 骇夜开局), then takes the placeholder out of the
+  message, which leaves the card's opening as the story's first message.
   It lives in a regex's replacement: no double braces, no dollar sign before a digit or "<", no HTML entities.
   The title is drawn from Source Han Serif SC Heavy (SIL Open Font License).
 -->
 <style>
-:root{--bg:#09090b;--panel:rgba(13,13,16,.92);--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.15);--text:#ddd7ca;--dim:#8d877c;--faint:#5c5852;--red:#b3241c;--red2:#e2483d;
+:root{--bg:#0a0a0b;--panel:#111113;--line:rgba(255,255,255,.07);--line2:rgba(255,255,255,.14);--text:#ddd7ca;--dim:#8d877c;--faint:#5c5852;--red:#a3271f;--red2:#d4463b;
   --serif:'Noto Serif SC','Source Han Serif SC','Source Han Serif','Songti SC','STSong','SimSun',serif;--sans:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;--mono:ui-monospace,'SF Mono',Consolas,monospace}
 *{box-sizing:border-box}
 html,body{margin:0;overflow:hidden;background:transparent;color:var(--text);font:14px/1.6 var(--sans)}
@@ -19,159 +19,82 @@ button,input,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px solid var(--red2);outline-offset:2px}
 ::placeholder{color:var(--faint);opacity:1}
-@keyframes rise{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
-@keyframes breathe{from{opacity:.55}to{opacity:1}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes shake{20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-2px)}80%{transform:translateX(2px)}}
 
-/* —— the stage and its layers */
-/* clipped, not hidden: a hidden overflow can still be scrolled, and a focused input would shift the layers */
 /* one height for every screen: the message never changes size; what is longer scrolls inside */
-.stage{position:relative;height:600px;overflow:hidden;overflow:clip;background:var(--bg);border-radius:6px;isolation:isolate;-webkit-user-select:none;user-select:none;box-shadow:inset 0 0 0 1px #1c1414}
+/* clipped, not hidden: a hidden overflow can still be scrolled, and a focused input would shift the screen */
+.stage{position:relative;height:600px;overflow:hidden;overflow:clip;background:var(--bg);border:1px solid var(--line);border-radius:6px;-webkit-user-select:none;user-select:none}
 .stage input,.stage textarea{-webkit-user-select:text;user-select:text}
-.hall{position:absolute;inset:0;width:100%;height:100%;z-index:0;opacity:0}
-.lit .hall{animation:power 1.8s forwards}
-@keyframes power{0%{opacity:0}8%{opacity:.7}12%{opacity:0}22%{opacity:.85}26%{opacity:.15}40%,100%{opacity:1}}
-.flk{position:absolute;inset:0;z-index:1;background:#000;opacity:0;pointer-events:none;animation:flk 7s infinite}
-.shade{position:absolute;inset:0;z-index:1;background:rgba(7,7,9,.86);opacity:0;pointer-events:none;transition:opacity .7s}
-.picking .shade{opacity:1}
-.vig{position:absolute;inset:0;z-index:1;pointer-events:none;background:radial-gradient(ellipse at 50% 52%,transparent 42%,rgba(0,0,0,.78) 100%)}
-.grain{position:absolute;inset:0;z-index:5;pointer-events:none;opacity:.06;animation:grain .8s steps(1) infinite}
-@keyframes grain{0%,100%{background-position:0 0}17%{background-position:-37px 21px}33%{background-position:53px -71px}50%{background-position:-19px 43px}67%{background-position:83px 11px}83%{background-position:-61px -29px}}
-.paused *,.paused *::before,.paused *::after{animation-play-state:paused!important}
-
-/* —— the corridor */
-.hall .hc{fill:url(#hy-c)}.hall .hf{fill:url(#hy-f)}.hall .hwl{fill:url(#hy-wl)}.hall .hwr{fill:url(#hy-wr)}.hall .he{fill:#0c0b0b}
-.hall .low{fill:rgba(0,0,0,.3)}.hall .rail{fill:rgba(255,236,214,.07)}.hall .base{fill:rgba(0,0,0,.45)}
-.hall .tl{stroke:rgba(255,255,255,.04);stroke-width:1.4}
-.hall .dfr{fill:#2d2723}.hall .dr{fill:#21170f}.hall .dp{fill:rgba(0,0,0,.28)}.hall .plate{fill:#7a6c4b}.hall .knob{fill:#9a8a62}
-.hall .dl{animation:doorlight 9s infinite}.hall .warm{fill:#e2b46c}.hall .wg{fill:url(#hy-warm)}
-.hall .pan{fill:#eef2e4}.hall .pan.off{fill:#202224}.hall .pl{fill:url(#hy-pool)}
-.hall .ef{fill:#17181a}.hall .ed{fill:url(#hy-steel)}.hall .seam{stroke:#e4dccb;stroke-width:1.3;opacity:.6}
-.hall .ind{fill:#ff4b3e}.hall .ig{fill:url(#hy-red)}.hall .ig,.hall .ind{animation:breathe 2.6s ease-in-out infinite alternate}
-.hall .who{fill:#030303}
-.hall .la{animation:lampA 7s infinite}.hall .lb{animation:lampB 5.3s infinite}.hall .lc{animation:breathe 4.2s ease-in-out infinite alternate}
-@keyframes lampA{0%,30%,33%,71%,72.2%,100%{opacity:1}30.6%{opacity:.15}31.2%{opacity:.9}31.8%{opacity:.05}71.5%{opacity:.35}}
-@keyframes flk{0%,30%,33%,71%,72.2%,100%{opacity:0}30.6%{opacity:.42}31.2%{opacity:.06}31.8%{opacity:.5}71.5%{opacity:.28}}
-@keyframes lampB{0%,20%,24.5%,60%,61.6%,100%{opacity:0}21%{opacity:.9}22%{opacity:.1}23%{opacity:1}61%{opacity:.6}}
-@keyframes doorlight{0%,40%,47%,100%{opacity:1}42%{opacity:.25}45%{opacity:.3}}
-
-/* —— the cold open */
-.intro{position:absolute;inset:0;z-index:6;background:#050506;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 28px;cursor:pointer;transition:opacity 1.5s ease}
-.intro.gone{opacity:0;pointer-events:none}
-.intro p{position:relative;margin:0;font:15px/2.2 var(--serif);color:#97918a;text-align:center;opacity:0}
-.intro p.on{animation:rise 1.3s ease forwards}
-.intro p.drip{color:#e2dccf;letter-spacing:.12em}
-.intro p.drip.on::after{content:'';position:absolute;left:50%;top:80%;width:14px;height:4px;margin-left:-7px;border:1px solid rgba(220,214,200,.55);border-radius:50%;animation:ripple 1.9s ease-out forwards}
-@keyframes ripple{from{transform:scale(1);opacity:1}to{transform:scale(10);opacity:0}}
-.skip{position:absolute;right:16px;bottom:12px;font-size:11.5px;letter-spacing:.3em;color:#4d4a45}
-
-/* —— screens */
-.scr{position:relative;z-index:2;display:none}
-.scr.on{display:flex;animation:rise .4s ease}
-.scr.leave{opacity:0;transition:opacity .22s}
+.scr{display:none}
+.scr.on{display:flex;animation:fade .3s ease}
 
 /* —— the title */
-.title{height:100%;flex-direction:column;align-items:center;justify-content:space-between;padding:64px 20px 44px}
-.title.on{animation:none}
-.head{display:flex;flex-direction:column;align-items:center}
-.logo{position:relative;width:clamp(190px,44%,330px);opacity:0}
-.lit .logo{animation:logoIn 2.4s .8s forwards}
-@keyframes logoIn{0%{opacity:0;filter:blur(8px)}30%{opacity:.65;filter:blur(2px)}34%{opacity:.08}48%{opacity:.9;filter:blur(1px)}52%{opacity:.3}60%,100%{opacity:1;filter:none}}
-.logo svg{display:block;width:100%;height:auto;overflow:visible}
-.logo .m{filter:drop-shadow(0 0 16px rgba(226,72,61,.28)) drop-shadow(0 3px 2px rgba(0,0,0,.8));animation:lgm 9s 3.4s infinite}
-.logo .g{position:absolute;left:0;top:0;opacity:0;mix-blend-mode:screen;animation:lgg 9s 3.4s infinite}
-@keyframes lgm{0%,48%,48.8%,50%,88%,88.6%,100%{opacity:1}48.4%{opacity:.35}49.4%{opacity:.2}88.3%{opacity:.6}}
-@keyframes lgg{0%,48%,48.8%,50%,88%,88.6%,100%{opacity:0;transform:none}48.4%{opacity:.75;transform:translate(6px,0)}49.4%{opacity:.85;transform:translate(-5px,1px)}88.3%{opacity:.5;transform:translate(3px,0)}}
-.foot{display:flex;flex-direction:column;align-items:center;gap:10px}
-.tagline{display:flex;align-items:center;gap:14px;text-shadow:0 1px 6px #000;font:13px var(--serif);letter-spacing:.5em;text-indent:.5em;color:var(--dim);opacity:0;white-space:nowrap}
-.tagline::before,.tagline::after{content:'';width:28px;height:1px;background:linear-gradient(90deg,transparent,rgba(226,72,61,.7))}
-.tagline::after{transform:scaleX(-1)}
-.lit .tagline{animation:rise 1.4s 2.6s forwards}
-.menu{min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;opacity:0;text-align:center}
-.lit .menu{animation:rise 1.2s 3.2s forwards}
-.mi{position:relative;background:none;border:0;padding:10px 40px;font:500 18px var(--serif);letter-spacing:.9em;text-indent:.9em;color:#e6e0d3;text-shadow:0 0 12px rgba(0,0,0,.9);animation:breathe 1.8s ease-in-out infinite alternate}
-.mi::before,.mi::after{content:'';position:absolute;top:50%;width:6px;height:6px;margin-top:-3px;background:var(--red2);transform:rotate(45deg) scale(0);transition:transform .2s}
-.mi::before{left:12px}.mi::after{right:12px}
-.mi:hover{color:#fff;animation:none}
-.mi:hover::before,.mi:hover::after{transform:rotate(45deg) scale(1)}
-.mi:disabled{animation:none;opacity:.5;cursor:default}
+.title{height:100%;flex-direction:column;align-items:center;justify-content:center;gap:84px;padding:20px}
+.logo{width:clamp(140px,30%,220px)}
+.logo svg{display:block;width:100%;height:auto;fill:#d8d2c6}
+.menu{min-height:48px;display:flex;align-items:center;justify-content:center;text-align:center}
+.mi{background:none;border:0;border-bottom:1px solid transparent;padding:8px 4px 6px;font:17px var(--serif);letter-spacing:.8em;text-indent:.8em;color:var(--text);transition:color .2s,border-color .2s}
+.mi:hover{color:#fff;border-bottom-color:var(--red2)}
 .note{font-size:12.5px;color:var(--dim);letter-spacing:.15em;max-width:420px;line-height:1.7}
 .note.bad{color:var(--red2);letter-spacing:.05em}
-.dots i{display:inline-block;width:4px;height:4px;margin:0 3px;border-radius:50%;background:var(--dim);animation:breathe .6s ease-in-out infinite alternate}
-.dots i:nth-child(2){animation-delay:.2s}.dots i:nth-child(3){animation-delay:.4s}
 
-/* —— who is asleep */
+/* —— the choice of character */
 .pick{height:100%;flex-direction:column;gap:14px;padding:18px 22px 20px}
 .ph{flex:none;display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
-.ph h2{margin:0;display:flex;align-items:center;gap:14px;font:400 17px var(--serif);letter-spacing:.6em;text-indent:.6em;color:var(--text);white-space:nowrap}
-.ph h2::before,.ph h2::after{content:'';width:42px;height:1px;background:linear-gradient(90deg,transparent,var(--red2))}
-.ph h2::after{transform:scaleX(-1)}
+.ph h2{margin:0;font:400 16px var(--serif);letter-spacing:.5em;text-indent:.5em;color:var(--text);white-space:nowrap}
 .back{justify-self:start;background:none;border:0;padding:4px 0;font-size:12.5px;letter-spacing:.2em;color:var(--dim);white-space:nowrap}
 .back:hover{color:var(--text)}
 .sel{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px}
 .roster{flex:none;display:flex;gap:10px;min-width:0}
-.rc{position:relative;flex:1 1 0;max-width:250px;display:flex;align-items:center;gap:10px;min-width:0;text-align:left;background:rgba(17,17,20,.88);border:1px solid var(--line2);border-radius:3px;padding:8px;transition:border-color .2s,background .2s}
-.rc:hover{border-color:rgba(255,255,255,.3)}
-.rc.on{border-color:var(--red);background:linear-gradient(90deg,rgba(179,36,28,.24),rgba(17,17,20,.92) 72%)}
-.rc.on::before,.rc.on::after{content:'';position:absolute;width:9px;height:9px;border:solid var(--red2)}
-.rc.on::before{left:-4px;top:-4px;border-width:2px 0 0 2px}
-.rc.on::after{right:-4px;bottom:-4px;border-width:0 2px 2px 0}
-.rg{flex:none;width:42px;height:52px;display:flex;align-items:center;justify-content:center;font:600 24px var(--serif);color:var(--dim);background:#0a0a0c;border:1px solid var(--line);transition:color .2s,box-shadow .2s}
-.rc.on .rg{color:#f1ebe0;border-color:rgba(226,72,61,.5);box-shadow:inset 0 -22px 26px -14px rgba(179,36,28,.6)}
+.rc{flex:1 1 0;max-width:250px;display:flex;align-items:center;gap:10px;min-width:0;text-align:left;background:var(--panel);border:1px solid var(--line2);border-radius:3px;padding:8px;transition:border-color .2s}
+.rc:hover{border-color:rgba(255,255,255,.28)}
+.rc.on{border-color:var(--red2)}
+.rg{flex:none;width:40px;height:48px;display:flex;align-items:center;justify-content:center;font:600 22px var(--serif);color:var(--dim);background:var(--bg);border:1px solid var(--line)}
+.rc.on .rg{color:var(--text)}
 .rt{display:flex;flex-direction:column;min-width:0}
 .rt b{font:500 15px var(--serif);letter-spacing:.1em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rt small{font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 .dw{position:relative;flex:1;min-height:0;display:flex;background:var(--panel);border:1px solid var(--line2);border-radius:3px}
-.dw::before{content:'';position:absolute;left:-1px;top:-1px;bottom:-1px;width:2px;background:linear-gradient(var(--red2),transparent 75%);z-index:1}
-.dw::after{content:'';position:absolute;left:1px;right:10px;bottom:0;height:36px;background:linear-gradient(rgba(13,13,16,0),rgba(13,13,16,.96));pointer-events:none;opacity:0;transition:opacity .2s}
+/* more below: the bottom fades */
+.dw::after{content:'';position:absolute;left:1px;right:10px;bottom:0;height:32px;background:linear-gradient(rgba(17,17,19,0),var(--panel));pointer-events:none;opacity:0;transition:opacity .2s}
 .dw.more::after{opacity:1}
-.dos{flex:1;min-width:0;overflow-y:auto;padding:16px 20px 20px;animation:rise .3s ease;scrollbar-width:thin;scrollbar-color:#3d3a36 transparent}
+.dos{flex:1;min-width:0;overflow-y:auto;padding:16px 20px 20px;scrollbar-width:thin;scrollbar-color:#3d3a36 transparent}
 .dos::-webkit-scrollbar{width:6px}
 .dos::-webkit-scrollbar-thumb{background:#3d3a36;border-radius:3px}
 .dh{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:10px;border-bottom:1px solid var(--line)}
-.dh h3{margin:0;font:600 26px/1.25 var(--serif);letter-spacing:.25em;min-width:0;overflow-wrap:anywhere}
+.dh h3{margin:0;font:600 24px/1.25 var(--serif);letter-spacing:.2em;min-width:0;overflow-wrap:anywhere}
 .dh span{flex:none;font-size:13px;letter-spacing:.1em;color:var(--dim)}
 .tx{margin:0;font:14px/1.85 var(--serif);color:#cfc9bc}
 .dj{margin-top:10px}
-.qt{color:var(--dim);font-style:italic}
 .sec{display:flex;align-items:center;gap:10px;margin:16px 0 9px;font-size:11.5px;letter-spacing:.35em;color:var(--dim);white-space:nowrap}
 .sec b{font-weight:400}
 .sec::after{content:'';order:2;flex:1;height:1px;background:var(--line)}
 .sec em{order:3;font-style:normal;letter-spacing:.12em;color:var(--faint)}
-.sec em b{font:600 15px var(--mono);color:var(--red2);letter-spacing:0;margin:0 3px}
+.sec em b{font:600 14px var(--mono);color:var(--text);letter-spacing:0;margin:0 3px}
 .sec em.zero b{color:var(--faint)}
 .sec em.bump{animation:shake .35s}
 
-.attrs{display:grid;grid-template-columns:180px minmax(0,1fr);gap:4px 18px;align-items:center}
-.radar{display:block;width:180px;height:auto;overflow:visible}
-.radar .rr{fill:none;stroke:rgba(255,255,255,.08)}
-.radar .rr.out{stroke:rgba(255,255,255,.2);fill:rgba(255,255,255,.02)}
-.radar .rx{stroke:rgba(255,255,255,.07)}
-.radar text{fill:var(--dim);font:13px var(--serif);text-anchor:middle}
-.radar .rp{fill:rgba(226,72,61,.22);stroke:var(--red2);stroke-width:1.6;stroke-linejoin:round;filter:drop-shadow(0 0 6px rgba(226,72,61,.5))}
-.radar .rd circle{fill:#f3dcd6}
 .rows{display:flex;flex-direction:column;gap:6px}
 .ar{display:flex;align-items:center;gap:8px;padding:3px 6px;border-radius:2px}
-.ar:hover{background:rgba(255,255,255,.035)}
+.ar:hover{background:rgba(255,255,255,.03)}
 .an{flex:none;width:2.4em;font:14px var(--serif);letter-spacing:.1em}
-.gauge{position:relative;flex:1;max-width:200px;height:10px;overflow:hidden;background:#1b1b1f;border:1px solid #34333a;border-radius:1px}
-.gauge::after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),rgba(0,0,0,.6) calc(10% - 1px) 10%);pointer-events:none}
+.gauge{position:relative;flex:1;max-width:280px;height:8px;overflow:hidden;background:#1a1a1d;border-radius:1px}
 .gauge i{position:absolute;top:0;bottom:0;left:0}
-.gauge .gf{width:0;background:linear-gradient(#f05c50,#b3241c);box-shadow:0 0 8px rgba(226,72,61,.45);transition:width .2s ease}
-.gauge .gb{background:rgba(9,9,11,.45)}
-.gauge .gx{right:0;background:repeating-linear-gradient(135deg,rgba(255,255,255,.07) 0 2px,transparent 2px 5px)}
+.gauge .gf{width:0;background:var(--red);transition:width .15s ease}
+.gauge .gx{right:0;background:rgba(0,0,0,.45)}
 .own .gauge{cursor:pointer;touch-action:none}
-.own .gauge:hover{border-color:var(--dim)}
 .ab{flex:none;width:22px;height:22px;padding:0;line-height:1;background:none;border:1px solid var(--line2);border-radius:2px;color:var(--dim)}
 .ab:hover{color:var(--text);border-color:var(--dim)}
-.av{flex:none;width:1.9em;text-align:right;font:600 16px var(--mono)}
-.hint{grid-column:1/-1;min-height:3.3em;margin-top:8px;padding-left:10px;border-left:2px solid rgba(226,72,61,.45);font-size:12.5px;line-height:1.65;color:var(--dim)}
+.av{flex:none;width:1.9em;text-align:right;font:600 15px var(--mono)}
+.hint{min-height:3.3em;margin-top:8px;padding-left:10px;border-left:1px solid var(--line2);font-size:12.5px;line-height:1.65;color:var(--dim)}
 
 .tags{display:flex;flex-wrap:wrap;gap:6px}
-.tag,.chip{font-size:12.5px;padding:3px 11px;border-radius:2px;border:1px solid rgba(226,72,61,.5);background:rgba(179,36,28,.14);color:#f0d0ca}
-.chip{border-color:var(--line2);background:rgba(0,0,0,.3);color:var(--dim);transition:border-color .15s,color .15s,background .15s}
+.tag,.chip{font-size:12.5px;padding:3px 11px;border-radius:2px;border:1px solid var(--line2);background:none;color:var(--text)}
+.chip{color:var(--dim);transition:border-color .15s,color .15s}
 .chip:hover{color:var(--text);border-color:var(--dim)}
-.chip.on{border-color:rgba(226,72,61,.6);background:rgba(179,36,28,.2);color:#f3d5cf}
+.chip.on{color:var(--text)}
 .chip i{font-style:normal;margin-left:7px;opacity:.55}
 .chip:hover i{opacity:1}
 .sps:empty{display:none}
@@ -181,10 +104,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
 .addsp button{flex:none;width:30px;background:none;border:1px solid var(--line2);border-radius:2px;color:var(--dim)}
 .addsp button:hover{color:var(--text);border-color:var(--dim)}
 
-.own input,.own textarea{width:100%;background:rgba(0,0,0,.32);border:0;border-bottom:1px solid var(--line2);border-radius:0;padding:6px 4px;outline:none;transition:border-color .2s,background .2s}
-.own input:focus,.own textarea:focus{border-bottom-color:var(--red2);background:rgba(0,0,0,.45)}
-.own .nm{font:600 24px/1.3 var(--serif);letter-spacing:.22em;background:none;padding:0 0 4px;border-bottom:0}
-.own .nm:focus{background:none}
+.own input,.own textarea{width:100%;background:rgba(0,0,0,.3);border:0;border-bottom:1px solid var(--line2);border-radius:0;padding:6px 4px;outline:none;transition:border-color .2s}
+.own input:focus,.own textarea:focus{border-bottom-color:var(--dim)}
+.own .nm{font:600 22px/1.3 var(--serif);letter-spacing:.2em;background:none;padding:0 0 4px;border-bottom:0}
 .own textarea{min-height:60px;resize:vertical;font:14px/1.75 var(--serif)}
 .who2{display:flex;align-items:center;gap:12px;margin-top:12px}
 .who2 input{max-width:200px}
@@ -194,93 +116,52 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
 .seg button.on{background:var(--red);color:#fff}
 .job{display:flex;align-items:stretch;gap:8px}
 .job input{flex:1;min-width:0}
-.jt{flex:none;background:rgba(0,0,0,.32);border:1px solid var(--line2);border-radius:2px;padding:0 12px;font-size:12.5px;letter-spacing:.1em;color:var(--dim)}
+.jt{flex:none;background:rgba(0,0,0,.3);border:1px solid var(--line2);border-radius:2px;padding:0 12px;font-size:12.5px;letter-spacing:.1em;color:var(--dim)}
 .jt:hover,.jt.on{color:var(--text);border-color:var(--dim)}
 .jobs{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:5px;margin-top:8px}
 .jobs[hidden]{display:none}
-.jobs button{background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:2px;padding:6px 4px;font-size:12.5px;color:var(--dim)}
-.jobs button:hover,.jobs button.on{color:var(--text);border-color:var(--red)}
+.jobs button{background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:2px;padding:6px 4px;font-size:12.5px;color:var(--dim)}
+.jobs button:hover,.jobs button.on{color:var(--text);border-color:var(--dim)}
 .bad{animation:shake .4s;box-shadow:0 0 0 1px var(--red2)!important}
-@keyframes shake{20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-2px)}80%{transform:translateX(2px)}}
 
 .pf{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding-top:2px}
 .err{min-height:1.3em;font-size:13px;color:var(--red2);text-align:center}
-.gw{display:flex;align-items:center;gap:14px}
-.gw::before,.gw::after{content:'';width:46px;height:1px;background:linear-gradient(90deg,transparent,rgba(226,72,61,.8))}
-.gw::after{transform:scaleX(-1)}
-.go{background:linear-gradient(#c62d22,#8a1912);border:0;border-radius:2px;padding:11px 50px;font:500 17px var(--serif);letter-spacing:.7em;text-indent:.7em;color:#fff;box-shadow:inset 0 0 0 1px rgba(255,196,186,.35),0 0 24px rgba(179,36,28,.35);transition:filter .2s,box-shadow .2s}
-.go:hover:not(:disabled){filter:brightness(1.15);box-shadow:inset 0 0 0 1px rgba(255,210,200,.5),0 0 32px rgba(226,72,61,.5)}
+.go{background:var(--red);border:0;border-radius:2px;padding:10px 44px;font:16px var(--serif);letter-spacing:.6em;text-indent:.6em;color:#fff;transition:background .2s}
+.go:hover:not(:disabled){background:#b62d24}
 .go:disabled{opacity:.5;cursor:default}
 .cf{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px 14px;font-size:13px;color:var(--text)}
-.cf b{font:600 15px var(--mono);color:var(--red2);margin:0 2px}
+.cf b{font:600 14px var(--mono);margin:0 2px}
 .cf .later{background:none;border:1px solid var(--line2);border-radius:2px;padding:7px 16px;color:var(--dim)}
 .cf .later:hover{color:var(--text);border-color:var(--dim)}
 .cf .go{padding:8px 22px;font-size:14px;letter-spacing:.3em;text-indent:.3em}
 
-/* —— waking */
-.black{position:absolute;inset:0;z-index:8;display:flex;align-items:center;justify-content:center;background:#000;opacity:0;pointer-events:none;transition:opacity 1.1s ease}
-.out .black{opacity:1;pointer-events:auto}
-.black p{position:relative;margin:0;font:16px var(--serif);letter-spacing:.4em;text-indent:.4em;color:#a39d92;opacity:0}
-.out .black p{animation:rise 1s .9s forwards}
-.out .black p::after{content:'';position:absolute;left:50%;top:85%;width:14px;height:4px;margin-left:-7px;border:1px solid rgba(220,214,200,.5);border-radius:50%;opacity:0;animation:ripple 1.9s 1.1s ease-out forwards}
-
-.still *,.still *::before,.still *::after{animation:none!important;transition:none!important}
-.still .hall,.still .logo,.still .tagline,.still .menu{opacity:1}
-
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 /* a finger: bigger keys and gauges */
 @media (pointer:coarse){
   .ab{width:30px;height:30px}
-  .gauge{height:14px}
+  .gauge{height:12px}
 }
 @media (max-width:560px){
-  .title{padding:90px 16px 40px}
-  .intro p{font-size:14px}
+  .title{gap:72px}
   .pick{padding:14px 12px 18px}
-  .ph h2{gap:8px;letter-spacing:.4em;text-indent:.4em}
-  .ph h2::before,.ph h2::after{width:14px}
+  .ph h2{letter-spacing:.3em;text-indent:.3em}
   .rc{max-width:none;gap:8px;padding:6px}
   .rg{width:30px;height:40px;font-size:18px}
   .rt b{font-size:13.5px;letter-spacing:0}
   /* a phone zooms in on a field written smaller than 16px */
   .own input,.own textarea{font-size:16px}
   .dos{padding:14px 14px 18px}
-  .attrs{grid-template-columns:minmax(0,1fr)}
-  .radar{justify-self:center;width:190px}
-  .gw::before,.gw::after{width:20px}
-  .go{padding:11px 36px}
+  .go{padding:10px 36px}
 }
 </style>
 </head>
 <body>
 <div class="stage" id="stage">
-  <svg class="hall" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" aria-hidden="true"></svg>
-  <div class="flk"></div>
-  <div class="shade"></div>
-
   <section class="scr title on">
-    <div class="head">
-      <div class="logo" role="img" aria-label="骇夜">
-        <svg class="m" viewBox="10 270 1990 1000">
-          <defs>
-            <g id="hy-glyphs"><path d="M429 466H669Q651 462 632 447Q622 360 575 299L582 294Q667 300 710 324Q752 347 762 377Q771 407 756 432Q742 457 712 466H801L865 377Q865 377 906 411Q946 445 982 478Q975 494 954 494H609L769 540Q764 556 736 559Q657 634 547 692Q617 693 710 692Q737 639 761 580L918 657Q911 675 877 670Q716 916 452 1018L446 1005Q586 905 680 746Q611 772 526 802Q510 824 490 830L448 688Q448 688 481 677Q502 662 525 630Q548 597 566 560Q585 523 594 494H437ZM384 730 478 809Q467 822 437 828Q432 956 424 1034Q415 1111 399 1152Q383 1194 358 1213Q314 1250 237 1250Q237 1222 234 1201Q232 1180 223 1167Q207 1142 162 1129V1117Q214 1120 241 1120Q252 1120 258 1118Q264 1116 270 1112Q295 1093 307 932Q240 986 110 1074Q102 1096 82 1101L20 949Q112 938 309 903Q312 859 314 807H187L146 859L35 796Q49 784 68 773Q92 571 92 477L242 504Q240 513 232 520Q224 528 206 528Q198 647 183 779H258Q279 580 287 409H58L49 381H278L326 320L447 410Q436 423 406 430Q400 560 384 730ZM833 737 994 819Q986 837 950 832Q877 941 793 1020Q922 1050 950 1108Q977 1166 940 1202Q904 1239 841 1205Q817 1120 764 1047Q601 1186 380 1252L374 1238Q520 1160 635 1040Q750 919 833 737Z"/><path d="M1756 449 1832 344Q1832 344 1879 384Q1926 423 1967 461Q1961 477 1938 477H1042L1034 449H1466Q1457 445 1448 439Q1434 351 1378 295L1384 290Q1498 287 1543 318Q1588 350 1584 390Q1579 429 1542 449ZM1307 760V1210Q1304 1219 1268 1232Q1231 1246 1190 1246H1163V818Q1103 868 1037 904L1027 896Q1087 821 1143 710Q1199 600 1234 477L1411 547Q1404 567 1369 565Q1322 648 1268 714L1338 740Q1335 754 1307 760ZM1748 650H1583Q1569 679 1553 706Q1636 730 1662 766Q1687 802 1674 833Q1661 864 1627 872Q1593 881 1557 849Q1558 788 1536 734Q1515 765 1493 795Q1541 893 1629 956Q1716 818 1748 650ZM1814 548 1937 659Q1930 674 1895 677Q1847 868 1726 1012Q1838 1062 1993 1083L1992 1095Q1893 1129 1880 1242Q1722 1194 1632 1099Q1509 1196 1309 1248L1302 1237Q1472 1157 1575 1030Q1514 938 1478 813Q1415 890 1338 944L1327 937Q1431 752 1479 483L1664 537Q1659 558 1624 558Q1611 591 1597 622H1740Z"/></g>
-            <linearGradient id="hy-lg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4eee2"/><stop offset=".6" stop-color="#d9d1c2"/><stop offset="1" stop-color="#a99f8f"/></linearGradient>
-            <filter id="hy-worn" x="-4%" y="-4%" width="108%" height="108%">
-              <feTurbulence type="fractalNoise" baseFrequency="0.055" numOctaves="2" seed="4" result="warp"/>
-              <feDisplacementMap in="SourceGraphic" in2="warp" scale="11" xChannelSelector="R" yChannelSelector="G" result="w"/>
-              <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="3" seed="9" result="speck"/>
-              <feColorMatrix in="speck" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -18 0 0 0 13.3" result="holes"/>
-              <feComposite in="w" in2="holes" operator="in"/>
-            </filter>
-          </defs>
-          <use href="#hy-glyphs" fill="url(#hy-lg)" filter="url(#hy-worn)"/>
-        </svg>
-        <svg class="g" viewBox="10 270 1990 1000" aria-hidden="true"><use href="#hy-glyphs" fill="#ff3a2e" filter="url(#hy-worn)"/></svg>
-      </div>
+    <div class="logo" role="img" aria-label="骇夜">
+      <svg viewBox="10 270 1990 1000"><path d="M429 466H669Q651 462 632 447Q622 360 575 299L582 294Q667 300 710 324Q752 347 762 377Q771 407 756 432Q742 457 712 466H801L865 377Q865 377 906 411Q946 445 982 478Q975 494 954 494H609L769 540Q764 556 736 559Q657 634 547 692Q617 693 710 692Q737 639 761 580L918 657Q911 675 877 670Q716 916 452 1018L446 1005Q586 905 680 746Q611 772 526 802Q510 824 490 830L448 688Q448 688 481 677Q502 662 525 630Q548 597 566 560Q585 523 594 494H437ZM384 730 478 809Q467 822 437 828Q432 956 424 1034Q415 1111 399 1152Q383 1194 358 1213Q314 1250 237 1250Q237 1222 234 1201Q232 1180 223 1167Q207 1142 162 1129V1117Q214 1120 241 1120Q252 1120 258 1118Q264 1116 270 1112Q295 1093 307 932Q240 986 110 1074Q102 1096 82 1101L20 949Q112 938 309 903Q312 859 314 807H187L146 859L35 796Q49 784 68 773Q92 571 92 477L242 504Q240 513 232 520Q224 528 206 528Q198 647 183 779H258Q279 580 287 409H58L49 381H278L326 320L447 410Q436 423 406 430Q400 560 384 730ZM833 737 994 819Q986 837 950 832Q877 941 793 1020Q922 1050 950 1108Q977 1166 940 1202Q904 1239 841 1205Q817 1120 764 1047Q601 1186 380 1252L374 1238Q520 1160 635 1040Q750 919 833 737Z"/><path d="M1756 449 1832 344Q1832 344 1879 384Q1926 423 1967 461Q1961 477 1938 477H1042L1034 449H1466Q1457 445 1448 439Q1434 351 1378 295L1384 290Q1498 287 1543 318Q1588 350 1584 390Q1579 429 1542 449ZM1307 760V1210Q1304 1219 1268 1232Q1231 1246 1190 1246H1163V818Q1103 868 1037 904L1027 896Q1087 821 1143 710Q1199 600 1234 477L1411 547Q1404 567 1369 565Q1322 648 1268 714L1338 740Q1335 754 1307 760ZM1748 650H1583Q1569 679 1553 706Q1636 730 1662 766Q1687 802 1674 833Q1661 864 1627 872Q1593 881 1557 849Q1558 788 1536 734Q1515 765 1493 795Q1541 893 1629 956Q1716 818 1748 650ZM1814 548 1937 659Q1930 674 1895 677Q1847 868 1726 1012Q1838 1062 1993 1083L1992 1095Q1893 1129 1880 1242Q1722 1194 1632 1099Q1509 1196 1309 1248L1302 1237Q1472 1157 1575 1030Q1514 938 1478 813Q1415 890 1338 944L1327 937Q1431 752 1479 483L1664 537Q1659 558 1624 558Q1611 591 1597 622H1740Z"/></svg>
     </div>
-    <div class="foot">
-      <div class="tagline">永远不会亮起的长夜</div>
-      <div class="menu" id="menu"><span class="dots"><i></i><i></i><i></i></span></div>
-    </div>
+    <div class="menu" id="menu"></div>
   </section>
 
   <section class="scr pick">
@@ -288,19 +169,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
     <div class="sel"><div class="roster"></div><div class="dw"><div class="dos"></div></div></div>
     <footer class="pf"><div class="err"></div><div class="act"></div></footer>
   </section>
-
-  <div class="vig"></div>
-  <div class="grain"></div>
-  <div class="intro">
-    <p>那是一个和平常没什么两样的夜晚。</p>
-    <p>你关了灯，躺下，很快就睡着了。梦里很安静，安静得像沉在水底。</p>
-    <p>后来你听见了水声。</p>
-    <p class="drip">“滴答。”</p>
-    <p class="drip">“滴答。”</p>
-    <p>不是你家的水龙头。你家的水龙头不会这样响。</p>
-    <span class="skip">跳过 ››</span>
-  </div>
-  <div class="black"><p>滴答。</p></div>
 </div>
 <script>
 (async () => {
@@ -309,119 +177,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
   // entities are made from char codes: written out, the page's way into the message would decode them
   const esc = t => String(t ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const n1 = v => Math.round(v * 10) / 10;
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (still) stage.classList.add('still');
-
-  // ———————————————— the corridor: one-point perspective, x across, y up, z away from the eye
-  q('.hall').innerHTML = (() => {
-    const F = 560, CX = 800, CY = 600, EYE = 1.6, HW = 1.05, HT = 2.7, Z0 = 0.32, Z1 = 11;
-    const P = (x, y, z) => [CX + F * x / z, CY - F * (y - EYE) / z];
-    const pts = a => a.map(p => n1(p[0]) + ',' + n1(p[1])).join(' ');
-    const poly = (a, cls) => `<polygon class="${cls}" points="${pts(a)}"/>`;
-    const wall = (x, y0, y1, z0, z1) => [P(x, y0, z0), P(x, y1, z0), P(x, y1, z1), P(x, y0, z1)];
-    const flat = (y, x0, x1, z0, z1) => [P(x0, y, z0), P(x1, y, z0), P(x1, y, z1), P(x0, y, z1)];
-    const ell = (cx, cy, rx, ry, cls, op = 1) => `<ellipse class="${cls}" cx="${n1(cx)}" cy="${n1(cy)}" rx="${n1(rx)}" ry="${n1(ry)}" opacity="${op}"/>`;
-    const line = (a, b, cls) => `<line class="${cls}" x1="${n1(a[0])}" y1="${n1(a[1])}" x2="${n1(b[0])}" y2="${n1(b[1])}"/>`;
-    const wallStops = '<stop offset="0" stop-color="#2b2723"/><stop offset=".7" stop-color="#131210"/><stop offset="1" stop-color="#0a0a0a"/>';
-    let s = `<defs>
-      <linearGradient id="hy-wl" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${CX}" y2="0">${wallStops}</linearGradient>
-      <linearGradient id="hy-wr" gradientUnits="userSpaceOnUse" x1="1600" y1="0" x2="${CX}" y2="0">${wallStops}</linearGradient>
-      <linearGradient id="hy-f" gradientUnits="userSpaceOnUse" x1="0" y1="1000" x2="0" y2="${CY}"><stop offset="0" stop-color="#1d1c1a"/><stop offset="1" stop-color="#090909"/></linearGradient>
-      <linearGradient id="hy-c" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${CY}"><stop offset="0" stop-color="#1b1b1c"/><stop offset="1" stop-color="#080808"/></linearGradient>
-      <radialGradient id="hy-pool"><stop offset="0" stop-color="#e2e9d8" stop-opacity=".3"/><stop offset=".45" stop-color="#e2e9d8" stop-opacity=".1"/><stop offset="1" stop-color="#e2e9d8" stop-opacity="0"/></radialGradient>
-      <radialGradient id="hy-warm"><stop offset="0" stop-color="#e2b46c" stop-opacity=".5"/><stop offset="1" stop-color="#e2b46c" stop-opacity="0"/></radialGradient>
-      <radialGradient id="hy-red"><stop offset="0" stop-color="#ff3b2e" stop-opacity=".75"/><stop offset="1" stop-color="#ff3b2e" stop-opacity="0"/></radialGradient>
-      <radialGradient id="hy-fog" gradientUnits="userSpaceOnUse" cx="${CX}" cy="${CY - 40}" r="600"><stop offset="0" stop-color="#040405" stop-opacity=".93"/><stop offset=".32" stop-color="#040405" stop-opacity=".72"/><stop offset="1" stop-color="#040405" stop-opacity="0"/></radialGradient>
-      <linearGradient id="hy-steel" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2c2f33"/><stop offset=".5" stop-color="#4a4f55"/><stop offset="1" stop-color="#2a2c30"/></linearGradient>
-    </defs>`;
-    // ceiling, floor, the walls with their lower panels, rails and skirting, the far wall
-    s += poly(flat(HT, -HW, HW, Z0, Z1), 'hc') + poly(flat(0, -HW, HW, Z0, Z1), 'hf');
-    s += poly(wall(-HW, 0, HT, Z0, Z1), 'hwl') + poly(wall(HW, 0, HT, Z0, Z1), 'hwr');
-    for (const x of [-HW, HW]) s += poly(wall(x, 0, 0.95, Z0, Z1), 'low') + poly(wall(x, 0.95, 1.0, Z0, Z1), 'rail') + poly(wall(x, 0, 0.12, Z0, Z1), 'base');
-    s += poly([P(-HW, 0, Z1), P(-HW, HT, Z1), P(HW, HT, Z1), P(HW, 0, Z1)], 'he');
-    // floor tiles
-    for (let k = 1; k < 6; k++) s += line(P(-HW + k * 0.35, 0, Z0), P(-HW + k * 0.35, 0, Z1), 'tl');
-    for (let z = 0.75; z < 9.5; z += 0.45) s += line(P(-HW, 0, z), P(HW, 0, z), 'tl');
-    // doors, one with a light under it
-    const door = (x, z, lit) => {
-      const d = Math.sign(x);
-      let o = poly(wall(x, 0, 2.2, z - 0.07, z + 1.02), 'dfr') + poly(wall(x, 0, 2.13, z, z + 0.95), 'dr');
-      o += poly(wall(x, 1.2, 1.95, z + 0.15, z + 0.8), 'dp') + poly(wall(x, 0.2, 1.02, z + 0.15, z + 0.8), 'dp');
-      o += poly(wall(x, 1.58, 1.68, z + 0.36, z + 0.6), 'plate');
-      const k = P(x, 1.0, z + 0.84);
-      o += `<circle class="knob" cx="${n1(k[0])}" cy="${n1(k[1])}" r="${n1(0.035 * F / (z + 0.84))}"/>`;
-      if (lit) {
-        const a = P(x - d * 0.25, 0, z + 0.48);
-        o += `<g class="dl">${ell(a[0], a[1], F * 0.5 / z, F * 0.12 / z, 'wg')}${poly(flat(0, x - d * 0.06, x, z + 0.04, z + 0.91), 'warm')}</g>`;
-      }
-      return o;
-    };
-    for (const z of [9.3, 6.9, 4.2, 1.5]) s += door(-HW, z, false);
-    for (const z of [8.1, 5.5, 2.8]) s += door(HW, z, z === 5.5);
-    // the dead lights; the fog that swallows the middle of the corridor
-    for (const z of [5.4, 6.7, 8.4]) s += poly(flat(HT - 0.01, -0.2, 0.2, z, z + 0.5), 'pan off');
-    s += `<rect width="1600" height="1000" fill="url(#hy-fog)"/>`;
-    // the lift at the end: frame, two steel doors, light through the seam, the red light above, its call button
-    const ez = Z1 - 0.01;
-    s += poly([P(-0.66, 0, ez), P(-0.66, 2.32, ez), P(0.66, 2.32, ez), P(0.66, 0, ez)], 'ef');
-    s += poly([P(-0.56, 0, ez), P(-0.56, 2.18, ez), P(-0.004, 2.18, ez), P(-0.004, 0, ez)], 'ed');
-    s += poly([P(0.004, 0, ez), P(0.004, 2.18, ez), P(0.56, 2.18, ez), P(0.56, 0, ez)], 'ed');
-    s += line(P(0, 0.03, ez), P(0, 2.15, ez), 'seam');
-    const ind = P(0, 2.45, ez), flr = P(0, 0, ez - 0.7);
-    s += ell(ind[0], ind[1], F * 0.55 / ez, F * 0.32 / ez, 'ig') + poly([P(-0.09, 2.4, ez), P(-0.09, 2.5, ez), P(0.09, 2.5, ez), P(0.09, 2.4, ez)], 'ind');
-    s += ell(flr[0], flr[1], F * 0.5 / ez, F * 0.07 / ez, 'ig', 0.35);
-    s += poly([P(0.78, 1.05, ez), P(0.78, 1.25, ez), P(0.86, 1.25, ez), P(0.86, 1.05, ez)], 'ef') + ell(...P(0.82, 1.15, ez), 1.6, 1.6, 'ind');
-    // the lights that still work: a pool on the floor, glow on both walls, the panel
-    const lamp = (z, cls, power, source = true) => {
-      let o = `<g class="${cls}">`;
-      const fa = P(0, 0, Math.max(0.36, z - 1.0)), fb = P(0, 0, z + 1.6);
-      o += ell(CX, (fa[1] + fb[1]) / 2, F * 1.5 / (z + 0.3), (fa[1] - fb[1]) / 2, 'pl', power);
-      for (const x of [-HW, HW]) {
-        const a = P(x, 1.5, Math.max(0.36, z - 0.8)), b = P(x, 1.5, z + 1.3);
-        o += ell((a[0] + b[0]) / 2, P(x, 1.8, z + 0.25)[1], Math.abs(a[0] - b[0]) / 2, F * 1.5 / (z + 0.25), 'pl', power * 0.85);
-      }
-      const c = P(0, HT, z + 0.25);
-      if (source) o += ell(c[0], c[1], F * 0.9 / z, F * 0.3 / z, 'pl', 1) + poly(flat(HT - 0.01, -0.2, 0.2, z, z + 0.5), 'pan');
-      return o + '</g>';
-    };
-    s += lamp(10.2, 'lc', 0.7) + lamp(6.7, 'lb', 1);
-    // someone standing under the broken light: seen only when it comes on
-    const W = 0.62, WZ = 7.1, body = [[-0.07, 1.5], [-0.21, 1.43], [-0.25, 1.05], [-0.22, 0.78], [-0.13, 0.78], [-0.13, 0], [-0.02, 0], [0, 0.74], [0.02, 0], [0.13, 0], [0.13, 0.78], [0.22, 0.78], [0.25, 1.05], [0.21, 1.43], [0.07, 1.5]];
-    const hd = P(W, 1.63, WZ);
-    s += `<g class="who">${poly(body.map(([x, y]) => P(W + x, y, WZ)), '')}${ell(hd[0], hd[1], F * 0.095 / WZ, F * 0.118 / WZ, '')}</g>`;
-    s += lamp(3.6, 'ls', 0.85) + lamp(1.3, 'la', 1, false);
-    return s;
-  })();
-
-  // ———————————————— film grain, made once and shaken
-  (() => {
-    const c = document.createElement('canvas'), N = 160;
-    c.width = c.height = N;
-    const x = c.getContext('2d'), d = x.createImageData(N, N);
-    for (let i = 0; i < d.data.length; i += 4) { const v = Math.random() * 255 | 0; d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = 255; }
-    x.putImageData(d, 0, 0);
-    q('.grain').style.backgroundImage = 'url(' + c.toDataURL() + ')';
-  })();
-  // nothing moves while the page is out of sight
-  try { new IntersectionObserver(([e]) => stage.classList.toggle('paused', !e.isIntersecting)).observe(stage); } catch {}
-
-  // ———————————————— the cold open; a click skips it
-  const intro = q('.intro');
-  let opened = false;
-  const open = () => {
-    if (opened) return;
-    opened = true;
-    intro.classList.add('gone');
-    stage.classList.add('lit');
-    setTimeout(() => intro.remove(), still ? 0 : 1600);
-  };
-  intro.addEventListener('click', open);
-  if (still) open();
-  else {
-    [...intro.querySelectorAll('p')].forEach((p, i) => setTimeout(() => opened || p.classList.add('on'), [300, 1500, 3100, 4300, 5200, 6300][i] ?? 0));
-    setTimeout(open, 8600);
-  }
 
   // ———————————————— what the 骇夜·界面 script lends
   const menu = document.getElementById('menu');
@@ -438,9 +194,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
   if (api.started()) { menu.innerHTML = '<div class="note">游戏已开始</div>'; return; }
   menu.innerHTML = '<button class="mi" data-start>开始</button>';
 
-  // ———————————————— who is asleep
-  // each attribute starts at BASE; PTS more are spread STEP at a time, MAX at most on one; the scale runs to TOP
-  const A = roles.attributes, C = roles.creation, BASE = C.base ?? 0, STEP = C.step ?? 1, MAX = C.max, PTS = C.points, TOP = 100;
+  // ———————————————— the choice of character
+  // each attribute starts at BASE; PTS more are spread STEP at a time, MAX at most on one if the data sets one; the scale runs to TOP
+  const A = roles.attributes, C = roles.creation, BASE = C.base ?? 0, STEP = C.step ?? 1, PTS = C.points, TOP = 100, MAX = C.max ?? TOP;
   const jobs = (roles.creation.occupations ?? []).map(o => (typeof o === 'string' ? o : o.id)), presets = roles.presets;
   const own = { name: '', gender: '', age: '', job: '', look: '', before: '', sp: [], at: Object.fromEntries(A.map(a => [a.id, BASE])) };
   let pick = presets.length ? '0' : 'own', busy = false;
@@ -456,36 +212,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
       + card('own', named ? first(named) : '＋', named || '自定义角色', named ? own.job.trim() : '姓名 · 职业 · 属性');
   }
 
-  // the radar of the attributes: rings for each step, the shape eased from the last one shown
-  const R = 62, ang = i => -Math.PI / 2 + (i * 2 * Math.PI) / A.length, at = (i, r) => [Math.cos(ang(i)) * r, Math.sin(ang(i)) * r];
-  let shown = A.map(() => 0), raf = 0;
-  const radar = () => {
-    let s = '';
-    for (let k = 5; k >= 1; k--) s += `<polygon class="rr${k === 5 ? ' out' : ''}" points="${A.map((_, i) => at(i, (R * k) / 5).map(n1).join(',')).join(' ')}"/>`;
-    s += A.map((_, i) => `<line class="rx" x1="0" y1="0" x2="${n1(at(i, R)[0])}" y2="${n1(at(i, R)[1])}"/>`).join('');
-    s += A.map((a, i) => { const [x, y] = at(i, R + 16); return `<text x="${n1(x)}" y="${n1(y + 4.5)}">${esc(a.id)}</text>`; }).join('');
-    return `<svg class="radar" viewBox="-96 -88 192 164">${s}<polygon class="rp"/><g class="rd"></g></svg>`;
-  };
-  const drawShape = () => {
-    const poly = q('.rp');
-    if (!poly) return;
-    const ps = shown.map((v, i) => at(i, Math.max(0.04, Math.min(1, v / TOP)) * R));
-    poly.setAttribute('points', ps.map(p => p.map(n1).join(',')).join(' '));
-    q('.rd').innerHTML = ps.map(p => `<circle cx="${n1(p[0])}" cy="${n1(p[1])}" r="2.6"/>`).join('');
-  };
-  const ease = target => {
-    const from = shown.slice(), t0 = performance.now(), dur = still ? 1 : 280;
-    cancelAnimationFrame(raf);
-    const step = now => {
-      const t = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - t, 3);
-      shown = from.map((f, i) => f + (target[i] - f) * e);
-      drawShape();
-      if (t < 1) raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-  };
   const values = () => (pick === 'own' ? A.map(a => own.at[a.id]) : A.map(a => presets[+pick].attributes?.[a.id] ?? 0));
-  const attrs = edit => `<div class="attrs">${radar()}<div class="rows">${A.map(a => `<div class="ar" data-a="${esc(a.id)}"><span class="an">${esc(a.id)}</span>${edit ? '<button class="ab" data-d="-1" aria-label="减少">‹</button>' : ''}<span class="gauge"><i class="gf"></i>${edit ? `<i class="gb" style="width:${BASE}%"></i><i class="gx" style="left:${MAX}%"></i>` : ''}</span>${edit ? '<button class="ab" data-d="1" aria-label="增加">›</button>' : ''}<b class="av">0</b></div>`).join('')}</div><div class="hint">${esc(roles.scale ?? '')}</div></div>`;
+  const attrs = edit => `<div class="attrs"><div class="rows">${A.map(a => `<div class="ar" data-a="${esc(a.id)}"><span class="an">${esc(a.id)}</span>${edit ? '<button class="ab" data-d="-1" aria-label="减少">‹</button>' : ''}<span class="gauge"><i class="gf"></i>${edit && MAX < TOP ? `<i class="gx" style="left:${MAX}%"></i>` : ''}</span>${edit ? '<button class="ab" data-d="1" aria-label="增加">›</button>' : ''}<b class="av">0</b></div>`).join('')}</div><div class="hint">${esc(roles.scale ?? '')}</div></div>`;
   function paint() {
     const v = values();
     stage.querySelectorAll('.ar').forEach((row, i) => {
@@ -494,7 +222,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
     });
     const left = q('.left');
     if (left) { left.textContent = PTS - spent(); left.parentElement.classList.toggle('zero', spent() >= PTS); }
-    ease(v);
   }
 
   const jobHtml = () => `<div class="job"><input data-k="job" placeholder="输入职业，或从预设中选择" maxlength="20" value="${esc(own.job)}" aria-label="职业">${jobs.length ? '<button class="jt" data-jl aria-label="预设职业">预设 ▾</button>' : ''}</div>
@@ -529,13 +256,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
         ${p.specialties?.length ? sec('专长') + `<div class="tags">${p.specialties.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>` : ''}
         ${p.look ? sec('外貌') + `<p class="tx">${esc(p.look)}</p>` : ''}
         ${p.temper ? sec('性格') + `<p class="tx">${esc(p.temper)}</p>` : ''}
-        ${p.before ? sec('入梦前') + `<p class="tx qt">${esc(p.before)}</p>` : ''}`;
+        ${p.before ? sec('入梦前') + `<p class="tx">${esc(p.before)}</p>` : ''}`;
     }
     box.scrollTop = 0;
-    box.style.animation = 'none';
-    void box.offsetWidth;
-    box.style.animation = '';
-    drawShape();
     paint();
   }
 
@@ -546,7 +269,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
   function action(confirmLeft) {
     q('.act').innerHTML = confirmLeft
       ? `<div class="cf"><span>尚有<b>${confirmLeft}</b>点属性未分配</span><button class="later" data-later>继续分配</button><button class="go" data-force>直接开始</button></div>`
-      : '<div class="gw"><button class="go" data-go>睁开眼</button></div>';
+      : '<button class="go" data-go>睁开眼</button>';
   }
   function choose(key) {
     pick = key;
@@ -556,14 +279,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
     action();
   }
 
-  async function show(name) {
-    const from = q('.scr.on'), to = q('.scr.' + name);
-    if (from === to) return;
-    from.classList.add('leave');
-    await sleep(still ? 0 : 220);
-    from.classList.remove('on', 'leave');
-    to.classList.add('on');
-    stage.classList.toggle('picking', name === 'pick');
+  function show(name) {
+    q('.scr.on').classList.remove('on');
+    q('.scr.' + name).classList.add('on');
   }
 
   function setAttr(id, v, quiet) {
@@ -633,8 +351,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
       action();
       return;
     }
-    stage.classList.add('out');
-    await sleep(still ? 300 : 2300);
     // the message keeps the card's opening, now without the placeholder: the story's first message
     try {
       const id = getCurrentMessageId();
@@ -642,7 +358,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
       if (text) await setChatMessages([{ message_id: id, message: text }]);
       else await triggerSlash('/cut ' + id);
     } catch (e) {
-      stage.classList.remove('out');
       err.textContent = String(e?.message ?? e);
     }
   }
@@ -691,7 +406,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:1px soli
   stage.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && ev.target.matches?.('[data-add]')) { ev.preventDefault(); addSpecialty(); }
   });
-  // what an attribute means, under the radar, while the pointer is on it
+  // what an attribute means, under the bars, while the pointer is on it
   stage.addEventListener('pointerover', ev => {
     const row = ev.target.closest?.('.ar'), hint = q('.hint');
     if (!hint) return;

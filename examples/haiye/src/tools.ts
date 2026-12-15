@@ -1,6 +1,6 @@
 /**
  * The model's four tools. Three go through the engine; the fourth asks the player.
- * - check (判定): a d100 roll under a target; the model declares what failure costs first, the tool carries it out
+ * - check (判定): a tree the model writes for something whose outcome is not sure; the tool rolls a d100 and carries out one branch
  * - update (变动): what happened this step: time, places, people, things, flags, clues, endings
  * - lookup (查阅): the GM's data already handed over, read only
  * - ask (抉择): a choice box in the middle of a reply
@@ -8,12 +8,12 @@
  */
 import { asList, HUB, person, place, places, type GameData, type Module } from './data';
 import { callMessage } from './calls';
-import { Engine, YOU, type Change, type CheckArgs } from './engine';
+import { Engine, YOU, type Change, type CheckArgs, type WorldChange } from './engine';
 import { endingCard, laterCard, memoryCard, personCard, trackCard, truthCard } from './gm';
 import type { ToolDef, ToolHost } from './env';
 import type { GameState } from './state';
 import {
-  applySummary, logTokens, newLog, readWorld, resultText, TOOL, turnInput, worldChat, worldHas,
+  againInput, applySummary, logTokens, newLog, playerRefused, readWorld, resultText, TOOL, turnInput, worldChat, worldHas,
   type TurnInput, type WorldLog, type WorldReply, type WorldRunner,
 } from './world';
 
@@ -53,22 +53,28 @@ interface Summarizing {
 const roughly = (text: string) => Math.ceil(text.length * 0.7);
 
 /**
- * After a tool call moved the clock, the world decides what the people away from the player did in those
- * minutes; after the player's death, it runs the rest round by round. Its failure leaves the step as it
- * was (and, after a death, hands the GM the old notice to decide it off the page).
+ * The world runs with the clock. When a call of the GM's is to take time (`ahead`), the world is asked before
+ * the clock moves: told how long the GM means it to be, it decides what the people away from the player do in
+ * that time, and may give minutes of its own in place of the GM's. Then `ahead.pass` lets the time pass and
+ * carries its answer out. After the player's death it runs the rest round by round, saying how long each
+ * is. Its failure leaves the step as it was (and, after a death, hands the GM the old notice to decide it
+ * off the page).
  *
  * Its conversation is written in the tool call, so a reply regenerated or deleted takes its runs back with
  * the state. The summary is written by the world's model after a run, without holding up the step; it is
  * kept here meanwhile, and goes into the conversation at the next run, waiting there until enough followed
  * the runs it covers (the settings' second threshold), then takes their place.
  */
-async function runWorld(store: Store, data: GameData, e: Engine, from: number, loop: number | undefined, step: string, summarizing: Summarizing, host?: ToolHost): Promise<boolean> {
+/** The time a call of the GM's is about to take, and how it passes: with the world's answer and minutes, or without (null). Returns the tool's reply to the world. */
+interface Ahead { minutes: number; pass(w: WorldChange | null): string }
+
+async function runWorld(store: Store, data: GameData, e: Engine, loop: number | undefined, step: string, summarizing: Summarizing, host?: ToolHost, ahead?: Ahead): Promise<boolean> {
   const s = e.s, world = store.world!;
   if (s.loop?.n !== loop || s.phase !== 'play') return false;
-  if (!e.waiting && (s.time <= from || !worldHas(e))) return false;
+  if (!ahead && !e.waiting) return false;
   // said on the call's line while the world runs, for the player to see: nothing of what the call did, nor of how
   // long the world runs (after a death, how long the others last)
-  host?.status?.('世界代理在推进……');
+  host?.status?.('世界引擎在推进……');
   const count = (text: string) => (store.count ? store.count(text).catch(() => roughly(text)) : Promise.resolve(roughly(text)));
   const { at: limit, after } = store.compress?.() ?? { at: 0, after: 0 };
 
@@ -77,10 +83,10 @@ async function runWorld(store: Store, data: GameData, e: Engine, from: number, l
   if (!log.headTokens) log.headTokens = await count(`${data.world?.system ?? ''}\n${log.head}`);
   const again = log.loop !== loop ? loop : undefined;
   const read = store.story?.(log.read);
-  let kept = false;
+  let kept = false, told = false;
 
-  /** one run: asked with the conversation so far, carried out by `act`, kept in the conversation */
-  const run = async (input: TurnInput, act: (w: NonNullable<ReturnType<typeof readWorld>>) => string[]) => {
+  /** one run: asked with the conversation so far, carried out by `act` (which gives the tool's reply), kept in the conversation */
+  const run = async (input: TurnInput, act: (w: NonNullable<ReturnType<typeof readWorld>>) => string) => {
     const l = log;
     if (summarizing.ready) {
       if (!l.pending && l.turns.some(t => t.id === summarizing.ready!.upTo)) l.pending = { ...summarizing.ready, tokens: await count(summarizing.ready.text) };
@@ -99,7 +105,7 @@ async function runWorld(store: Store, data: GameData, e: Engine, from: number, l
     const turn = {
       id: call?.id || `world_${l.turns.length}_${s.time}`, told: input.told, asked: input.asked, state: input.state,
       ...(reply.reasoning ? { reasoning: reply.reasoning } : {}), ...(reply.content ? { content: reply.content } : {}),
-      args, result: resultText(act(w)),
+      args, result: act(w),
     };
     const stateTokens = await count(input.state);
     l.turns.push({ ...turn, stateTokens, tokens: stateTokens + await count([turn.told, turn.asked, turn.reasoning, turn.content, args, turn.result].filter(Boolean).join('\n')) });
@@ -109,13 +115,24 @@ async function runWorld(store: Store, data: GameData, e: Engine, from: number, l
   };
 
   try {
-    if (!e.waiting) {
-      await run(turnInput(data, s, { from, step, story: read?.text, again }), w => e.applyWorld(w));
-      return kept;
+    if (ahead) {
+      // an answer with the player in it was written around what it did to them: none of it is done, and the
+      // world is asked once more for the same minutes; the clock has not moved meanwhile
+      let mine: string[] = [];
+      const act = (w: WorldChange) => ((mine = e.playerParts(w)).length ? resultText([playerRefused(mine)]) : ahead.pass(w));
+      const input = turnInput(data, s, { from: s.time, step, story: read?.text, again, ahead: ahead.minutes });
+      const w = await run(input, act);
+      if (mine.length) await run(againInput(input), act);
+      // no answer to go by: the time passes all the same
+      if (!w || mine.length) ahead.pass(null);
+      // its answer may have killed the player (an attack on them), or the time itself (the module's last
+      // minute): what is left is run on at once, as after any death, so the call tells how it ends too
+      if (!e.waiting) return kept;
+      told = true;
     }
     // as many rounds as it takes: each moves the clock on, and a looping module's time runs out (an event that kills the players)
-    for (let first = true; e.waiting; first = false) {
-      const w = await run(turnInput(data, s, { from: s.time, step: first ? step : undefined, story: first ? read?.text : undefined, after: true, again: first ? again : undefined }), w => e.offPageRound(w));
+    for (let first = !told; e.waiting; first = false) {
+      const w = await run(turnInput(data, s, { from: s.time, step: first ? step : undefined, story: first ? read?.text : undefined, after: true, again: first ? again : undefined }), w => resultText(e.offPageRound(w), e.came));
       if (!w) { e.waitNotice(); return kept; }
     }
     return kept;
@@ -148,18 +165,25 @@ function summarize(store: Store, data: GameData, log: WorldLog, limit: number, s
     .finally(() => { summarizing.job = undefined; });
 }
 
-const COST = {
+/** what a branch of a check brings about: an outcome of a behavior's tree (tree.ts) */
+const OUTCOME = {
   type: 'object',
-  description: '代价，按判定结果由工具执行。所有字段可选',
+  description: '这条分支的结果，由工具执行。字段都可选',
   properties: {
-    text: { type: 'string', description: '代价是什么，一句话（原样写进结果）' },
-    wound: { type: 'integer', description: '加几级伤：1 轻伤一级，2 两级……伤到濒死之后再加就死' },
+    text: { type: 'string', description: '发生了什么，一句话' },
+    damage: { type: 'string', description: '扣多少生命（满 100，归零就死）：摔、烫、割、淹之类的伤，写数或算式。被人或怪物打的不写在这里，用 next' },
+    die: { type: 'boolean', description: '直接死亡。被人或怪物杀的不写在这里，用 next' },
+    next: {
+      type: 'object',
+      description: '接着谁对他下手：工具当场照那个人的资料算躲没躲开、伤了多少。如 {"who": "素霞", "act": "攻击"}。下手的人必须就在他身边（同一个地点），不在身边不要写',
+      properties: { who: { type: 'string', description: '下手的人，此刻就在他身边' }, act: { type: 'string', description: '攻击' } },
+      required: ['who', 'act'],
+    },
     pollution: { type: 'integer', description: '精神污染增加的百分点' },
     track: { type: 'object', description: '副本计量的增加，如 {"计量名": 2}（计量名照交给你的资料）', additionalProperties: { type: 'integer' } },
     lose: { type: 'string', description: '丢掉身上的一样东西' },
     flags: { type: 'object', description: '设下的标记，如 {"后门": "开"}' },
-    die: { type: 'boolean', description: '直接死亡' },
-    to: { type: 'string', description: '代价落在谁身上，默认是判定的人' },
+    to: { type: 'string', description: '结果落在谁身上，默认玩家' },
   },
 } as const;
 
@@ -177,18 +201,54 @@ const HAND = (what: string, extra: Record<string, unknown>) => {
 export function makeTools(store: Store): ToolDef[] {
   const summarizing: Summarizing = {};
   /** One engine call on the saved state: saved again only when something was done. */
-  const run = async (act: (e: Engine) => void, write = true, step = '', host?: ToolHost): Promise<string> => {
+  /**
+   * One engine call on the saved state. `change`: an update, which may take time. With a world, the part of it
+   * before the clock moves is done first, then the world is asked what the others do in the time it is to
+   * take, then the time passes and the rest is done (Engine.before, Engine.after).
+   */
+  const run = async (act: (e: Engine) => void, write = true, step = '', host?: ToolHost, change?: Change): Promise<string> => {
     const data = await store.data();
     const s = store.load();
     if (!s) return '【未执行】这个聊天还没有游戏状态：等玩家在界面上建好角色。';
     const e = new Engine(data, s, true);
     e.worldRuns = write && !!store.world && !!data.world?.system && store.worldOn?.() !== false;
-    const from = s.time, loop = s.loop?.n, module = s.module;
-    act(e);
+    const loop = s.loop?.n, module = s.module;
+    // the calls of this reply that took no time (a roll, a look) go to the world with the one that does, each
+    // with what came of it so far (which branch a check took, what an attack did, who died): the engine decided it
+    const stepsNow = () => {
+      const came = e.happened().replace(/\s*\n\s*/g, ' ');
+      return [...(s.worldSteps ?? []), step && `${step}${came ? `\n→ ${came.length > 600 ? `${came.slice(0, 600)}……` : came}` : ''}`].filter(Boolean);
+    };
+    let steps: string[] = [], ran = false;
+    if (change && e.worldRuns) {
+      if (e.before(change, true)) {
+        const { walk, total } = e.timeAhead(change);
+        let done = false;
+        const pass = (w: WorldChange | null) => {
+          if (done) return '';
+          done = true;
+          // minutes of the world's own take the place of the GM's: no shorter than the walk, no longer than was meant
+          const own = w && Number(w.minutes) > 0 ? Math.max(walk, 1, Math.min(total, Math.round(Number(w.minutes)))) : undefined;
+          let reply = '';
+          e.after(change, {
+            minutes: own === undefined ? undefined : own - walk,
+            world: w ? () => { reply = resultText(e.applyWorld({ ...w, minutes: undefined }), e.came); } : undefined,
+          });
+          return reply || resultText(['这一段没有照办：时间走到一半，循环重新开始了，或者故事到这里结束了。']);
+        };
+        if (total > 0 && worldHas(e)) {
+          steps = stepsNow();
+          ran = await runWorld(store, data, e, loop, steps.join('\n'), summarizing, host, { minutes: total, pass });
+        }
+        if (!done) pass(null);
+      }
+    } else act(e);
     if (e.worldRuns) {
-      // the calls of this reply that moved no clock (a roll, a look) go to the world with the one that does
-      const steps = [...(s.worldSteps ?? []), step].filter(Boolean);
-      const ran = await runWorld(store, data, e, from, loop, steps.join('\n'), summarizing, host);
+      if (!ran) {
+        steps = stepsNow();
+        // the player dead and others alive, with no time of the GM's for the world to run: it runs what is left
+        if (e.waiting) ran = await runWorld(store, data, e, loop, steps.join('\n'), summarizing, host);
+      }
       s.worldSteps = ran || s.module !== module || s.loop?.n !== loop ? undefined : steps.slice(-8);
     } else s.worldSteps = undefined;
     if (write) await store.save(s);
@@ -200,27 +260,35 @@ export function makeTools(store: Store): ToolDef[] {
       name: 'check',
       displayName: '判定',
       description: [
-        '掷骰判定：掷 d100，目标值 = 属性 + 专长（+15） + 难度（普通 0，困难 −20，极难 −40） + 情境（−30 到 +30）。点数不超过目标值是成功，超出 1 到 20 是有代价的成功，超出更多是失败；01–05 一定成功，96–100 一定失败。',
-        '只在结果真的不确定、失败有代价的时候用：跑、躲、打、撬、游、骗、扛住恐惧。观察、推理、找到线索、和人说话都不判定。',
-        '掷骰之前先想好失败会怎样，写进 cost；有代价的成功写进 partial，通常是 cost 的一部分，或者另一个麻烦。工具按结果自动执行代价：伤势、精神污染、计量、丢东西、标记、死亡。',
-        '难度和代价照真实情况填，不偏袒玩家：这件事在这个处境下有多难、失败了真的会怎样，就怎么写。跟资料里写着“人打不过”的人或怪物动手、当面逃开、从它身边钻过去，都是极难；cost 是死，partial 也要重，比如重伤、丢掉要紧的东西、被逼进死角，不能只是擦破点皮。',
-        '成功只说明动作照说的做成了，效果照对方的资料：资料写着“人打不过”的，砍中了也伤不到它，除非资料写了什么能伤它。',
-        '照结果写，不改结果。同伴和副本人物也能判定：who 写名字；没有属性资料的人物，给 value（0到100：30 常人，45 较强，60 出色，75 顶尖）。',
+        '判定：一件事结果不确定、没做成有后果时，把可能的结果写成一棵树（tree）交给工具。工具掷一次 d100，取中的那条分支执行并报出：照结果写，不改。',
+        'tree 是从上往下的几条分支，每条一个 then（结果）。通常三条：做成了、做成一部分（有代价）、没做成。前面的分支写 chance，这条占百分之几；最后一条不写 chance，剩下的都归它。例：[{"chance": "你.身手 - 20", "then": {"text": "钻过去了"}}, {"chance": "20", "then": {"text": "钻过去了，手电被扯掉", "lose": "手电筒"}}, {"then": {"text": "被她抓住", "next": {"who": "素霞", "act": "攻击"}}}]',
+        '分支的条件有三种，可以同时写，都成立才轮到这条：chance（这条占百分之几，掷骰）、test（一条算式成立，不掷骰，如 "你.体魄 >= 60"：够不够、比不比得过是确定的事就用它）、if / unless（标记设了、没设，如 ["厨房门=锁"]）。不写条件的分支一定成立。',
+        'chance 和 test 写数或算式。算式里用「名字.属性」取一个人的数：你.身手、素霞.体魄、蒋明燃.生命（属性：体魄、身手、感知、智力、心志；伤势、虚弱、污染工具已经算进去）。做成的机会通常就是做事的人对口的那项属性，专长对口 +15，难 −20，极难 −40，处境有利不利再加减，至多 30；和人较量可以写 50 + 自己的属性 − 对方的属性。照真实情况定，不偏袒玩家：从资料里写着“人打不过”的人或怪物面前逃开、从它身边钻过去、把它制住，都是极难。',
+        '结果也照真实情况写。没做成会被人或怪物下手的，那条结果里写 next：{"who": 下手的人, "act": "攻击"}，伤亡由工具照他的资料当场算，不自己写 damage 或 die。只有对方真的下手的那条才写 next，做成了的那条不写。攻击的人必须就在被打的人身边，在同一个地点：对方在别的房间，写了 next 也不会发生，工具不会替他赶过来。对方不在身边时，没做成的后果写别的：弄出了动静、东西没拿到、被困住；动静接着用变动的 sounds 记下，对方听不听得到、过不过来由工具和世界引擎推进。要到别处才做的事，先用变动走到那里，再判定。摔、烫、淹之类别的危险，照实写 damage 或 die。',
+        '只在结果真的不确定、没做成有后果时用：跑、躲、撬、游、骗、扛住恐惧。观察、推理、找到线索、和人说话都不判定；直接动手伤人也不判定，用变动的 acts 记“攻击”。',
+        '做成只说明动作照说的做成了，效果照对方的资料：资料写着“人打不过”的，砍中了也伤不到它，除非资料写了什么能伤它。',
       ].join('\n'),
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', description: '要做的事，一句话，如“趁那人背过身的时候从后门溜出去”。这句话会显示在玩家的界面和记录里：用玩家知道的说法，不写玩家还不知道的名字和真相' },
-          attribute: { type: 'string', enum: ['体魄', '身手', '感知', '智力', '心志'] },
-          who: { type: 'string', description: '谁来做，默认玩家' },
-          value: { type: 'integer', description: '没有属性资料的人物的属性值，0到100：30 常人，45 较强，60 出色，75 顶尖' },
-          difficulty: { type: 'string', enum: ['普通', '困难', '极难'], description: '默认普通；对手是人打不过的人或怪物时用极难' },
-          specialty: { type: 'boolean', description: '专长对口时为 true（+15）' },
-          bonus: { type: 'integer', description: '情境调整，−30到+30：趁手的工具、好的准备、帮手为正，黑暗、受伤、慌乱为负' },
-          cost: COST,
-          partial: COST,
+          action: { type: 'string', description: '要做的事，一句话，如“趁那人背过身的时候从后门溜出去”。只显示在玩家的界面和记录里：用玩家知道的说法，不写玩家还不知道的名字和真相' },
+          tree: {
+            type: 'array',
+            description: '几条分支，从上往下；工具取第一条成立的',
+            items: {
+              type: 'object',
+              properties: {
+                chance: { type: 'string', description: '这条分支占百分之几：数或算式，如 "45"、"你.身手 - 20"、"50 + 你.身手 - 素霞.身手"。几条的 chance 依次各占一段，最后一条不写' },
+                test: { type: 'string', description: '成立才轮到这条的算式，不掷骰，如 "你.体魄 >= 60"、"你.智力 > 素霞.智力"、"蒋明燃.生命 > 50"' },
+                if: { type: 'array', items: { type: 'string' }, description: '这些标记都成立才轮到这条："名字" 是设了，"名字=值" 是等于这个值，如 ["厨房门=锁"]' },
+                unless: { type: 'array', items: { type: 'string' }, description: '这些标记都不成立才轮到这条，写法同 if' },
+                then: OUTCOME,
+              },
+              required: ['then'],
+            },
+          },
         },
-        required: ['action', 'attribute'],
+        required: ['tree'],
       },
       formatMessage: (a: CheckArgs) => callMessage('check', a),
       action: (a: CheckArgs, host?: ToolHost) => run(e => e.check(a), true, `判定：${JSON.stringify(a)}`, host),
@@ -231,7 +299,7 @@ export function makeTools(store: Store): ToolDef[] {
       description: [
         '把这一步故事里发生的变化记进游戏：时间、位置、人物、物品、标记、线索、规则、购买、吃饭、进电梯、结局。字段都可选，一次可以写好几项。',
         '执行顺序：先 flags、people 和 expose（这一步行动的结果），再 move（走过去，路上的时间自动算进去），再 minutes（行动本身花的时间：定时事件、人物的作息、饥饿随之发生），再 look、take、drop、acts、buy、eat、clues、rules，最后 end。',
-        '工具返回到达处的样子、到点的事件、人物的变化，还有刚登场的人物、到了时候的资料（以【主持资料·……】开头，只给你看）。以【未执行】开头的部分没有发生，原因写在后面：叙述要和结果一致。',
+        '工具返回到达处的样子、到点的事件、人物的变化，还有刚登场的人物、到了时候的资料（以【资料·……】开头，只给你看）。以【未执行】开头的部分没有发生，原因写在后面：叙述要和结果一致。',
         '玩家行动之后、写下一段之前调用；一段叙述里走了路、花了时间、拿了东西、有人受伤，都要记。',
         '有作息的人到点由工具照作息挪动，被挪离作息的位置以后就不再照它走。不在玩家眼前的人谁来推进，<此刻> 里写着。',
       ].join('\n'),
@@ -240,7 +308,7 @@ export function makeTools(store: Store): ToolDef[] {
         properties: {
           move: { type: 'string', description: '玩家走到哪个地点。工具按地图找最短的路；门锁着、门禁不够、无路可走时拒绝' },
           with: { type: 'array', items: { type: 'string' }, description: '和玩家一起走的人：要和玩家在同一个地点，不在的不会跟上' },
-          minutes: { type: 'integer', description: '行动本身花了几分钟：搜查、交谈、等待、躲藏……走路的时间不用算' },
+          minutes: { type: 'integer', description: '行动本身要花几分钟：搜查、交谈、等待、躲藏……走路的时间不用算。这是要过的时间：不在玩家眼前的人在这段时间里做什么，由世界引擎在钟走之前定；它那边中途出了事，实际过的时间会比你写的短，以工具报出的为准' },
           look: { type: 'string', description: '查看一样东西：当前地点「能查看」「看得到的东西」里的，或玩家身上带着的。返回它的样子、上面和里面有什么、藏着的线索、刻在上面的规则。玩家查看过，界面才显示它的卡片' },
           open: { type: 'string', description: '打开当前地点一样关着的东西（抽屉、柜子、冰箱）：里面的东西这才看得到' },
           take: HAND('谁拿到了什么，玩家和别人一样记。玩家说了要拿、或行动列表里有「拿起」的才拿，只是看过的东西不算。一个人把东西给另一个人，写在接的人这里，用 from 写给的人，不用再写 drop', {
@@ -250,12 +318,13 @@ export function makeTools(store: Store): ToolDef[] {
           drop: HAND('谁用掉、丢掉、放下了什么；放下的东西留在那人所在的地方', { who: WHO }),
           acts: {
             type: 'array',
-            description: '谁做了东西上「能做」的事（查看时工具列出的「能做」；玩家行动列表里有的，或者故事里做了同样的事）：那样东西在他所在的地方，或在他身上。做的那一刻就记，在同一次调用里，不等后面的事；会引出什么，工具照资料执行并报出，没报出的就是什么也没引出',
+            description: '谁做了一件由工具照资料算结果的事。两种。一、东西上「能做」的事（查看时工具列出的「能做」；玩家行动列表里有的，或者故事里做了同样的事）：那样东西在他所在的地方，或在他身上；会引出什么，工具照资料执行并报出，没报出的就是什么也没引出。二、对人动手：act 写“攻击”，who 写动手的人，on 写被打的人，动手的人必须就在被打的人身边（同一个地点），不在身边工具不执行；怪物扑向玩家、玩家砍人、两个人打起来都这样记。躲没躲开、伤了多少、死没死，工具照双方的体魄和身手算出并报出，照着写，不要另用 damage、alive 或判定来定这一下的结果',
             items: {
               type: 'object',
               properties: {
-                act: { type: 'string', description: '做的事，照「能做」里的字样' },
-                on: { type: 'string', description: '在哪样东西上做的；只有一处能做时可以不写' },
+                act: { type: 'string', description: '做的事，照「能做」里的字样；对人动手写“攻击”' },
+                on: { type: 'string', description: '在哪样东西上做的，只有一处能做时可以不写；攻击时写被打的人（玩家写“你”）' },
+                number: { type: 'string', description: '拨号时拨的号码' },
                 who: WHO,
               },
               required: ['act'],
@@ -270,9 +339,9 @@ export function makeTools(store: Store): ToolDef[] {
                 id: { type: 'string', description: '名字' },
                 place: { type: 'string', description: '去了哪个地点；离开场景写“不在场”。玩家离不开副本，只有结局能让人出去' },
                 doing: { type: 'string', description: '在做什么，一句话' },
-                wound: { type: 'integer', description: '加几级伤' },
-                heal: { type: 'integer', description: '好几级伤' },
-                alive: { type: 'boolean', description: 'false 死亡' },
+                damage: { type: 'integer', description: '扣多少生命（满 100，归零就死）：摔、烫、割之类的伤。被人打的不写在这里，用 acts 的攻击' },
+                heal: { type: 'integer', description: '恢复多少生命：包扎、上药、歇过来了' },
+                alive: { type: 'boolean', description: 'false 死亡。被人打死的不写在这里，用 acts 的攻击' },
                 track: { type: 'object', description: '副本计量的直接增减（计量的资料交给你之后才用；吃喝之类用 expose）', additionalProperties: { type: 'integer' } },
                 pollution: { type: 'integer', description: '精神污染增减的百分点' },
                 money: { type: 'number', description: '余额减少多少（元，写负数）。进账只有副本结局，由工具结算' },
@@ -318,7 +387,7 @@ export function makeTools(store: Store): ToolDef[] {
       },
       // the toast the player sees: nothing the player has not been told (an ending's name)
       formatMessage: (c: Change) => callMessage('update', c),
-      action: (c: Change, host?: ToolHost) => run(e => e.apply(c), true, `变动：${JSON.stringify(c)}`, host),
+      action: (c: Change, host?: ToolHost) => run(e => e.apply(c), true, `变动：${JSON.stringify(c)}`, host, c),
     },
     {
       name: 'lookup',
@@ -338,7 +407,7 @@ export function makeTools(store: Store): ToolDef[] {
     {
       name: 'ask',
       displayName: '抉择',
-      description: '弹出选项框，让玩家亲自做一个关键抉择，等玩家选了再接着写。只用于真正的分岔：去留、救不救人、信谁、冒险还是保守。选项2到5个，每个一句话，具体可做，分量相当；不要列“其他”，玩家可以自己写。一次回复最多用一次；日常的、开放的行动不弹框，直接停笔等玩家输入。',
+      description: '弹出选项框，让玩家亲自做一个关键抉择。只用于真正的分岔：去留、救不救人、信谁、冒险还是保守。选项2到5个，每个一句话，具体可做，分量相当；不要列“其他”，玩家可以自己写。玩家的一次输入里最多用一次；日常的、开放的行动不弹框，做什么由玩家自己输入。',
       parameters: {
         type: 'object',
         properties: {
@@ -351,9 +420,9 @@ export function makeTools(store: Store): ToolDef[] {
       formatMessage: (a: { question?: string }) => callMessage('ask', a),
       action: async ({ question, options, allow_custom = true }: { question: string; options: string[]; allow_custom?: boolean }) => {
         if (!Array.isArray(options) || options.length < 2) return '【未执行】至少要两个选项。';
-        if (!store.ask) return '【未执行】这里弹不出选项框：把抉择写在叙述里，停笔等玩家输入。';
+        if (!store.ask) return '【未执行】这里弹不出选项框：把抉择写在正文里，由玩家自己输入。';
         const r = await store.ask(question, options.slice(0, 5), allow_custom !== false);
-        if (!r) return '玩家关掉了选项框，没有选。把场面停在这个抉择前，结束这次回复，等玩家自己输入。';
+        if (!r) return '玩家关掉了选项框，没有选。';
         if (r.custom) return `玩家没有选给出的选项，而是这样做：${r.custom}`;
         return `玩家选了：${r.choice}`;
       },
@@ -413,20 +482,20 @@ function lookupText(data: GameData, s: GameState | undefined, topic?: string, wo
     // a thing's look is handed over when the player looks at it (update's look), not here
     const looked = new Set(s.looked ?? []);
     const things = (p.things ?? []).filter(x => e.conditions(x.if)).map(x => looked.has(`${p.id}/${x.id}`)
-      ? `\n查看过·${x.id}：${e.text(x.desc)}${x.hide ? `（能藏人：${x.hide}）` : ''}${x.gm ? `（主持：${x.gm}）` : ''}`
+      ? `\n查看过·${x.id}：${e.text(x.desc)}${x.hide ? `（能藏人：${x.hide}）` : ''}${x.gm ? `（提示：${x.gm}）` : ''}`
       : `\n能查看·${x.id}（玩家还没查看：要写它的样子，先用变动的 look 查看）`).join('');
     const items = p.id === e.where() ? e.itemsIn(p.id).filter(id => !e.carrying(id)).map(id => `${id}${e.itemSpot(id)}${looked.has(`物:${id}`) ? '' : '（玩家还没查看）'}`) : [];
     const who = p.id !== here ? [] : Object.entries(s.people).filter(([pid, st]) => pid !== YOU && st.place === p.id).map(([pid, st]) => `${e.label(pid)}${st.alive ? '' : '（尸体）'}`);
-    return `【地点·${p.name ?? p.id}】${e.text(p.desc)}${p.night ? `\n夜里：${e.text(p.night)}` : ''}\n通往：${ways || '—'}${p.hide ? `\n能藏：${p.hide}` : ''}${p.gm ? `\n（主持：${p.gm}）` : ''}${things}${items.length ? `\n看得到的东西：${items.join('、')}` : ''}${who.length ? `\n此刻在这里：${who.join('、')}` : ''}`;
+    return `【地点·${p.name ?? p.id}】${e.text(p.desc)}${p.night ? `\n夜里：${e.text(p.night)}` : ''}\n通往：${ways || '—'}${p.hide ? `\n能藏：${p.hide}` : ''}${p.gm ? `\n（提示：${p.gm}）` : ''}${things}${items.length ? `\n看得到的东西：${items.join('、')}` : ''}${who.length ? `\n此刻在这里：${who.join('、')}` : ''}`;
   };
   /** someone's state: all of it when with the player, or when the GM runs them; else where and when the player last saw them */
   const presentText = (id: string) => {
     const st = s.people[id];
     if ((here && st.place === here) || !worldRuns) return `此刻：${dump(st)}`;
-    return `不在玩家眼前（由世界推进）。${st.last ? `玩家最后见到：${st.last.place} ${st.last.t}` : st.met ? '这一回玩家还没见到' : '玩家还没见过'}${st.knows?.length ? `\n知道：${st.knows.join('、')}` : ''}`;
+    return `不在玩家眼前（由世界引擎推进）。${st.last ? `玩家最后见到：${st.last.place} ${st.last.t}` : st.met ? '这一回玩家还没见到' : '玩家还没见过'}${st.knows?.length ? `\n知道：${st.knows.join('、')}` : ''}`;
   };
   const rules = s.rules.map(id => (m.rules ?? []).find(r => r.id === id)).filter(Boolean) as NonNullable<Module['rules']>;
-  const ruleText = (r: (typeof rules)[number]) => `【规则·${r.id}】「${r.text}」${r.gm && s.known.includes(`规:${r.id}`) ? `（主持：${r.gm}）` : ''}`;
+  const ruleText = (r: (typeof rules)[number]) => `【规则·${r.id}】「${r.text}」${r.gm && s.known.includes(`规:${r.id}`) ? `（提示：${r.gm}）` : ''}`;
   const clues = (m.clues ?? []).filter(c => s.clues.includes(c.id));
   const endings = (m.endings ?? []).filter(x => e.has('局', x.id));
   const truths = (m.truths ?? []).filter(x => e.has('真', x.id));
@@ -468,7 +537,7 @@ function lookupText(data: GameData, s: GameState | undefined, topic?: string, wo
   if (rule) return ruleText(rule);
   if (n === '规则') return rules.map(ruleText).join('\n') || '玩家还没有见过规则。';
   const clue = clues.find(x => norm(x.id) === n || norm(x.name) === n);
-  if (clue) return `【线索·${clue.name ?? clue.id}】${clue.text.trim()}${clue.gm ? `（主持：${clue.gm}）` : ''}`;
+  if (clue) return `【线索·${clue.name ?? clue.id}】${clue.text.trim()}${clue.gm ? `（提示：${clue.gm}）` : ''}`;
   const truth = truths.find(x => norm(x.id) === n);
   if (truth) return truthCard(truth);
   const track = tracks.find(x => norm(x.id) === n);

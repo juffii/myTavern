@@ -14,7 +14,7 @@
  *   (myTavern keeps in-chat entries for the turn), so what changes during a reply is told in tool results.
  */
 import { HUB, multiDay, parseTime, place, type GameData, type Profile } from './data';
-import { Engine, WOUNDS, YOU } from './engine';
+import { Engine, LIFE, YOU } from './engine';
 import { endingCard, eventCard, join, line, trackCard } from './gm';
 import type { GameState, PlayerProfile } from './state';
 
@@ -26,15 +26,12 @@ function rulesText(data: GameData): string {
     '<骇夜规则>',
     `属性（${r.scale}）：`,
     ...r.attributes.map(a => `- ${a.id}：${a.desc}`),
-    `判定：${r.check.formula}。难度：${Object.entries(r.check.difficulty).map(([k, v]) => `${k}${v || '±0'}`).join('，')}。`,
-    ...r.check.results.map((x, i, all) => {
-      const from = i ? (all[i - 1].over ?? 0) + 1 : 0;
-      const range = x.over === undefined ? `超出目标值 ${from} 以上` : x.over <= 0 ? '点数不超过目标值' : `超出目标值 ${from}–${x.over}`;
-      return `- ${range}：${x.name}。${x.effect}`;
-    }),
-    `掷出 01–${String(r.check.always.success).padStart(2, '0')} 一定成功，${r.check.always.failure}–100 一定失败。`,
+    `判定：${r.check.how}`,
     `什么时候判定：${r.check.when}`,
-    `伤势：${c.wounds.map(w => `${w.id}${w.effect ? `（${w.effect}）` : ''}`).join(' → ')} → 死亡。${c.heal}`,
+    `生命：满 ${LIFE}，归零就死。伤势看剩下的生命：${c.wounds.map((w, i, all) => {
+      const left = w.from >= 100 ? '全满' : w.from > 0 ? `剩 ${w.from}% 以上` : `不到 ${all[i - 1]?.from ?? 100}%`;
+      return `${w.id}（${[left, w.factor !== 1 && `体魄和身手×${w.factor}`, w.effect.replace(/。$/, '')].filter(Boolean).join('，')}）`;
+    }).join(' → ')}。${c.heal}`,
     `${c.pollution.desc}${c.pollution.steps.map(s => `${s.at}%：${s.effect.replace(/。$/, '')}`).join('；')}。`,
     `${c.hunger.desc}${c.hunger.steps.map(s => `${s.at}：${s.effect.replace(/。$/, '')}`).join('；')}。`,
     '</骇夜规则>',
@@ -113,7 +110,7 @@ export function directorMacro(data: GameData, s: GameState | undefined): string 
     // what was handed over as the module started: the place the player wakes in and the people already in play
     s.opening?.module === m.id && s.opening.text && (hub ? '## 到达时' : '## 开局'),
     s.opening?.module === m.id && s.opening.text && `${hub ? '玩家到达' : '玩家醒来'}时这里的样子和已经登场的人（后来变了的，看工具结果和 <此刻>）：\n${s.opening.text}`,
-    '## 主持要点',
+    '## 叙事要点',
     m.brief.trim(),
     `</${hub ? '大楼' : '副本'}·${m.title}>`,
   ]));
@@ -147,7 +144,7 @@ export function stateMacro(data: GameData, s: GameState | undefined, world = tru
     const look = st.alive ? symptoms(id) : '';
     const called = e.shown(id) !== id ? `（玩家还不知道名字，称呼「${e.shown(id)}」）` : '';
     const held = s.carry[id] ? [] : (st.items ?? []).map(h => `${h.id}${h.qty > 1 ? `×${h.qty}` : ''}${h.note ? `（${h.note}）` : ''}`);
-    return `${e.label(id)}${called}${st.alive ? '' : '（尸体）'}${st.alive && st.wound ? `（${WOUNDS[Math.min(st.wound, 3)]}）` : ''}${st.alive && st.doing ? `：${st.doing}` : ''}${st.note ? `［${st.note}］` : ''}${look ? `｜样子：${look}` : ''}${held.length ? `｜身上：${held.join('、')}` : ''}`;
+    return `${e.label(id)}${called}${st.alive ? '' : '（尸体）'}${st.alive && e.wound(id).n ? `（${e.wound(id).id}）` : ''}${st.alive && st.doing ? `：${st.doing}` : ''}${st.note ? `［${st.note}］` : ''}${look ? `｜样子：${look}` : ''}${held.length ? `｜身上：${held.join('、')}` : ''}`;
   };
   const people = Object.entries(s.people).filter(([id]) => id !== YOU);
   const present = people.filter(([, st]) => here && st.place === here);
@@ -186,7 +183,7 @@ export function stateMacro(data: GameData, s: GameState | undefined, world = tru
     const hunger = e.hunger(id), step = data.roles.condition.hunger.steps.filter(x => x.at <= hunger).pop();
     const items = c.items.map(h => `${h.id}${h.qty > 1 ? `×${h.qty}` : ''}${h.note ? `（${h.note}）` : ''}`);
     return join([
-      `${id === YOU ? `玩家（${e.label(YOU)}）` : id}：${st.alive ? WOUNDS[Math.min(st.wound, 3)] : '已死'}｜饥饿${hunger}${step ? `（${step.effect}）` : ''}｜精神污染${c.pollution}%｜余额${c.money}元${hub ? `｜总收入${c.income}元` : ''}${st.alive && symptoms(id) ? `｜样子：${symptoms(id)}` : ''}`,
+      `${id === YOU ? `玩家（${e.label(YOU)}）` : id}：${st.alive ? `生命${e.life(id)}/${e.maxLife(id)}（${e.wound(id).id}）` : '已死'}｜饥饿${hunger}${step ? `（${step.effect}）` : ''}｜精神污染${c.pollution}%｜余额${c.money}元${hub ? `｜总收入${c.income}元` : ''}${st.alive && symptoms(id) ? `｜样子：${symptoms(id)}` : ''}`,
       `  身上：${items.join('、') || '什么都没有'}${c.stash?.length ? `｜放在房间里的武器：${c.stash.map(h => h.id).join('、')}` : ''}`,
       c.memories.length > 0 && `  回忆：${c.memories.join('、')}`,
       c.number && hub && `  编号${c.number}${c.brand ? `（${c.brand}）` : ''}，住${c.room}`,
@@ -219,7 +216,7 @@ export function stateMacro(data: GameData, s: GameState | undefined, world = tru
     around.length > 0 && `这一带（玩家不知道，你掌握）：${around.join('；')}`,
     team.length > 0 && `不在眼前的同伴（他们只知道自己看到、听到、被告知的）：${team.join('；')}`,
     worldRuns
-      ? '不在玩家眼前的人由世界推进：时间推进时，工具报出玩家感知得到的部分（有人进出、看得到的地方有人在做什么、听得到的声音），照着写，不替他们编行动。'
+      ? '不在玩家眼前的人由世界引擎推进：时间推进时，工具报出玩家感知得到的部分（有人进出、看得到的地方有人在做什么、听得到的声音），照着写，不替他们编行动。'
       : '不在玩家眼前的人由你推进：有作息的到点由工具挪动；玩家弄出的动静、他们知道的事让他们照资料里的反应行动时，用变动的 people 记下去了哪里、在做什么。玩家感知不到的不写进故事。',
     flags.length > 0 && `标记：${flags.join('，')}`,
     soon.length > 0 && `定时事件将在 ${soon.join('、')} 发生：用变动推进时间，工具报出之后才算发生。`,
@@ -228,9 +225,8 @@ export function stateMacro(data: GameData, s: GameState | undefined, world = tru
     ...e.residents().map(resident),
     knownRules.length > 0 && `玩家知道的规则：${knownRules.join(' ')}`,
     clues.length > 0 && `玩家掌握的线索：${clues.join('、')}`,
-    e.pending() && '有新的主持资料还没交给你：先调用一次变动，它会随结果给出。',
-    opening && '开场：玩家醒来以后还没有行动过时，直接写他醒来的那一刻，不调用变动（这里的资料在开局里）。玩家行动了，就照下一行做。',
-    '这一步：玩家的行动花了多少时间、改变了什么？先用变动记下（时间只能由它推进），再照返回的结果写。',
+    e.pending() && '有新的资料还没交给你：先调用一次变动，它会随结果给出。',
+    opening && '开场：玩家醒来以后还没有行动过时，不调用变动（这里的资料在开局里）：故事里还没写到他醒来，就写醒来的那一刻；已经写了，就接着往下写，不重写。',
     '</此刻>',
   ]));
 }

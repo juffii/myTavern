@@ -8,7 +8,7 @@
  * anywhere else, folds it again.
  */
 import type { GameData } from '../data';
-import { Engine, WOUNDS, YOU } from '../engine';
+import { Engine, YOU } from '../engine';
 import { $, win } from '../env';
 import type { GameState } from '../state';
 import { esc } from '../theme';
@@ -137,14 +137,14 @@ export function hudHtml(data: GameData | undefined, s: GameState | undefined, do
   const e = new Engine(data, s), here = e.where();
   const mini = e.mod.id === '即兴' ? '' : drawPlan(e, s, { unit: 30, mini: MINI }).svg;
   const area = here ? e.mod.map.areas.find(a => a.places.some(p => p.id === here)) : undefined;
-  const you = s.people[YOU], c = s.carry[YOU];
+  const c = s.carry[YOU];
   const hunger = e.hunger(YOU), hstep = data.roles.condition.hunger.steps.filter(x => x.at <= hunger).pop();
-  const w = Math.min(you?.wound ?? 0, 3);
+  const w = e.wound(YOU), wn = Math.min(w.n, 3), life = e.life(YOU);
   const status = [
     // dead while the others live, nothing says so: the story tells the death
     s.phase === 'dead'
       ? `<div class="hy-sr"><span class="hy-sl">状况</span><span class="hy-red">已退房</span></div>`
-      : `<div class="hy-sr"><span class="hy-sl">伤势</span><span class="hy-pips">${[0, 1, 2].map(i => `<i class="${i < w ? `w${w}` : ''}"></i>`).join('')}</span><span class="hy-w${w}">${WOUNDS[w]}</span></div>`,
+      : `<div class="hy-sr"><span class="hy-sl">生命</span><span class="hy-mtr hy-life w${wn}"><i style="width:${Math.round((life / e.maxLife(YOU)) * 100)}%"></i></span><span class="hy-w${wn}">${life}${wn ? `　${esc(w.id)}` : ''}</span></div>`,
     hunger >= 2 && hstep ? `<div class="hy-sr"><span class="hy-sl">饥饿</span><span class="hy-w${hunger >= 4 ? 2 : 1}">${esc(hstep.effect.replace(/。$/, '').replace(/[：:].*$/, ''))}</span></div>` : '',
     c.pollution > 0 ? `<div class="hy-sr"><span class="hy-sl">污染</span><span class="hy-mtr"><i style="width:${c.pollution}%"></i></span><span class="${c.pollution >= 50 ? 'hy-red' : 'hy-dim'}">${c.pollution}%</span></div>` : '',
     `<div class="hy-sr"><span class="hy-sl">余额</span><span class="hy-money">¥${c.money}</span></div>`,

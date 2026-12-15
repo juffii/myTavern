@@ -82,7 +82,7 @@ function story(read?: WorldLog['read']): { text: string; read?: WorldLog['read']
   const from = read && read.i < chat.length ? shown.filter(({ i }) => i >= read.i) : shown.slice(-6);
   const lines = from.map(({ m, i }) => {
     const text = (read && i === read.i ? m.mes.slice(read.len) : m.mes).replace(/<[^>]+>/g, '').trim();
-    return text ? `${m.is_user ? '玩家' : '叙述者'}：${clip(text)}` : '';
+    return text ? `${m.is_user ? '玩家' : '叙事引擎'}：${clip(text)}` : '';
   }).filter(Boolean);
   const last = chat.length - 1;
   return { text: lines.join('\n\n'), read: last >= 0 ? { i: last, len: chat[last].mes?.length ?? 0 } : undefined };
