@@ -2,6 +2,25 @@
 
 This page records the changes in each version of myTavern. Every release adds a section at the top that says what the version added, changed and fixed; the version numbers are those in `package.json`. A version that has not been released yet is marked "unreleased".
 
+## Unreleased
+
+### Added
+
+- The example card Haiye: a rules-horror character card, complete and playable, made to show how agent-style roleplay is done: the rules of the game live in a script, and the model moves time forward, moves around, looks at things and makes checks with tools while it writes; a dungeon is structured data; the prompt is laid out for the cache; the interface and the tools share one state. It can be downloaded from the docs site, and the same file plays in SillyTavern too. See [The example card Haiye](/en/agent/example-card).
+- A running tool can say what it is doing: the `host` a tool is given has `host.status(text)`, whose text shows on the call's card in place of "Running…" until the call ends. See [Registering AI tools](/en/dev/tools-api).
+
+### Changed
+
+- Every reply's thinking goes back with the chat history to the model that wrote it, in the form each API takes: the text on most APIs, only the signed thinking on Claude, OpenRouter and Gemini, nothing on the Chat Completions of OpenAI and xAI. The thinking of a reply another model wrote is not sent. Before, only Claude, OpenRouter and the services that read every turn's thinking during tool calls (DeepSeek, Kimi K3) received it.
+- `/world` works as in SillyTavern: several worldbooks can be given, separated by commas, and names match without regard to case; `state` is on by default and can be `off` or `toggle`; each book gets a notice, none with `silent`; with no name, every global worldbook is deactivated.
+
+### Fixed
+
+- The World Info panel follows changes made elsewhere: when a tool call, a script or another page changes a worldbook, the open panel shows the new content at once, without reloading the page. Before, the panel kept showing what it had when it opened, and editing that book in the panel then overwrote the changes made elsewhere with that old copy. A worldbook created in another page now also shows in the list at once.
+- When an extension redraws a message (Prompt Template after rendering one, for instance), a message of tool calls no longer turns into a centered block of raw text.
+- `ConnectionManagerRequestService` reads messages, tools and the tool choice in SillyTavern's format: an extension's request no longer loses its tool calls, its thinking and its tools, and a tool it requires is called.
+- A character's picture can be any image: on creating a character and on replacing its picture, a JPEG, WebP or other image is made a PNG, and a file that is not an image is refused. The new picture shows at once on this page and the others; a failed change is reported, and the same file can be picked again.
+
 ## 0.1.0 (2026-12-12)
 
 The first public release. It contains the following:
